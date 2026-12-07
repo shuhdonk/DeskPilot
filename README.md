@@ -263,7 +263,7 @@ A few tuning knobs live in `deskpilot_settings.json` rather than the dialog, for
 
 **Windows — easiest, one file.** Download the installer from the project's **Releases** page and double-click it. It bundles Python, all dependencies and Node.js, needs no admin rights, and leaves your settings and chat history untouched when uninstalled:
 
-- ⬇️ **[Download the latest `DeskPilot-Setup-<version>.exe` installer](https://github.com/shuhdonk/DeskPilot/releases/latest)** (~136 MB)
+- ⬇️ **[Download the latest `DeskPilot-Setup-<version>.exe` installer](https://github.com/shuhdonk/DeskPilot/releases/latest)**
 
 That link always resolves to the newest release — pick the `.exe` under **Assets** on the page it opens. Release assets are hosted outside the source tree, so downloads are unlimited and cost no LFS quota. The current version is the `VERSION` line near the top of [`deskpilot.py`](deskpilot.py).
 
