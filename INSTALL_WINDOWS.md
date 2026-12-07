@@ -1,10 +1,5 @@
 # DeskPilot — Windows install
 
-_Get a working DeskPilot on Windows 10/11. One step at a time — copy and paste each line._
-
-**You do not need an AI model to install DeskPilot.** It's the app around a model, not a
-model — Step 5 points it at one you run or rent.
-
 ---
 
 ## Step 1 · Download and run the installer
@@ -27,8 +22,6 @@ Both are safe to skip. Click **Install**, then **Finish**.
 > installed for every user instead.
 
 ## Step 2 · First run
-
-DeskPilot opens on its own. If it doesn't, launch it from the Start menu.
 
 You'll see a chat list on the left and a box to type in at the bottom. It won't answer yet —
 it has no model — that's Step 5.
