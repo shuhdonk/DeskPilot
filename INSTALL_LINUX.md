@@ -1,9 +1,5 @@
 # DeskPilot — Linux install
 
-_Get a working DeskPilot on Linux. One step at a time — copy and paste each line._
-
-**You do not need an AI model to install DeskPilot.** It's the app around a model, not a
-model — Step 6 points it at one you run or rent.
 
 > **Verified working on CachyOS** (kernel 7.3.7, Python 3.14.10) on 2026-12-07 — it starts
 > and is noticeably faster than the Windows build, because the Qt engine starts far more
@@ -12,12 +8,6 @@ model — Step 6 points it at one you run or rent.
 > There is no Linux installer, so this is a source install. The only non-obvious step is
 > `pywebview[qt]` in Step 4 — it pulls PyQt6 + PyQt6-WebEngine, which bundle their own
 > browser engine, so no system packages or WebView2 are needed.
->
-> Three things are Windows-only and degrade rather than fail: killing a whole process tree
-> when an agent is stopped (Linux terminates the child only), HiDPI scaling (falls back to
-> 1:1), and opening a file or folder from the UI. Everything else — agents, endpoints,
-> settings, transcripts — is identical.
-
 ---
 
 ## Step 1 · Get the files
@@ -103,9 +93,6 @@ python -m pip install --upgrade pip
 ```
 pip install -r requirements.txt
 ```
-
-That's the whole app. **DeskPilot starts with none of these installed** — each missing
-package only removes one feature — but this line gets you everything.
 
 > **If that says "No such file or directory":** the file must sit beside `deskpilot.py`.
 > Copy it from the repo root:
