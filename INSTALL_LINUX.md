@@ -1,9 +1,5 @@
 # DeskPilot — Linux install
 
-_Get a working DeskPilot on Linux. One step at a time — copy and paste each line._
-
-**You do not need an AI model to install DeskPilot.** It's the app around a model, not a
-model — Step 6 points it at one you run or rent.
 
 > ⚠ **Linux runs the classic interface.** The newer web interface is Windows-only for now —
 > it needs Windows' browser engine. Everything DeskPilot *does* works on Linux; it just
