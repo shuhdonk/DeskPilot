@@ -9,7 +9,7 @@ model — Step 5 points it at one you run or rent.
 
 ## Step 1 · Download and run the installer
 
-Grab the latest **`DeskPilot-Setup-<version>.exe`** from the
+Grab the latest **`DeskPilot-Setup-{version}.exe`** from the
 [releases page](https://github.com/shuhdonk/DeskPilot/releases) (about **164 MB**).
 
 Double-click it. Windows may show **"Windows protected your PC"** — click **More info**,
@@ -312,7 +312,7 @@ py -3.12 build_installer.py --web
 ```
 
 It reads the version from `deskpilot.py`, builds with PyInstaller, then wraps it with Inno
-Setup. The result lands in `installer\output\DeskPilot-Setup-<version>.exe` beside a
+Setup. The result lands in `installer\output\DeskPilot-Setup-{version}.exe` beside a
 `.sha256` file recording the source hash — check them against each other if you need to
 prove a build came from a given source.
 
