@@ -42,7 +42,8 @@ Deliberately EXCLUDED (own panels / pure view state):
     `type="list"` field now.)
     skills_enabled and mcp_servers are LISTS, not scalar fields: they are edited
     by the Skills / MCP panels (`kind` sections) and written by the bridge, so
-    they never appear as form fields.
+    they never appear as form fields. The same goes for `endpoints` and `agent_team`
+    (the Team panel).
 """
 
 from __future__ import annotations
@@ -61,6 +62,9 @@ SECTIONS = [
         "id": "connection",
         "title": "Connection",
         "subtitle": "Where DeskPilot talks to the model server.",
+        # A custom panel: the saved-profile dropdown, the OpenRouter checkbox and its
+        # paste box live here, drawn by renderConnectionPanel() around these fields.
+        "kind": "connection",
         "fields": [
             dict(key="server_url", label="Server URL", type="text",
                  default="http://localhost:11434/v1",
@@ -71,6 +75,14 @@ SECTIONS = [
             dict(key="model_name", label="Model Name", type="text",
                  default="gemma3", refresh="models", suggest="model_history",
                  help="Exact model id the server advertises."),
+            dict(key="provider_routing", label="Provider routing", type="text",
+                 default="",
+                 help="Routers only (OpenRouter). Blank = let the router choose, which "
+                      "weighs price, speed and reliability. Or: order=deepseek,fireworks "
+                      "· only=deepseek · ignore=azure · quant=fp8,fp16 · "
+                      "sort=price|throughput|latency · nofallback · zdr. "
+                      "One model id can be served by many providers at different "
+                      "quantizations and prices."),
             dict(key="context_window_override", label="Context window", type="int",
                  default=0, min=0,
                  help="0 = auto-detect from the server. Set it only if detection is wrong."),
@@ -208,11 +220,86 @@ SECTIONS = [
                  help="Lets fetch_url reach localhost/LAN. Off blocks SSRF-style targets."),
             dict(key="spellcheck_enabled", label="Spellcheck input", type="bool", default=False,
                  help="Underline suspected misspellings in the input box (needs pyspellchecker)."),
+            dict(key="shell_allowlist", label="Command allowlist", type="list",
+                         default=[], split_commas=False, sort_entries=False,
+                         help="Commands that skip the permission prompt, one per line as "
+                              "project::prefix - e.g. DeskPilot::git status. A prefix only "
+                              "ever approves a SINGLE command: anything with && | ; > or a "
+                              "line break still asks. An entry naming an interpreter "
+                              "(python, node, powershell) approves arbitrary code, so add "
+                              "those knowingly. Never overrides a tool set to Off."),
             dict(key="spellcheck_words", label="Spell-check dictionary", type="list",
                  default=[],
                  help="Words you added so they stop being flagged - one per line. "
                       "Right-clicking an underlined word in the message box adds to "
                       "this same list."),
+        ],
+    },
+    {
+        "id": "subagents",
+        "title": "Subagents",
+        "subtitle": ("Extra models a subagent can be pinned to. With none, every "
+                     "child runs on the primary model."),
+        # `kind` sections carry NO fields; the web UI renders a custom panel and
+        # talks to the bridge (same pattern as skills / mcp).
+        "kind": "endpoints",
+        "fields": [],
+    },
+    # v1.2.147: the nine agents (it replaced Batch G's "Agent presets").
+    {
+        "id": "team",
+        "title": "Team",
+        "subtitle": ("Your nine agents. Everything here is optional: an agent with no role does "
+                     "whatever the assistant needs. Give one a role and the assistant picks it "
+                     "for jobs that fit."),
+        "kind": "team",
+        "fields": [],
+    },
+    {
+        "id": "agentteam",
+        "title": "Agent team",
+        "subtitle": "How background agents reach you, and what they share.",
+        "fields": [
+            dict(key="agent_notify", label="Nudge me when an agent needs me", type="bool",
+                 default=True,
+                 help="Flashes DeskPilot on the taskbar (and plays the dialog chime, if that is "
+                      "on) when an agent waits for your OK, looks stuck, or asks a question "
+                      "while auto-wake is off. Only while DeskPilot is not in front; at most "
+                      "once every 20 seconds."),
+            dict(key="agent_max_tokens", label="Agent reply limit", type="int",
+                 default=32768, min=0, unit="tokens",
+                 help="The most one agent reply may use, thinking included. Higher lets an agent "
+                      "think and write more, and can cost more. 0 = the model's own limit. "
+                      "Anything from 1 to 1023 counts as 1024. The reviewers have no limit."),
+            dict(key="agent_team_notes", label="Shared team notes (TEAM_NOTES.md)", type="bool",
+                 default=False,
+                 help="Lets the assistant keep a short notes file of shared conventions (one "
+                      "per project) that every agent is given with its task. Agents read it; "
+                      "only the assistant writes it."),
+            # SOW 2026-12-06 H6. `check` = a live check the window runs as you type (and Save
+            # refuses a value that fails it) - see settings_window.check_folders.
+            dict(key="agents_dir", label="Agents folder", type="path", default="",
+                 check="agent_folders",
+                 help="Where the agents work: each team member (Julie, Shawn, Sydney, ...) gets "
+                      "its own subfolder here and copies the files it works on into it. Pick a "
+                      "folder in your working directory, e.g. ...\\DeskPilot_Working_Directory\\"
+                      "Agents. Blank = a folder inside the app, which a reinstall wipes."),
+            dict(key="deskpilot_source_dir", label="DeskPilot source folder", type="path",
+                 default="", check="agent_folders",
+                 help="Where DeskPilot's own source files are (deskpilot.py, web_main.py, "
+                      "web_ui.html). Agents working on DeskPilot copy from here - never from "
+                      "the running app - and their changes are applied back here. Blank = the "
+                      "running app's own folder."),
+            dict(key="agent_review", label="Review agent work", type="bool", default=True,
+                 help="When an agent finishes changing files, review agents read its changes "
+                      "and report bugs before the assistant is told the work is ready. They "
+                      "only report - they never change anything. Reviewer-<model> runs on the "
+                      "assistant's own model."),
+            dict(key="agent_review_consultant", label="Use the consultant as second reviewer",
+                 type="bool", default=True,
+                 help="Adds a second reviewer on the Consultant model (when one is set up). "
+                      "This SENDS THE CHANGED CODE to the consultant's provider (for example "
+                      "Google or OpenRouter). Off = only the assistant's own model reviews."),
         ],
     },
     {
@@ -237,6 +324,14 @@ SECTIONS = [
             dict(key="ui_font_size", label="UI font size", type="int",
                  default=12, min=8, max=20, unit="px",
                  help="Base size for the whole interface."),
+            dict(key="chat_font_size", label="Chat font size", type="int",
+                 default=13, min=8, max=24, unit="px",
+                 help="Size of the conversation text only. UI font size scales the rest."),
+            dict(key="notify_sound", label="Chime when a dialog needs you", type="bool",
+                 default=True, store="top",
+                 help="A faint beep if a question, plan approval or permission prompt opens "
+                      "while DeskPilot is minimized or behind another window. Silent when the "
+                      "window is already in front."),
             # custom_system_prompt / _enabled are NOT fields here. They belong to the
             # System prompt panel, which edits the real file and writes the persona
             # back through save_prompt_text(). Leaving a checkbox and a raw textarea
@@ -314,10 +409,24 @@ def coerce(key, value):
         return num, None
 
     if t == "list":
-        # One entry per line; commas also accepted because people paste lists. Sorted
-        # and de-duplicated case-insensitively - the SAME normalisation _spell_add_word
-        # applies, so a word added by right-clicking the input box and one typed here
-        # cannot end up as near-duplicates that differ only by capitalisation.
+        # One entry per line. Commas are ALSO split, but only for fields that opt in -
+        # `split_commas` defaults to True because spellcheck_words predates the option and
+        # pasting a comma-separated word list is normal there. It is WRONG for
+        # shell_allowlist: an entry is a command prefix, and command prefixes contain commas
+        # legitimately (`pytest -k "a,b"`, `git log --format="%h,%s"`, PowerShell lists).
+        #
+        # Measured on this tree before the fix, typing `DeskPilot::pytest -k "test_a,test_b"`
+        # produced ['DeskPilot::pytest -k "test_a', 'test_b"']; parse_shell_allowlist dropped
+        # the second fragment for having no `::` and kept the first, and shell_prefix_match
+        # then APPROVED `pytest -k "test_a anything"` - a word-boundary match on a truncated
+        # prefix. So the failure is not fail-closed: an entry meant to allow one exact command
+        # silently became a rule allowing anything starting with the fragment. A permission
+        # list must never widen itself as a side effect of text normalisation.
+        #
+        # `sort_entries` likewise defaults to True (the historical behaviour, and desirable for
+        # a dictionary). Order is not load-bearing for matching - shell_prefix_match takes the
+        # LONGEST match, not the first - but reordering a user's security rules on every save
+        # makes the field hard to read against what they typed.
         parts = []
         if isinstance(value, (list, tuple)):
             # A list can arrive directly (a round-trip, or a programmatic caller).
@@ -326,15 +435,18 @@ def coerce(key, value):
             # bracket-and-quote fragments. Measured before this branch existed.
             parts = [str(x) for x in value]
         else:
+            split_commas = bool(f.get("split_commas", True))
             for chunk in ("" if value is None else str(value)).split("\n"):
-                parts.extend(chunk.split(","))
+                parts.extend(chunk.split(",") if split_commas else [chunk])
         out, seen = [], set()
         for p in parts:
             w = p.strip()
             if w and w.lower() not in seen:
                 seen.add(w.lower())
                 out.append(w)
-        return sorted(out, key=str.lower), None
+        if f.get("sort_entries", True):
+            out = sorted(out, key=str.lower)
+        return out, None
 
     raw = "" if value is None else str(value)
     if not f.get("multiline"):

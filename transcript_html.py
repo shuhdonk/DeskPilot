@@ -1,0 +1,773 @@
+# -*- coding: utf-8 -*-
+r"""TranscriptBuffer -> HTML.
+
+This is the ONLY new rendering code in the web port, and it is deliberately thin: the
+markdown parsing, table alignment, inline emphasis and streaming behaviour all still
+happen in the app's real MarkdownStream, which writes into TranscriptBuffer. This module
+just reads the buffer's (text, tags) runs and emits markup.
+
+WHY TAG-DRIVEN AND NOT STRUCTURE-DRIVEN
+Tk's transcript has no DOM. A "paragraph" is a run of characters carrying the `body`
+tag; a code block is `code_block` on consecutive lines; a table is pre-aligned box-
+drawing characters tagged `table_*`. So the faithful translation is: group consecutive
+lines by their block-level tag, and emit inline tags as spans. Trying to re-derive
+structure from the text would be a second markdown implementation - the exact duplicate-
+logic risk this architecture exists to avoid.
+
+THE TAG TABLE IS READ FROM THE APP, NOT COPIED
+_style_for() pulls tag_configure() values out of the live widget configuration
+(font tuple, foreground, lmargin1, underline, elide) and maps THOSE to CSS. If someone
+adds a tag or changes a colour in _configure_text_tags, the web UI follows automatically.
+A hardcoded copy here would drift within a week, and the drift would show up as "the web
+version looks slightly off", which is the hardest kind of bug to notice.
+"""
+import html
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+# Block-level tags, in priority order. A line's block type is the first match.
+_BLOCK_ORDER = [
+    "h1", "h2", "h3",
+    "code_block", "table_hdr", "table_row", "table_border",
+    "quote", "rule", "error", "dim", "note",
+]
+_INLINE_TAGS = ("bold", "italic", "inline_code", "link", "strike")
+# Tags that only carry colour/weight and should not create their own block.
+_SOFT = {"body", "asst_body", "user_hdr", "asst_hdr", "tool_hdr", "tool_body",
+         "reason_hdr", "reason_body", "acc_hdr", "acc_body", "thinking",
+         "steer", "ts", "dim", "note", "error"}
+
+_FONT_PT = 1.3333          # pt -> px at 96 dpi (Tk points are 1/72 in, CSS px are 1/96)
+_CFS_BASE = 13.0           # fallback denominator only; see _css_from_tag
+_BASE_TAGS = ("body", "asst_body")   # the app's base text tags, in preference order
+
+
+def _tag_px(cfg: dict) -> float:
+    """Pixel size of one tag's font, or 0.0 if it has none. Tk negative sizes are already
+    pixels; positive are points at 96 dpi."""
+    fnt = (cfg or {}).get("font")
+    if not (isinstance(fnt, (tuple, list)) and len(fnt) > 1):
+        return 0.0
+    try:
+        size = float(fnt[1])
+    except Exception:
+        return 0.0
+    return abs(size) if size < 0 else abs(size) * _FONT_PT
+
+
+def _tag_base_px(tag_cfg: Dict[str, dict]) -> float:
+    """The pixel size the whole tag scale should be measured against.
+
+    Falls back to _CFS_BASE only if the table has no recognisable base tag, which is the old
+    (wrong but survivable) behaviour rather than a crash - a renderer that raises takes the whole
+    transcript down with it.
+    """
+    for name in _BASE_TAGS:
+        px = _tag_px((tag_cfg or {}).get(name) or {})
+        if px > 0:
+            return px
+    return _CFS_BASE
+def _css_from_tag(cfg: Dict[str, Any], base_px: float) -> Dict[str, str]:
+    """Translate one Tk tag_configure() dict into CSS declarations."""
+    out: Dict[str, str] = {}
+    fnt = cfg.get("font")
+    fam = size = None
+    weight = style = ""
+    if isinstance(fnt, (tuple, list)) and fnt:
+        fam = str(fnt[0])
+        try:
+            size = float(fnt[1])
+        except Exception:
+            size = None
+        if len(fnt) > 2:
+            for tok in fnt[2:]:
+                t = str(tok).lower()
+                if t in ("bold", "normal"):
+                    weight = t
+                elif t in ("italic", "roman"):
+                    style = t if t == "italic" else ""
+        if size is not None:
+            # Tk negative sizes are already pixels; positive are points.
+            px = abs(size) if size < 0 else abs(size) * _FONT_PT
+            # Emit RELATIVE to --cfs (the chat font size setting), never absolute px: an
+            # inline `font-size:20px` outranks the sheet's `.transcript{font-size:var(--cfs)}`
+            # and silently makes that setting inert. _CFS_BASE is the default of
+            # chat_font_size, so at the default this reproduces the old pixel sizes
+            # exactly - it only starts to differ once the user moves the control.
+            # Divide by the tag table's OWN base, never by a constant. The Tk sizes here
+            # already carry FONT_DELTA (ui_font_size - FONT_BASE), so normalising by a fixed
+            # 13 baked ui_font_size into every ratio: at ui 16 the body tag came out 1.6410,
+            # and the chat rendered 64% larger than the composer while chat_font_size only
+            # scaled the error. base_px is that same body size, so the base tag lands on
+            # ratio 1.0000 - chat text IS --cfs - and every other tag keeps its proportion.
+            # A zero base would divide by zero. Emit no size rather than raise: a renderer that
+            # throws takes the whole transcript down with it, and a tag that simply inherits the
+            # container's size is a graceful degradation.
+            if base_px > 0:
+                out["font-size"] = "calc(var(--cfs) * %.4f)" % (px / base_px)
+        if fam:
+            low = fam.lower()
+            mono = any(k in low for k in ("consolas", "mono", "cascadia", "courier"))
+            out["font-family"] = ('"Cascadia Mono","Consolas",monospace' if mono
+                                  else 'system-ui,"Segoe UI",sans-serif')
+    if weight:
+        out["font-weight"] = weight
+    if style:
+        out["font-style"] = style
+    fg = cfg.get("foreground")
+    if fg and str(fg).strip():
+        out["color"] = str(fg)
+    if cfg.get("underline"):
+        out["text-decoration"] = "underline"
+    overstrike = cfg.get("overstrike")
+    if overstrike and str(overstrike) not in ("", "0", "false", "False"):
+        out["text-decoration"] = (out.get("text-decoration", "") + " line-through").strip()
+    lm = cfg.get("lmargin1") or cfg.get("lmargin2")
+    try:
+        if lm:
+            out["padding-left"] = "%.1fpx" % float(lm)
+    except Exception:
+        pass
+    bg = cfg.get("background")
+    if bg and str(bg).strip():
+        out["background-color"] = str(bg)
+    return out
+
+
+def _decl(d: Dict[str, str]) -> str:
+    """CSS declarations for one tag.
+
+    Values are quote-normalised because a Tk font family is a real string that can
+    contain double quotes, and this output goes inside a style="..." attribute: an
+    unescaped " closes the attribute early and the browser silently drops the rest of
+    the declaration. Observed in the first real render - font-family came out as
+    system-ui,"Segoe UI" and the rule truncated. Single quotes are valid CSS here.
+    """
+    return ";".join("%s:%s" % (k, str(v).replace('"', "'"))
+                   for k, v in d.items() if v)
+
+
+# C7: the blocks a user may quote back at the model. Assistant-authored prose only.
+# Deliberately NOT included:
+#   "body"     - that is the USER's own text (render_user_message tags it "body"), and quoting
+#                your own message back at the model is noise that looks like it is working.
+#   acc_*      - tool drawers. A raw tool dump pasted into the composer is not a quote.
+#   reason_*   - the thinking drawer, not the reply.
+#   dim/note/error/marker/managed - chrome: timestamps, notes, error banners.
+#   tables     - a box-drawing grid quoted as text is unreadable.
+_QUOTABLE = frozenset({"asst_body", "h1", "h2", "h3", "h4", "h5", "h6"})
+
+# The role split the transcript bubbles need. A line belongs to the USER if it carries the tags
+# render_user_message writes ("user_hdr" for the name, "body" for the text). Everything else -
+# asst_body, the accordion drawers, reasoning, headings, code, tables, notes - is model-side, which
+# is the asymmetry the design asks for: your turns in a bubble on the right, everything the model
+# produced flush left with no bubble.
+# ⚠ "body" is NOT exclusive to user turns: _render_welcome writes its greeting with ["body"] too,
+# so a bare body line is ambiguous and the header above it decides (see the role logic in render()).
+# That mis-bubbled the welcome greeting onto the right as a user turn - owner 2026-11-13.
+_USER_TAGS = frozenset({"user_hdr", "body"})
+
+# Tk tag name -> (html element, css class). Anything not listed renders as a div
+# carrying the tag name as its class, which is still a block element - never an
+# unknown inline tag.
+_BLOCK_ELEMENT = {
+    "body": ("div", "body"),
+    "asst_body": ("div", "asst_body"),
+    "user_hdr": ("div", "user_hdr"),
+    "asst_hdr": ("div", "asst_hdr"),
+    "dim": ("div", "dim"),
+    "error": ("div", "error"),
+    "note": ("div", "note"),
+    "marker": ("div", "marker"),
+    "managed": ("div", "managed"),
+    "reason_hdr": ("div", "reason_hdr"),
+    "reason_body": ("div", "reason_body"),
+    "h1": ("h1", "h1"),
+    "h2": ("h2", "h2"),
+    "h3": ("h3", "h3"),
+    "h4": ("h4", "h4"),
+    "h5": ("h5", "h5"),
+    "h6": ("h6", "h6"),
+}
+
+
+# ── C9: syntax highlighting ────────────────────────────────────────────────────────
+# Optional by design. The renderer must still work with pygments absent (the installer bundles a
+# hardcoded dependency list, so a missing pygments is a real possibility on an existing machine), and
+# it must degrade to today's plain <pre> rather than to no code block at all.
+try:
+    from pygments import highlight as _pyg_highlight
+    from pygments.formatters import HtmlFormatter as _PygFormatter
+    from pygments.lexers import get_lexer_by_name as _pyg_lexer
+    from pygments.util import ClassNotFound as _PygNotFound
+    _HAVE_PYGMENTS = True
+    # nowrap: emit only the token spans, so the result drops inside the renderer's own <pre>.
+    # classprefix: every class is tok-<type>, which cannot collide with the tag-derived classes the
+    # renderer already emits (body, dim, inline_code, ...).
+    _TOKEN_FMT = _PygFormatter(nowrap=True, classprefix="tok-")
+except Exception:                                          # noqa: BLE001
+    _pyg_highlight = _pyg_lexer = _PygFormatter = _PygNotFound = None
+    _HAVE_PYGMENTS = False
+    _TOKEN_FMT = None
+
+# Lexer lookups are memoised INCLUDING the misses. pygments' get_lexer_by_name() runs a fuzzy match
+# across every lexer when a name misses - measured at 63.8 ms versus 0.008 ms for a hit - and the
+# language tag reaching here comes from MarkdownStream's allow-list, so a miss should be impossible.
+# Caching None keeps a hand-built buffer (or a future allow-list edit) from paying it repeatedly on
+# the render path, which runs at up to 20 Hz while streaming.
+_LEXERS: Dict[str, Any] = {}
+
+# Languages whose INTENT the tag must keep but which pygments has no lexer alias for. svg is the
+# case: C8 offers "render" on an svg block, so the tag has to say svg, while colouring it is the xml
+# lexer's job. Kept separate from the allow-list so the two concerns stay independent.
+_LEXER_ALIAS = {"svg": "xml"}
+
+
+def _lexer_for(lang: str):
+    if not lang or not _HAVE_PYGMENTS:
+        return None
+    if lang in _LEXERS:
+        return _LEXERS[lang]
+    try:
+        lx = _pyg_lexer(_LEXER_ALIAS.get(lang, lang))
+    except Exception:                                       # noqa: BLE001
+        lx = None
+    _LEXERS[lang] = lx
+    return lx
+
+
+def _highlight_code(text: str, lang: str) -> str:
+    """Highlighted inner HTML for one code block, or "" to fall back to plain text.
+
+    nowrap=True so the result drops straight inside the existing <pre> - the block keeps its class,
+    its data-quote attribute (C7 selection quoting reads the element's text, which is unchanged) and
+    the copy button the shell attaches to every <pre>.
+
+    Every failure returns "" rather than raising: a lexer that chokes on odd input must cost the
+    colour, never the code block. pygments escapes its own output, so no caller-side escaping here.
+    """
+    if not text or not lang or not _HAVE_PYGMENTS:
+        return ""
+    lx = _lexer_for(lang)
+    if lx is None:
+        return ""
+    try:
+        return _pyg_highlight(text, lx, _TOKEN_FMT)
+    except Exception:                                       # noqa: BLE001
+        return ""
+
+
+_LANG_PREFIX = "lang_"
+
+
+def _block_lang(tags) -> str:
+    """The canonical language carried by a code line's tags, or ""."""
+    for t in tags or ():
+        if t.startswith(_LANG_PREFIX):
+            return t[len(_LANG_PREFIX):]
+    return ""
+
+
+# Token palette, generated FROM pygments rather than transcribed, so a pygments upgrade cannot
+# silently desync the colours from the classes it emits. Scoped under .code_block and duplicated for
+# the light theme, because the dark palette is unreadable on the light surface.
+_TOKEN_CSS = ""
+
+
+def _only_token_rules(defs: str) -> str:
+    """Keep ONLY the `.code_block .tok-*` rules from a generated style sheet.
+
+    get_style_defs() also emits a bare `.code_block { background; color }` and a global
+    `pre { line-height: 125% }`. Both are regressions here, and the colour suite caught the first:
+    the block's own colour belongs to the app's tag table, which BOTH sinks share - letting a
+    generated rule override it makes the web build colour code differently from Tk, which is the one
+    thing the one-renderer-two-sinks design forbids. The global `pre` rule would also have restyled
+    every markdown table. Token spans are the only thing this feature is allowed to colour.
+    """
+    return "\n".join(ln for ln in defs.splitlines()
+                     if ln.startswith(".code_block .")
+                     or ln.startswith('html[data-theme="light"] .code_block .'))
+
+
+def _token_css() -> str:
+    global _TOKEN_CSS
+    if _TOKEN_CSS or not _HAVE_PYGMENTS:
+        return _TOKEN_CSS
+    try:
+        # classprefix MUST match _TOKEN_FMT. The first version built these formatters without it, so
+        # the CSS targeted .k while the HTML emitted class="tok-k" - every rule dead, every block
+        # uncoloured, and nothing would have raised. The suite now asserts that every class the
+        # renderer emits has a rule that matches it.
+        dark = _PygFormatter(style="native", classprefix="tok-").get_style_defs(".code_block")
+        light = _PygFormatter(style="default", classprefix="tok-").get_style_defs(".code_block")
+        # Re-scope the light rules under the theme selector the shell already sets.
+        light = "\n".join(
+            ("html[data-theme=\"light\"] " + ln) if ln.startswith(".code_block") else ln
+            for ln in light.splitlines())
+        _TOKEN_CSS = ("/* C9: generated from pygments at import; do not hand-edit. */\n"
+                      + _only_token_rules(dark) + "\n" + _only_token_rules(light))
+    except Exception:                                       # noqa: BLE001
+        _TOKEN_CSS = ""
+    return _TOKEN_CSS
+
+
+# ── links ───────────────────────────────────────────────────────────────────────
+# The app tags a bare URL with `link` and inserts the URL ITSELF as the text
+# (deskpilot.py:552, the one and only site that applies the tag - markdown
+# [label](url) is not parsed at all, so there is no label-vs-URL case). The href is
+# therefore recoverable from the span, which is why the renderer does NOT keep a
+# second URL registry: a copy keyed by id(span) would go stale the moment the buffer
+# is re-rendered, and "stale" in a link means opening the WRONG address.
+_URL_RE = re.compile(r"^\s*(https?://[^\s<>\"'()\[\]{}\x00-\x1f]+)\s*$")
+
+
+def _link_href(text: str) -> Optional[str]:
+    """The URL to make clickable, or None to leave the span as plain text.
+
+    Scheme guard lives HERE rather than only at click time: an unsafe URL is never
+    rendered as a link at all, so there is no affordance to mislead and no
+    `javascript:`/`file:`/`data:` href sitting in the DOM for anything else to find.
+    http(s) only - which is also exactly what the Tk app's URL_RE can match, so the
+    two shells cannot disagree about what is a link.
+    """
+    m = _URL_RE.match(text or "")
+    return m.group(1) if m else None
+
+
+class HtmlRenderer:
+    """Render a TranscriptBuffer into an HTML fragment.
+
+    `tag_cfg` is the buffer's tag_configure() table, i.e. whatever
+    _configure_text_tags() set up. Pass the app's real one.
+    """
+
+    def __init__(self, tag_cfg: Dict[str, dict], base_px: float = 0.0):
+        self.cfg = tag_cfg or {}
+        # Tag configuration is READ LIVE at render time, not snapshotted. _add_accordion
+        # mints a fresh tag per drawer (acc_<id>_hdr / acc_<id>_body) and
+        # _toggle_accordion flips elide on it afterwards, so a snapshot taken at boot
+        # would know nothing about any drawer that exists - every tool call would render
+        # permanently expanded, which is exactly the regression this class exists to
+        # avoid. self.cfg stays as the base for stylesheet().
+        self._live: Dict[str, dict] = dict(self.cfg)
+        self._binds: Dict[Tuple[str, str], Any] = {}
+        # Derive the base from the tag table itself rather than trusting a caller-supplied
+        # number: `body` is the tag the whole scale is measured against, and reading it back
+        # means a change to FONT_BASE/FONT_DELTA cannot silently re-inflate the transcript.
+        self.base_px = float(base_px) if base_px else _tag_base_px(self.cfg)
+        self._styles: Dict[str, str] = {}
+        self._refresh_styles(self.cfg)
+        # stylesheet() ships THIS boot-size table, not the live one. Accordion tags are minted per
+        # drawer and the emitted HTML carries the generic .acc_hdr / .acc_body classes, so a
+        # per-drawer rule could never match anything - it is dead weight. Refreshing _styles per
+        # render (below) would otherwise grow the shipped CSS by ~130 bytes per drawer: measured at
+        # 80,019 chars / 619 rules on a 300-drawer chat, against 19 rules for the boot table.
+        self._boot_styles = dict(self._styles)
+
+    def _refresh_styles(self, table: Dict[str, dict]) -> None:
+        """Rebuild the tag -> CSS-declaration table from `table`.
+
+        ⚠ Called from render() as well as __init__, and that is the whole story. The app builds ONE
+        renderer at startup (web_main._init_ui) and mints accordion tags per drawer during a turn
+        (`_add_accordion` -> acc_<id>_hdr / acc_<id>_body). A table built once at boot therefore knew
+        nothing about any drawer that exists, and the span emitter filters tags by membership in it
+        (`t in self._styles`), so EVERY tool call, tool output and reasoning header rendered with no
+        colour at all - white text on the body colour - while the collapse/expand logic, which reads
+        the live table, kept working. Elision was live and colour was not, which is why this survived
+        every existing check.
+
+        Rebuilt rather than memoised per tag: `_ui_tool_output_accordion` RE-COLOURS an existing tag
+        when the result lands (amber while running -> green/red when finished), so a cached style
+        would freeze the first colour and show a running command as still running forever.
+        """
+        self._styles = {}
+        for name, c in (table or {}).items():
+            # self.base_px, NOT the base_px parameter: the derivation above is what makes the
+            # ratio correct, and passing the raw argument here silently ignored it (with the new
+            # 0.0 default that is a ZeroDivisionError rather than the old subtle wrongness).
+            css = _css_from_tag(c, self.base_px)
+            if css:
+                self._styles[name] = _decl(css)
+
+    # ── elision ───────────────────────────────────────────────────────────
+    @staticmethod
+    def _truthy(v: Any) -> bool:
+        return str(v).strip().lower() not in ("", "0", "false", "none", "no")
+
+    def _elided(self, tags: Tuple[str, ...]) -> bool:
+        """Would Tk hide these characters? elide on ANY of the run's tags does it."""
+        for t in tags:
+            c = self._live.get(t) or self.cfg.get(t) or {}
+            if self._truthy(c.get("elide")):
+                return True
+        return False
+
+    # ── inline ────────────────────────────────────────────────────────────
+    def _inline(self, text: str, tags: Tuple[str, ...], href: Optional[str]) -> str:
+        s = html.escape(text)
+        # Wrap innermost-first so <b><i>x</i></b> nests the way Tk's priorities do.
+        order = ["inline_code", "italic", "bold", "strike"]
+        for t in order:
+            if t in tags:
+                el = {"inline_code": "code", "italic": "em",
+                      "bold": "strong", "strike": "s"}[t]
+                # The tag name rides on as a CLASS so the generated stylesheet can reach it. `.inline_code`
+                # carries the Tk tag table's cyan (#7DD3FC), and `inline_code` is deliberately not in the
+                # block's `extra` style string because it becomes an element rather than a declaration -
+                # so with a bare `<code>` nothing matched that rule and every inline code span rendered
+                # body-coloured. That was the one colour the chat box was actually missing.
+                s = '<%s class="%s">%s</%s>' % (el, t, s, el)
+        cls = [t for t in tags if t in self._styles and t not in _BLOCK_ORDER]
+        extra = ";".join(self._styles[t] for t in cls
+                         if t not in ("bold", "italic", "inline_code", "strike"))
+        if href:
+            # text-decoration:none because the browser's own `a` default would
+            # underline regardless of the inline style below (element defaults beat
+            # inheritance); the underline comes from the `link` tag instead.
+            return ('<a href="%s" data-link="1" style="text-decoration:none;%s">%s</a>'
+                    % (html.escape(href, quote=True), extra, s))
+        if extra:
+            return '<span style="%s">%s</span>' % (extra, s)
+        return s
+
+    # ── block assembly ────────────────────────────────────────────────────
+    @staticmethod
+    def _line_tag(runs: List[Tuple[str, Tuple[str, ...]]]) -> List[dict]:
+        """Split the buffer's runs into lines: [{text, tags, marker}]."""
+        lines: List[dict] = []
+        cur_text: List[str] = []
+        cur_tags: Tuple[str, ...] = ()
+        for text, tags in runs:
+            i = 0
+            while i < len(text):
+                nl = text.find("\n", i)
+                piece = text[i:] if nl < 0 else text[i:nl]
+                if piece:
+                    # A run's tags REPLACE the line's for its own span; we keep the
+                    # FIRST run's tags as the line's identity (that is what carries
+                    # body/asst_body/code_block) and store the pieces for inline use.
+                    lines.append({"kind": "span", "text": piece, "tags": tuple(tags)})
+                    if not cur_tags:
+                        cur_tags = tuple(tags)
+                if nl >= 0:
+                    lines.append({"kind": "nl", "text": "\n", "tags": tuple(tags)})
+                    cur_tags = ()
+                    i = nl + 1
+                else:
+                    i = len(text)
+        return lines
+
+    def render(self, buf: Any) -> str:
+        """Full buffer -> HTML. Reads the buffer's CURRENT tag table (see __init__)."""
+        try:
+            self._live = buf.tag_map()
+            # The style table has to follow the live tag table for the same reason elision does: see
+            # _refresh_styles. Without this, drawers minted after startup render uncoloured.
+            self._refresh_styles(self._live)
+            # Tag bindings too: an accordion header is only recognisable as clickable by
+            # asking the sink whether anything is bound to <Button-1> on its tag.
+            self._binds = dict(getattr(buf, "_tag_binds", {}) or {})
+        except Exception:
+            pass
+        return self._emit(buf.runs(), buf)
+
+    def _emit(self, runs: List[Tuple[str, Tuple[str, ...]]], buf: Any) -> str:
+        # Embedded objects are recorded as zero-width marker runs tagged
+        # __embedded_<id>__, so that tag is the only way to find the record again.
+        embeds: Dict[str, Any] = {}
+        for rec in getattr(buf, "embedded", lambda: [])():
+            embeds["__embedded_%d__" % id(rec)] = rec
+        spans = self._line_tag(runs)
+        # group spans into lines
+        lines: List[dict] = []
+        cur: dict = {"spans": [], "tags": ()}
+        for sp in spans:
+            if sp["kind"] == "nl":
+                # Keep the terminator's tags: a span-less line can only be tested for
+                # elision through them (see _line_hidden).
+                cur["nl_tags"] = sp["tags"]
+                lines.append(cur)
+                cur = {"spans": [], "tags": ()}
+            else:
+                if not cur["tags"]:
+                    cur["tags"] = sp["tags"]
+                cur["spans"].append(sp)
+        if cur["spans"]:
+            lines.append(cur)
+
+        # Blocks are collected as (role, html) and grouped at the end, so a run of consecutive
+        # same-role blocks becomes ONE bubble. Grouping after the fact rather than inside the loop
+        # keeps the block rules (code fences, tables, quotes) exactly as they were - they emit into
+        # the same list and cannot tell they are being grouped.
+        out: List[tuple] = []
+        # Role of the most recent header line, so an ambiguous `body` line can inherit it.
+        # "user" matches the pre-existing default for a body line that precedes any header.
+        last_hdr = "user"
+        i = 0
+        while i < len(lines):
+            ln = lines[i]
+            tags = ln["tags"]
+            role = "user" if _USER_TAGS & set(tags) else "asst"
+            # "body" is shared: user text and the welcome greeting both use it, so a bare body
+            # line takes the role of the nearest header above it. user_hdr / asst_hdr are the
+            # only lines that write a header, and every assistant reply begins with asst_hdr
+            # (render_markdown_full and _begin_assistant_block both do), so the header is the
+            # ground truth and body is just the ambiguous case. Default "user" preserves the old
+            # behaviour for a body line that appears before any header at all.
+            # ⚠ Only `body` is disambiguated here. `dim` deliberately keeps its own role: the
+            # timestamp line render_user_message writes is `dim`, and it renders left of the
+            # bubble - inheriting would drag it right and change a layout the owner approved.
+            if "user_hdr" in tags:
+                last_hdr = "user"
+            elif "asst_hdr" in tags:
+                last_hdr = "asst"
+            elif "body" in tags:
+                role = last_hdr
+            # A line whose every span is elided takes up NO display line in Tk (measured:
+            # count(...,'displaychars') returns None for it). Emitting an empty <div> for
+            # it would leave a blank row where Tk shows nothing, so collapsed drawers
+            # would look like gaps between paragraphs. Omit the line entirely.
+            if self._line_hidden(ln):
+                i += 1
+                continue
+            block = next((b for b in _BLOCK_ORDER if b in tags), None)
+            if block in ("code_block",):
+                j = i
+                body: List[str] = []
+                raw_lines: List[str] = []
+                lang = _block_lang(tags)
+                embeddable = True
+                while j < len(lines) and "code_block" in lines[j]["tags"] \
+                        and not self._line_hidden(lines[j]):
+                    body.append(self._line_html(lines[j], raw=True,
+                                                embeds=embeds))
+                    # Gather the UNESCAPED text as well. pygments escapes its own output, so feeding
+                    # it _line_html's already-escaped text would print &amp;amp;.
+                    raw_lines.append("".join(sp["text"] for sp in lines[j]["spans"]))
+                    if any("\x00" in sp["text"] for sp in lines[j]["spans"]):
+                        embeddable = False      # an embedded marker inside code: keep old path
+                    j += 1
+                hl = ""
+                if embeddable and lang:
+                    hl = _highlight_code("\n".join(raw_lines), lang)
+                # C8: data-lang is what lets the shell offer "view" on an svg/html block without
+                # re-parsing the fence. lang comes from the allow-list in deskpilot.py, but it is
+                # read back off the buffer, so a hand-built buffer could carry anything - escape it
+                # rather than trusting the producer.
+                attr = (' data-lang="%s"' % html.escape(lang, quote=True)) if lang else ""
+                out.append((role, '<pre class="code_block" data-quote="1"%s>%s</pre>'
+                            % (attr, hl or "\n".join(body))))
+                i = j
+                continue
+            if block in ("table_hdr", "table_row", "table_border"):
+                j = i
+                body = []
+                while j < len(lines) and ({"table_hdr", "table_row", "table_border"}
+                                          & set(lines[j]["tags"])) \
+                        and not self._line_hidden(lines[j]):
+                    body.append(self._line_html(lines[j], raw=True,
+                                                embeds=embeds))
+                    j += 1
+                out.append((role, '<pre class="mdtable">%s</pre>' % "\n".join(body)))
+                i = j
+                continue
+            if block == "quote":
+                j = i
+                body = []
+                while j < len(lines) and "quote" in lines[j]["tags"] \
+                        and not self._line_hidden(lines[j]):
+                    body.append(self._line_html(lines[j], embeds=embeds))
+                    j += 1
+                out.append((role, '<blockquote data-quote="1">%s</blockquote>'
+                            % "<br>".join(body)))
+                i = j
+                continue
+            if block in ("h1", "h2", "h3"):
+                out.append((role, self._wrap_block(block,
+                                                   self._line_html(ln,
+                                                                   embeds=embeds), ln)))
+                i += 1
+                continue
+            if block in ("rule",):
+                out.append((role, '<hr class="rule">'))
+                i += 1
+                continue
+            text = self._line_html(ln, embeds=embeds)
+            if not text.strip():
+                # Tk renders an empty line as vertical space; a blank <p> is the
+                # closest equivalent and keeps the paragraph rhythm identical.
+                out.append((role, '<div class="blank"></div>'))
+            elif block in ("error", "dim", "note"):
+                out.append((role, self._wrap_block(block, text, ln)))
+            else:
+                cls = "asst_body" if "asst_body" in tags else (
+                    "user_hdr" if "user_hdr" in tags else (
+                        "dim" if "dim" in tags else "body"))
+                # Accordion headers carry acc_*_hdr, which is NOT in _BLOCK_ORDER, so
+                # they arrive here rather than through the h1/h2/h3 branch. The hook has
+                # to be applied on this path too or no drawer is ever clickable.
+                out.append((role, self._wrap_block(cls, text, ln)))
+            i += 1
+        return self._group_turns(out)
+
+    @staticmethod
+    def _group_turns(blocks: List[tuple]) -> str:
+        """Wrap runs of same-role blocks in one .turn container.
+
+        A blank line is SPACING, not content, and it sits between a user turn and the reply that
+        follows it. Left to its own role it would open a bubble, close it, and reopen it - so blanks
+        join the group they follow and are emitted after it, keeping them outside the bubble where
+        they belong. Nothing is added, removed or reordered: this only inserts wrapper divs.
+        """
+        parts: List[str] = []
+        role: Optional[str] = None
+        group: List[str] = []
+        pending_blank: List[str] = []
+
+        def flush() -> None:
+            if not group:
+                return
+            parts.append('<div class="turn %s">%s</div>' % (role, "\n".join(group)))
+            del group[:]
+
+        for r, html in blocks:
+            if html == '<div class="blank"></div>':
+                pending_blank.append(html)
+                continue
+            if r != role:
+                flush()
+                parts.extend(pending_blank)   # spacing belongs BETWEEN turns, not inside one
+                del pending_blank[:]
+                role = r
+            group.extend(pending_blank)
+            del pending_blank[:]
+            group.append(html)
+        flush()
+        parts.extend(pending_blank)
+        return "\n".join(parts)
+
+    def _line_hidden(self, ln: dict) -> bool:
+        """True when Tk would display nothing for this line.
+
+        Only spans with actual characters count. A line made purely of the zero-width
+        embedded-object marker has no visible text either way, and treating it as hidden
+        would drop the object's own markup.
+        """
+        if not ln["spans"]:
+            # A line with no characters of its own: the blank between two paragraphs.
+            # In Tk the elide tag covers the NEWLINE characters too, so collapsing a
+            # drawer removes these lines' vertical space completely. The renderer used to
+            # emit <div class="blank"> for every one of them (~25px at a 13px chat font),
+            # so a collapsed reasoning section with a dozen paragraph breaks left several
+            # hundred pixels of phantom gap under "Thought for 4.8s" - the bug this fixes.
+            # Ask the line's own terminator: _line_tag gives the nl entry the tags of the
+            # run it came from, which the grouping loop used to throw away.
+            return self._elided(ln.get("nl_tags") or ())
+        seen_text = False
+        for sp in ln["spans"]:
+            if not sp["text"] or sp["text"] == "\x00":
+                continue
+            seen_text = True
+            if not self._elided(sp["tags"]):
+                return False
+        return seen_text
+
+    def _clickable_tag(self, ln: dict) -> str:
+        """The tag on this line that has a <Button-1> binding, if any.
+
+        This is how accordions work here. _add_accordion calls
+        tag_bind(hdr_tag, "<Button-1>", handler) on the sink; the buffer records it, the
+        page gets a data-hook attribute, and a click asks the app to run its OWN handler.
+        No collapse logic is duplicated in JS - which matters, because the real handler
+        also keeps _archive_expanded in sync, and a JS-only version would make a drawer
+        forget it was collapsed on the next reload.
+        """
+        for sp in ln["spans"]:
+            for t in sp["tags"]:
+                if (t, "<Button-1>") in self._binds:
+                    return t
+        return ""
+
+    def _wrap_block(self, tag: str, inner: str, ln: dict) -> str:
+        """Wrap a line in a REAL html element.
+
+        The Tk sink's tag names are NOT html element names. Emitting
+        <asst_body class="asst_body"> makes the browser treat the line as an
+        unknown INLINE element, so every transcript line runs together into one
+        wall of text - and <body class="body"> inside a <div> is dropped by the
+        parser outright. Map the tag to a block element instead.
+        """
+        hook = self._clickable_tag(ln)
+        attr = ' data-hook="%s"' % hook if hook else ""
+        el, cls = _BLOCK_ELEMENT.get(tag, ("div", tag))
+        if tag.startswith("acc_"):
+            cls = "acc_hdr" if tag.endswith("_hdr") else "acc_body"
+        if hook:
+            cls += " clickable"
+        # data-quote is what the selection popover keys on: a selection may only be quoted when
+        # it starts AND ends inside one such element, so the attribute has to sit on the block.
+        if tag in _QUOTABLE:
+            attr += ' data-quote="1"'
+        return '<%s class="%s"%s>%s</%s>' % (el, cls, attr, inner, el)
+
+    def _line_html(self, ln: dict, raw: bool = False,
+                   embeds: Optional[Dict[str, Any]] = None) -> str:
+        parts: List[str] = []
+        for sp in ln["spans"]:
+            # The href comes from the span itself (see _link_href). `raw` is the code-
+            # block path, which escapes and never links: a URL inside a code sample is
+            # text the user is reading, not a destination, and Tk agrees - code_block
+            # lines are not run through the link tagger.
+            href = (None if raw or "link" not in sp["tags"]
+                    else _link_href(sp["text"]))
+            if "\x00" in sp["text"]:
+                # embedded object: an image thumbnail becomes <img>, a code button
+                # becomes a real button, anything else is a placeholder span.
+                for chunk in re.split(r"(\x00)", sp["text"]):
+                    if chunk == "\x00":
+                        parts.append(self._embed_html(sp["tags"], embeds or {}))
+                    elif chunk:
+                        parts.append(html.escape(chunk) if raw else
+                                     self._inline(chunk, sp["tags"], href))
+                continue
+            parts.append(html.escape(sp["text"]) if raw else
+                         self._inline(sp["text"], sp["tags"], href))
+        return "".join(parts)
+
+    @staticmethod
+    def _embed_html(tags: Tuple[str, ...], embeds: Dict[str, Any]) -> str:
+        rec = next((embeds[t] for t in tags if t in embeds), None)
+        if rec is None:
+            return '<span class="embed"></span>'
+        obj = getattr(rec, "obj", None)
+        if isinstance(obj, str) and obj.startswith("data:image"):
+            # alt text keeps the image discoverable to a screen reader and to
+            # find-in-page, neither of which a bare <img> gets.
+            # C15: data-full carries a HANDLE for the ORIGINAL, because `obj` is a downscaled
+            # thumbnail - the renderer cannot show more pixels than the URI holds. It is a file path
+            # when there is one, or an "img:..." token when the image arrived inline (a composer
+            # attachment has no file behind it). Empty only when neither exists, which is the honest
+            # "zoom is all we have" case. Escaped: a Windows path is full of backslashes and can
+            # hold quotes.
+            full = html.escape(str((getattr(rec, "props", {}) or {}).get("path", "") or ""),
+                               quote=True)
+            return ('<img class="thumb" src="%s" data-link="1" data-full="%s" '
+                    'alt="embedded image">' % (obj, full))
+        text = str((getattr(rec, "props", {}) or {}).get("text", ""))
+        if text:
+            return '<button class="embedbtn" data-embed="1">%s</button>' % html.escape(
+                text)
+        return '<span class="embed"></span>'
+
+    # ── stylesheet ────────────────────────────────────────────────────────
+    def stylesheet(self) -> str:
+        """CSS derived from the app's own tag table (see module docstring)."""
+        rows = []
+        for name, css in sorted(self._boot_styles.items()):
+            rows.append(".%s{%s}" % (name, css))
+        # C9 token colours are STATIC (one table for every code block, both themes), so they belong
+        # here alongside the boot table rather than being re-derived per render.
+        tok = _token_css()
+        if tok:
+            rows.append(tok)
+        return "\n".join(rows)

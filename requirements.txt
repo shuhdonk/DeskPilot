@@ -25,7 +25,7 @@ nvidia-cublas-cu12      # GPU dictation: ctranslate2 needs cuBLAS (deskpilot.py 
 # left). Without it everything still works - Settings opens the classic Tk dialog -
 # so this is optional in the "the app runs" sense and required in the "you get the
 # documented UI" sense. It is NOT auto-discovered by PyInstaller at build time either:
-# see INSTALL_WINDOWS.md Step 7 for the --collect-all flags.
+# see INSTALL_WINDOWS.md -> "Building the installer" for the --collect-all flags.
 #
 # Linux: pywebview cannot choose a browser engine by itself, so the [qt] extra is
 # mandatory there - it pulls PyQt6 + PyQt6-WebEngine, which bundle their own render

@@ -1,0 +1,2687 @@
+# -*- coding: utf-8 -*-
+r"""DeskPilot (web) - the Tk main window replaced by a WebView2 window.
+
+RUN IT:  py -3 web_main.py
+         py -3 web_main.py --tk     (the unchanged Tk UI, for A/B comparison)
+
+THE DESIGN, IN ONE PARAGRAPH
+DeskpilotApp is subclassed, not rewritten. `_init_state()` (verified UI-free) runs
+unchanged, so the agentic loop, tool execution, compaction, MCP, settings and chat store
+are the SAME CODE the Tk app uses - including the 973-line `_chat_worker_inner` that a
+from-scratch port would have had to reproduce and get subtly wrong. `_init_ui()` is
+replaced: the app's real MarkdownStream renders into a TranscriptBuffer that has been
+validated operation-by-operation against a real tk.Text, that buffer becomes HTML, and a
+pump thread drains the app's existing `_ui_queue` on the same 50 ms cadence Tk used.
+
+WHY A PUMP THREAD
+`webview.start()` must own the OS main thread (webview/__init__.py raises otherwise), so
+the thread that renders can no longer BE the main thread. The app never depended on that
+identity - every worker->UI call already goes through `_ui_queue`, drained by
+`_poll_ui_queue`. The three places that DID compare against `threading.main_thread()` are
+fixed in deskpilot.py itself via `_ui_thread()`, because two of them (the clipboard
+tools) would otherwise deadlock for 10 s and report "no clipboard access".
+
+WHAT IS NOT PORTED YET, AND SAYS SO
+Anything that opens a real Tk window (the ⇌ prompt editor, the skills manager, the file
+workspace browser) is reported through the toast rather than silently doing nothing.
+"""
+import json
+import os
+import re
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import deskpilot as app                      # noqa: E402
+from transcript_buffer import TranscriptBuffer   # noqa: E402
+from transcript_html import HtmlRenderer     # noqa: E402
+from web_dialogs import (DialogRouter, FileDialogRouter, SimpleDialogRouter,  # noqa: E402
+                         _win_clipboard_get, _win_clipboard_set)
+from web_shim import (AfterScheduler, ComboShim, EntryShim, FrameShim,   # noqa: E402
+                      ListboxShim, RootShim, VarShim, WidgetShim)
+
+try:
+    import webview
+except Exception:                                  # pragma: no cover
+    webview = None
+
+PUSH_INTERVAL = 0.05       # 20 Hz; the Phase 1 spike measured this as well in budget
+
+
+def _resource_dir() -> Path:
+    """Where the shell's own data files live.
+
+    Frozen (PyInstaller onedir): the entry script is compiled into PYZ-00.pyz, so
+    ``__file__`` is NOT a folder containing web_ui.html - the html ships as --add-data
+    at the bundle root, which is ``sys._MEIPASS``. Reading it from HERE would make the
+    shipped exe print "missing ...web_ui.html" and exit 2: a build that packages
+    cleanly and does not start. Source runs keep using the script folder.
+    """
+    meipass = getattr(sys, "_MEIPASS", None)
+    return Path(meipass) if meipass else HERE
+
+
+UI_HTML = _resource_dir() / "web_ui.html"
+
+# Widget names the Tk build assigns in _build_ui*, measured from the source
+# (dev_scripts/_widgets.py). The web shell gives each one an equivalent so the ~120
+# existing call sites keep working; a name missing here raises AttributeError loudly
+# instead of silently no-oping.
+_LABELS = ("ctx_top_label", "temp_top_label", "top_model_label",
+           "project_top_label", "speed_label", "status_label",
+           "chat_search_results")
+_BUTTONS = ("send_btn", "revert_btn", "tts_btn", "mic_btn")
+_CHECKS = ("prompt_check", "studio_check")
+
+
+class WebApp(app.DeskpilotApp):
+    """DeskpilotApp with the web shell swapped in."""
+
+    # Agent-team Batch D: this shell shows an agent's permission request as a card in the Agents
+    # tab (the user answers it there), so a background agent never opens a modal here.
+    AGENT_PERMISSION_CARDS = True
+
+    def __init__(self) -> None:
+        self._win = None
+        self._chrome_dirty = True
+        self._last_payload = ""
+        self._pump: Optional[threading.Thread] = None
+        self._pump_stop = threading.Event()
+        self._dialogs: Optional[DialogRouter] = None
+        self._toasts: List[dict] = []
+        super().__init__()
+
+    # ── the replaced half of __init__ ─────────────────────────────────────
+    def _init_ui(self) -> None:
+        """No Tk. Buffer + shims + pump, doing what Tk's _init_ui does."""
+        # ── the transcript: the app's real renderer, writing into a buffer ──
+        self.chat_text = TranscriptBuffer(app=self)
+        self._configure_text_tags()          # the app's own tag table
+        self._html = HtmlRenderer(self.chat_text.tag_map())
+
+        # ── widget equivalents ────────────────────────────────────────────
+        # input_text is a second buffer, not a stub: send_message() reads it with
+        # get("1.0","end-1c") and clears it with delete("1.0","end"), which is exactly
+        # the API TranscriptBuffer implements and has been tested against real Tk.
+        self.input_text = TranscriptBuffer(app=self)
+        self.chat_list = ListboxShim(self)
+        self.chat_search = EntryShim(self)
+        self.chat_search_hits = FrameShim("Frame", self)
+        self.chat_search_results = WidgetShim("Label", self, "chat_search_results")
+        self.chips_frame = FrameShim("Frame", self)
+        self.pane = FrameShim("Panedwindow", self)
+        self._perm_inner = FrameShim("Frame", self)
+        self.sidebar = FrameShim("Frame", self)
+        # Seed the shim's width from settings. Tk sets this in _init_ui (deskpilot.py:9926), which
+        # the web build replaces, so without this line the shim reports its fallback and
+        # on_close()/_set_sidebar_visible() - which persist int(self.sidebar.winfo_width()) - write
+        # that fallback over the user's stored width on the first close, dragged or not.
+        self.sidebar.configure(width=_safe_int(self.settings.get("sidebar_width"), 246))
+        self.input_scroll = FrameShim("Frame", self)
+        self.think_combo = ComboShim(self, str(self.settings.get("thinking_level",
+                                                                "medium")))
+        self.temp_combo = ComboShim(self, "")
+        self.prompt_var = VarShim(self, bool(
+            self.settings.get("custom_system_prompt_enabled", False)))
+        self.studio_var = VarShim(self, False)
+        for nm in _LABELS + _BUTTONS + _CHECKS:
+            setattr(self, nm, WidgetShim(nm, self, nm))
+
+        # ── dialogs + clipboard ───────────────────────────────────────────
+        self._dialogs = DialogRouter(push=self._push_event)
+        app.messagebox = self._dialogs               # type: ignore[assignment]
+        app.simpledialog = SimpleDialogRouter(self._dialogs)  # type: ignore[assignment]
+        # filedialog has 5 call sites (attach, export, three folder pickers). Patching
+        # the module object covers all of them, including any added later.
+        app.filedialog = FileDialogRouter(lambda: self._win)  # type: ignore[assignment]
+        self.root_clipboard_set = _win_clipboard_set
+        self.root_clipboard_get = _win_clipboard_get
+
+        # ── root.after() -> the same queue the workers use ─────────────────
+        # One thread touches state, exactly as in the Tk build.
+        self._sched = AfterScheduler(fire=lambda fn: self._ui_queue.put(fn))
+        self.root = RootShim(self._sched,
+                             geometry=str(self.settings.get("window_geometry")
+                                          or "1280x800+100+100"))
+        self.root.title("%s — AI Desktop Assistant" % app.APP_NAME)
+        self.root.minsize(960, 620)
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        # Tell deskpilot which thread owns the UI BEFORE anything posts to it.
+        self._pump = threading.Thread(target=self._pump_loop, daemon=True,
+                                      name="dp-ui")
+        app._UI_THREAD[0] = self._pump
+        self._pump.start()
+
+        # ── the same startup sequence Tk's _init_ui runs ───────────────────
+        if not self.chats["order"]:
+            self.new_chat()
+        else:
+            self.chat_text.delete("1.0", "end")
+            self._render_welcome()
+            self._refresh_chat_list()
+        # Same restore Tk does at deskpilot.py:9925 - a collapsed sidebar stays collapsed
+        # across restarts. save=False: this is applying stored state, not new user intent.
+        if self.settings.get("sidebar_collapsed"):
+            self._set_sidebar_visible(False, save=False)
+        self._chrome_dirty = True
+        self._start_hang_watchdog()
+        self._refresh_ctx_topbar()
+        self._mcp_connect_all()
+        # Warm the spell dictionary NOW so the FIRST right-click of a session has
+        # corrections. Off-thread; nothing here waits for it.
+        self._ensure_spell_engine()
+        print("[%s web] ready - transcript buffer + %d tag rules"
+              % (app.APP_NAME, len(self.chat_text.tag_map())))
+
+    def _ensure_spell_engine(self):
+        """Start building the shared SpellChecker; return it, or None while loading.
+
+        Built at STARTUP, the way Tk's _init_ui does it. My first version built it
+        lazily on the first right-click, so that first click always came back with
+        no suggestions - and the first click is exactly what the owner tried.
+        ~23 MB and ~1.5 s, so it still never runs on the caller's thread; it just
+        starts while the window is coming up.
+
+        Honours settings["spellcheck_enabled"]: the web path ignored that toggle
+        before, so turning Spell Check off in Settings changed nothing here.
+        """
+        if not self.settings.get("spellcheck_enabled"):
+            # BEFORE the cached-engine return: the web path used to check this only
+            # when nothing was built yet, so once warmed, turning Spell Check off in
+            # Settings did nothing until restart. Tk checks it on every rescan.
+            return None
+        if getattr(self, "_web_spell_engine", None) is not None:
+            return self._web_spell_engine
+        if app.SpellChecker is None:
+            self._web_spell_failed = True
+            return None
+        if getattr(self, "_web_spell_building", False) or \
+           getattr(self, "_web_spell_failed", False):
+            return None
+        self._web_spell_building = True
+        w = self
+
+        def _build() -> None:
+            try:
+                # distance=1 for the reason the Tk build records: distance=2
+                # costs ~2x and starts "correcting" short real words.
+                w._web_spell_engine = app.SpellChecker(distance=1)
+            except Exception as exc:
+                # Permanent for the session - retrying per click is what hung the Tk
+                # build in a frozen bundle without the wordlist - but LOUD: a silent
+                # permanent failure looks identical to "no typos found", which is how
+                # this bug hid. The page cannot surface it (it .catch()es silently).
+                w._web_spell_failed = True
+                print("[web] spellcheck engine unavailable: %s: %s"
+                      % (type(exc).__name__, exc))
+            finally:
+                w._web_spell_building = False
+
+        threading.Thread(target=_build, daemon=True).start()
+        return None
+
+    # ── the UI thread ─────────────────────────────────────────────────────
+    def _pump_loop(self) -> None:
+        """Drain _ui_queue at Tk's cadence, then push the view.
+
+        Calls the real _poll_ui_queue so the heartbeat stamp the hang watchdog measures,
+        the _main_activity name it reports, and the queue-depth metric all keep working.
+        """
+        next_push = 0.0
+        while not self._pump_stop.is_set() and not self._closed:
+            try:
+                self._poll_ui_queue()
+            except Exception:
+                traceback.print_exc()
+            now = time.monotonic()
+            if now >= next_push:
+                next_push = now + PUSH_INTERVAL
+                try:
+                    self._push_view()
+                except Exception:
+                    traceback.print_exc()
+            time.sleep(0.005)
+        # Drain whatever is left so a Stop-then-close does not lose the final render.
+        try:
+            self._poll_ui_queue()
+        except Exception:
+            pass
+
+    # ── pushing state to JS ───────────────────────────────────────────────
+    def _push_event(self, kind: str, payload: Dict[str, Any]) -> None:
+        """Send one event to the page. Safe from ANY thread, including the pump."""
+        if self._win is None:
+            if kind == "toast":
+                self._toasts.append(payload)
+            return
+        try:
+            self._win.evaluate_js("window.dpEvent(%s)" % json.dumps(
+                {"kind": kind, "payload": payload}, ensure_ascii=False))
+        except Exception:
+            pass
+
+    def _push_view(self) -> None:
+        if self._win is None:
+            return
+        body = self._html.render(self.chat_text)
+        if not self._chrome_dirty and body == getattr(self, "_last_body", None) \
+                and not self._toasts:
+            return
+        changed = body != getattr(self, "_last_body", None)
+        self._last_body = body
+        chrome = self._chrome_state() if self._chrome_dirty else None
+        if self._chrome_dirty:
+            self._chrome_dirty = False
+        payload: Dict[str, Any] = {}
+        if changed:
+            payload["html"] = body
+        if chrome is not None:
+            payload["chrome"] = chrome
+        if self._toasts:
+            payload["toasts"] = self._toasts
+            self._toasts = []
+        if not payload:
+            return
+        blob = json.dumps(payload, ensure_ascii=False)
+        if blob == self._last_payload:
+            return
+        self._last_payload = blob
+        try:
+            self._win.evaluate_js("window.dpUpdate(%s)" % blob)
+        except Exception:
+            pass
+
+    # ── Tk repaint legs replaced by ONE dirty flag ────────────────────────
+    # In the Tk build a Studio click repaints four widgets through these three
+    # methods. The web shell has no such widgets: the toggle label, the chip colours
+    # and the top-bar temperature are all DERIVED from _chrome_state(), which the pump
+    # pushes at 20 Hz. Letting the Tk chain run here only made it re-enter itself -
+    # WidgetShim.configure() marks chrome dirty, and _chrome_state() reads those very
+    # shims back, so a repaint triggered during a repaint never settled (the "slow to
+    # change" report, and the recursion the checkbox hit). One flag, one pass.
+    def _sync_studio_check_from_mode(self, mode: str) -> None:
+        self.studio_var.set(mode != "off")
+        self._chrome_dirty = True
+
+    def _refresh_perm_colors(self) -> None:
+        self._chrome_dirty = True
+
+    def _on_chat_state_change(self) -> None:
+        """A chat's sidebar state (running / pending / finished) just changed.
+
+        The base class calls this from the WORKER thread when a human-facing modal opens or closes.
+        Setting one bool is the whole job and is atomic in CPython, which is why this does not marshal
+        through _call(): the pump reads the flag on its next 20 Hz pass. _call() here would block the
+        worker on the pump - and the pump is exactly what this signal is trying to reach.
+        """
+        self._chrome_dirty = True
+
+    def _update_temp_topbar(self) -> None:
+        self._chrome_dirty = True
+
+
+    # The web <select> vocabulary is lowercase (none/low/medium/high/xhigh); the app's
+    # THINK_VALUES are Capitalised and include "Default" (= send nothing, let the server
+    # decide). Normalise into the option list so a Tk-authored chat cannot render blank.
+    _THINK_CHOICES = ("none", "low", "medium", "high", "xhigh")
+
+    def _thinking_choice(self, chat: dict) -> str:
+        raw = str((chat or {}).get("thinking")
+                  or self.think_combo.get() or "").strip().lower()
+        if raw in self._THINK_CHOICES:
+            return raw
+        # "default"/""/anything unrecognised: the server's own default is closest to
+        # "medium" in this list, which is what the Tk build shows for such a chat.
+        return "medium"
+
+    def _chrome_state(self) -> Dict[str, Any]:
+        """Everything the side bar, top bar and input row display.
+
+        Reads the app's REAL attributes (measured names: _ctx_used/_ctx_total,
+        speed_label's configured text, think_combo.get()), so the numbers cannot drift
+        from what the backend actually did.
+        """
+        chats: List[dict] = []
+        # Use the app's OWN visible list. _refresh_chat_list() computes _chat_visible by
+        # applying _chat_search_query() to the titles, and selection indices are rows of
+        # THAT list. Iterating chats["order"] here instead (which I did first) meant the
+        # app's filter never reached the page, so the browser had to re-implement it -
+        # two filters over one list, disagreeing the moment either changed.
+        visible = list(getattr(self, "_chat_visible", []) or [])
+        if not visible:
+            visible = list(self.chats.get("order", []))
+        # _run_chat_id is the chat the worker is generating for. Surfacing it here lets the
+        # sidebar show activity on a chat you have switched away from. Read on the main
+        # thread, which is where _chrome_state already runs.
+        running = str(getattr(self, "_run_chat_id", "") or "")
+        # C12: 'running' must mean RUNNING, not "this chat ran last". _run_chat_id is never reset when
+        # a turn ends, so comparing the id alone left the green pulse lit on the last-run chat for the
+        # rest of the session (measured headlessly before this change: _busy False, running still True).
+        # _busy is the app's own turn flag and is main-thread-owned, which is where this runs.
+        busy = bool(getattr(self, "_busy", False))
+        # A parked worker parks for the chat that is running, never for another one, so 'pending' is
+        # scoped to the same id rather than being app-global on the row.
+        awaiting = bool(getattr(self, "_awaiting_user", lambda: False)())
+        done_unseen = str(getattr(self, "_turn_done_unseen", "") or "")
+        for cid in visible:
+            c = self.chats["chats"].get(cid) or {}
+            chats.append({
+                "id": cid,
+                "title": c.get("title") or "Untitled",
+                "project": c.get("project") or "",
+                "msgs": len(c.get("messages") or []),
+                "running": bool(busy and cid == running),
+                "pending": bool(awaiting and cid == running),
+                "finished": bool(cid == done_unseen),
+            })
+        cur = self.current_chat_id
+        chat = self.chats["chats"].get(cur) if cur else None
+        chat = chat or {}
+        total = self._ctx_total or 0
+        used = self._ctx_used or 0
+        # A chat-open sets _ctx_used = 0 - a fresh view has no usage yet - exactly as
+        # in Tk. deskpilot.py:11862-11874 (v1.2.13 RE-RENDER) re-estimates from the
+        # chat's own messages rather than presenting that zero as truth; do the same so
+        # the web gauge cannot show '0' on a chat that is plainly 681 tokens deep.
+        # ~1.6 ms on the largest chat, so per-push here is fine.
+        if not used and chat.get("messages"):
+            try:
+                used = int(app._outgoing_prompt_tokens(chat["messages"],
+                                                       self.settings) or 0)
+            except Exception:
+                pass
+        pct = round(100.0 * used / total, 1) if total else 0
+        return {
+            "chats": chats,
+            "current": cur,
+            "busy": bool(self._busy),
+            "title": chat.get("title") or "New Chat",
+            "project": chat.get("project") or "",
+            "model": self.settings.get("model_name", ""),
+            # Which upstream provider answered the last turn (OpenRouter only). A router
+            # maps one model id to many upstreams with different quantization and price,
+            # so this is the only honest answer to "what am I actually running on".
+            "served_by": getattr(self, "_served_by", "") or "",
+            "server": self.settings.get("server_url", ""),
+            # Both selectors must show a value the <select> actually contains. Reading
+            # the raw chat field left them BLANK for every chat written by the Tk app or
+            # predating those keys ("Default"/""/absent are not options in either list).
+            # The app's own resolvers define what gets SENT - chat_temperature() always
+            # returns a concrete number, and _sync_temp_combo maps blank -> TEMP_DEFAULT
+            # - so mirroring them here shows the truth instead of an empty box.
+            "thinking": self._thinking_choice(chat),
+            "temperature": "%.1f" % app.chat_temperature(chat),
+            "studio": app.chat_studio_mode(chat or {"studio": getattr(
+                self, "_pending_studio", None)}),
+            "prompt_on": bool(self.settings.get("custom_system_prompt_enabled", False)),
+            "ctx_pct": pct,
+            "ctx_used": used,
+            "ctx_window": total,
+            "ctx_text": app.fmt_ctx_used(used, total) if hasattr(app, "fmt_ctx_used")
+                        else "",
+            # Which layer produced _ctx_total (override / /models / probe / refusal).
+            "ctx_source": str(getattr(self, "_ctx_source", "") or ""),
+            "speed": str(self.speed_label.opts.get("text", "")),
+            "status": str(self.status_label.opts.get("text", "")),
+            "perm": self.settings.get("tool_permissions", "ask"),
+            "version": getattr(app, "VERSION_DISPLAY", app.VERSION),
+            "ui_font_size": _font_int(self.settings, "ui_font_size", 12),
+            "chat_font_size": _font_int(self.settings, "chat_font_size", 13),
+            "attachments": [str(p) for p in (self._attachments or [])],
+            "mic_on": bool(getattr(self, "_mic_active", False)),
+            "tts_on": bool(self.settings.get("tts_enabled", False)),
+            "send_text": str(self.send_btn.opts.get("text", "Send")),
+            "mcp": {s: len(v) for s, v in
+                    (getattr(self, "_mcp_chip_state", {}) or {}).items()},
+            "search_hits": getattr(self, "_search_hits", []) or [],
+            "search_note": str(self.chat_search_results.opts.get("text", "")),
+            # The query itself, from the app's accessor. The page must NOT keep its own
+            # copy: _clear_chat_search() restores the placeholder on the Python side, and
+            # a JS-side filter variable would keep filtering a list the app already
+            # unfiltered. One owner for that state, and it is the app.
+            "search_q": self._chat_search_query(),
+            # Per-tool chip state. Computed in Python, not JS: the EFFECTIVE state
+            # (Studio withholding, grants, stored level) is app logic and must not be
+            # re-derived by the page.
+            "tools": self._tool_chip_list(),
+            "tools_off": bool(self.settings.get("tools_off_snapshot")),
+            # v1.2.145: the strip folded down to its "Tools" heading (persisted)
+            "tools_collapsed": bool(self.settings.get("tools_strip_collapsed")),
+            # Sidebar visibility, from the app's own flag - see _set_sidebar_visible.
+            "sidebar": bool(getattr(self, "_sidebar_visible", True)),
+        # Tk persists the same key, so a width set in either build is remembered by both.
+        "sidebar_width": _safe_int(self.settings.get("sidebar_width"), 246),
+        # 0 = never dragged, so the page autosizes the composer to its content. The composer is
+        # web-only (the Tk Text widget has a fixed row count), hence no Tk counterpart.
+        "composer_height": _safe_int(self.settings.get("composer_height"), 0),
+        # The inspector panel, from the same persisted-settings path as the width above.
+        "panel_open": bool(self.settings.get("panel_open", False)),
+        "panel_width": _clamp_panel_w(self.settings.get("panel_width")),
+        "panel_tab": _clamp_panel_tab(self.settings.get("panel_tab")),
+        "chats_grouped": bool(self.settings.get("chats_grouped", False)),
+        "panel_files": self._panel_files(chat),
+        # C14: the command log. Previews only, capped, no output bodies - this dict is rebuilt
+        # whenever chrome is dirty, including mid-stream.
+        "panel_shell": self._panel_shell(chat),
+        # Batch 10 (A4): the LIVE background commands for this conversation, kept apart from
+        # panel_shell on purpose. That one is a historical log rebuilt from stored messages;
+        # this is a registry of OS processes whose state changes on its own. Merging them
+        # would give one list two meanings and two id spaces.
+        "panel_bg": self._bg_rows(self.current_chat_id or ""),
+        # Batch 11: the LIVE tab. Counts and one-line summaries only - NEVER output bytes, for the
+        # same reason as panel_agents below: this dict is rebuilt and serialised on every push at up
+        # to 20 Hz, including mid-stream. The tail itself is fetched as a delta by
+        # panel_live_output, and only while the tab is visible.
+        "panel_live": self._live_rows(self.current_chat_id or ""),
+        # Batch 8 (A3): subagent runs. Previews and counts only - the report body
+        # is fetched on click, because this dict is rebuilt mid-stream at 20 Hz and
+        # a report can be several KB (the same split C14 and the Plan tab use).
+        "panel_agents": self._panel_agents(chat),
+        # Agent-team Batch D: D2's off switch, shown in the Agents tab header.
+        "agent_autowake": bool(self.settings.get("agent_autowake", True)),
+        "panel_revertable": len(self._revertable_turns(chat)),
+        # Batch 7 (A1 + A2). Read through _plan_chat_view(), NOT current_chat(): a
+        # Plan toggle clicked on the welcome screen has no chat to live on yet, and
+        # a toggle that paints off while the pending value is on is the same lie the
+        # Studio chips were fixed for in v1.1.77.
+        "plan": bool(app.chat_plan(self._plan_chat_view())),
+        "todos": app.todos_of(chat),
+        # The plan BODY stays out of chrome on purpose: this dict is rebuilt whenever
+        # chrome is dirty, including mid-stream at 20 Hz, and a plan can be 20 KB. The
+        # page gets its size here and fetches the text with panel_plan() when the tab
+        # is actually shown - the same split C14 uses for command output.
+        "plan_chars": len(app.plan_doc_of(chat)),
+        "plan_title": (app.plan_doc_of(chat).split("\n", 1)[0].lstrip("# ").strip()
+                       [:120] if app.plan_doc_of(chat) else ""),
+        # Batch 2 (M1') computes this every model step; batch 4 finally shows it. Empty until
+        # a turn has run, which the Context tab renders as a note rather than a zero-filled bar.
+        "ctx_segments": dict(getattr(self, "_ctx_segments", {}) or {}),
+        # The Context tab's "Compacts in" figure: tokens until the auto-compaction threshold.
+        # Read from settings here rather than hardcoded in the page, so changing the setting moves
+        # the number instead of desyncing it from what the app will actually do.
+        "ctx_compact_pct": _clamp_compact_pct(self.settings.get("compaction_threshold")),
+        }
+
+    def _chip_tip(self, name: str) -> str:
+        """Tooltip for one chip: the tool's own text, with the reason prepended when
+        a mode is refusing it.
+
+        Composed here rather than in JS because the page must not re-derive
+        capability - it cannot see the allow-list, and a JS-side guess would drift
+        the first time the list changes.
+        """
+        tip = self._tool_tip_text(name)[:400]
+        if app.plan_tool_blocked(self._plan_chat_view(), name):
+            return "\U0001F4CB Plan mode refuses this tool until the plan is approved. " + tip
+        return tip
+
+    def _tool_chip_list(self) -> List[dict]:
+        """One row per chip: name, display label, effective state, tip.
+
+        Built-ins come from TOOLS (the ordered (name, icon) list) and MCP tools from the
+        app's discovered map, which is what the Tk bar draws. Ordering matters: the
+        user's muscle memory is positional.
+        """
+        out: List[dict] = []
+        # v1.2.145: built-in groups (app.TOOL_GROUPS) fold like an MCP server. The header sits where
+        # the group's first member would be; members follow it only when the group is unfolded.
+        pretty_of = dict(app.TOOLS)
+        grouped = {}
+        for key, icon, glabel, members in getattr(app, "TOOL_GROUPS", ()):
+            for m in members:
+                if m in pretty_of:
+                    grouped[m] = (key, icon, glabel, tuple(x for x in members if x in pretty_of))
+        open_groups = set(self._tool_groups_expanded())
+        done_groups = set()
+        for name, pretty in app.TOOLS:
+            g = grouped.get(name)
+            if g is not None:
+                key, icon, glabel, members = g
+                if key in done_groups:
+                    continue
+                done_groups.add(key)
+                states = {self._tool_chip_state(n) for n in members}
+                unanimous = len(states) == 1
+                open_ = key in open_groups
+                out.append({
+                    "name": "tool_group:%s" % key,
+                    "label": "%s (%d)" % (glabel, len(members)),
+                    "icon": icon,
+                    "state": "mixed" if not unanimous else next(iter(states)),
+                    "unanimous": unanimous,
+                    "tip": self._tool_group_tip(glabel, members, open_),
+                    "mcp": False,
+                    "group": True,
+                    "builtin": True,
+                    "server": key,
+                    "count": len(members),
+                    "expanded": open_,
+                })
+                if open_:
+                    for n in members:
+                        out.append({"name": n, "label": pretty_of[n], "icon": "",
+                                    "state": self._tool_chip_state(n), "tip": self._chip_tip(n),
+                                    "mcp": False, "member_of": key})
+                continue
+            out.append({
+                "name": name,
+                "label": pretty,
+                "icon": "",
+                "state": self._tool_chip_state(name),
+                "tip": self._chip_tip(name),
+                "mcp": False,
+            })
+        # MCP tools collapse under ONE header per server, the way the Tk bar does it
+        # (_mcp_rebuild_permissions_bar). A freshly connected 21-tool Playwright server was taking
+        # four rows of the strip before the owner had asked to see any of them.
+        #
+        # The expanded set is the app's own persisted `mcp_bar_expanded`, NOT a web-only key: the Tk
+        # bar reads the same list, so a server expanded in one UI is expanded in the other instead of
+        # the two drifting. Default is collapsed, which is that setting's existing semantics (it lists
+        # EXPANDED servers, so a never-seen server starts folded).
+        #
+        # Collapsed members are absent from the CHIP LIST only. They stay in `_mcp_tool_map`, stay in
+        # the request's tools array and keep their stored permission - folding is presentation, and a
+        # UI that silently withdrew tools from the model would be changing behaviour, not tidying up.
+        by_server: Dict[str, list] = {}
+        for name in (getattr(self, "_mcp_tool_map", {}) or {}):
+            _srv, raw = self._mcp_tool_map[name]
+            by_server.setdefault(_srv, []).append((name, raw))
+        expanded = set(self._mcp_expanded_cfg())
+        for server, group in by_server.items():
+            open_ = server in expanded
+            states = {self._tool_chip_state(n) for n, _ in group}
+            unanimous = len(states) == 1
+            out.append({
+                "name": "mcp_group:%s" % server,
+                "label": "%s (%d)" % (server, len(group)),
+                "icon": "🔌",
+                # The header is not itself a permission. It reports the group's AGREEMENT: the shared
+                # level when every tool has one, else "mixed". Reporting "ask" for a mixed group was
+                # the first version and it is indistinguishable from "every tool asks" - a different
+                # fact, and the one the owner reads straight off the colour.
+                "state": (next(iter(states)) if unanimous else "mixed"),
+                "unanimous": unanimous,
+                "tip": self._mcp_group_tip(server, group, open_, states, unanimous),
+                "mcp": True,
+                "group": True,
+                "server": server,
+                "count": len(group),
+                "expanded": open_,
+            })
+            if not open_:
+                continue
+            for name, raw in group:
+                out.append({
+                    "name": name,
+                    "label": "%s (%s)" % (raw, server),
+                    "icon": "",
+                    "state": self._tool_chip_state(name),
+                    "tip": self._tool_tip_text(name)[:400],
+                    "mcp": True,
+                    # The flag stays; the CSS rule that read it is gone. `.tb-chip.mcp{color:accent}`
+                    # sat after .allow/.ask/.off at the same specificity, so every MCP chip computed to
+                    # the same blue whatever its permission: clicking worked, the colour never moved,
+                    # and the owner reasonably read the chips as dead (2026-11-11). A chip's colour is
+                    # its permission and nothing else - identity is what the class is for, not paint.
+                })
+        return out
+
+    def _tool_groups_expanded(self) -> list:
+        """v1.2.145: the built-in groups the user has unfolded (persisted). Junk is ignored."""
+        v = (self.settings or {}).get("tool_groups_expanded")
+        return [str(x) for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+    def _tool_group_members(self, key: str) -> list:
+        """The member tool names of one built-in group, [] for an unknown key."""
+        names = {n for n, _p in app.TOOLS}
+        for k, _i, _l, members in getattr(app, "TOOL_GROUPS", ()):
+            if k == key:
+                return [m for m in members if m in names]
+        return []
+
+    def _tool_group_tip(self, label: str, members, open_: bool) -> str:
+        """Header tooltip for a built-in group: its tools by their chip names, and both controls."""
+        pretty = dict(app.TOOLS)
+        shown = ", ".join(" ".join(pretty.get(m, m).split()[1:]) or m for m in members)
+        return ("%s: %s.\nClick the name to set all of them (allow → ask → off); "
+                "shift-click undoes that. %s"
+                % (label, shown, "Click ▾ to fold them." if open_ else
+                   "Click ▸ to unfold and set them one by one."))
+
+    def _mcp_group_tip(self, server: str, group, open_: bool,
+                       states=None, unanimous: bool = True) -> str:
+        """Header tooltip: which tools a server offers, so a folded server is not opaque.
+
+        Names only, matching the Tk bar's deliberate choice - 21 descriptions in a hover tip are
+        unreadable, and each tool chip carries its own description once expanded.
+        """
+        raws = [r for _, r in group]
+        shown = ", ".join(raws[:12]) + (" \u2026 (+%d more)" % (len(raws) - 12)
+                                        if len(raws) > 12 else "")
+        mix = ("all %s" % next(iter(states)) if unanimous
+               else "mixed: " + "/".join(sorted(states or ())))
+        return ("MCP server: %s\n%d tool(s) - %s\n%s\n\n"
+                "click the name  -> set ALL %d tools at once (allow \u2192 ask \u2192 off)\n"
+                "shift-click     -> undo that, back to each tool's own permission\n"
+                "click the arrow -> %s the list\n"
+                "or expand and click one tool to set just that one"
+                % (server, len(raws), mix, shown, len(raws),
+                   "collapse" if open_ else "expand"))
+
+    # ── overrides for things a buffer cannot do ───────────────────────────
+    def _tools_off_snapshot(self) -> Optional[dict]:
+        """The saved per-tool permission map, kept ONLY while 'Tools off' is checked.
+
+        Stored in settings under its own key rather than in a JS variable: the page can
+        reload (WebView2 does), the app can restart, and an unchecked box after a
+        restart would otherwise silently re-allow tools the user had turned off. A
+        JS-only snapshot was my first version and it loses the user's real per-tool
+        mix - 16 allow / 13 ask on a default install - the moment the page reloads.
+        """
+        snap = self.settings.get("tools_off_snapshot")
+        return snap if isinstance(snap, dict) else None
+
+    def _set_all_tools_off(self) -> None:
+        """Check 'Tools off': snapshot every per-tool permission, then set all to off.
+
+        Snapshot BEFORE writing off, so unchecking restores the exact mix the user had
+        (allow/ask/off per tool), not a blanket default.
+        """
+        cur = dict(self.settings.get("tool_permissions") or {})
+        for name in list(app.DEFAULT_PERMS) + [n for n in cur if n not in app.DEFAULT_PERMS]:
+            cur.setdefault(name, app.DEFAULT_PERMS.get(name, "ask"))
+        self.settings["tools_off_snapshot"] = dict(cur)
+        self.settings["tool_permissions"] = {n: "off" for n in cur}
+        app.save_settings(self.settings)
+        self._set_status("🔐 All tools off — uncheck to restore each tool's previous permission")
+        self._chrome_dirty = True
+
+    def _restore_tools_snapshot(self) -> None:
+        """Uncheck 'Tools off': put every tool back to the snapshot taken when checked."""
+        snap = self._tools_off_snapshot()
+        if snap:
+            self.settings["tool_permissions"] = dict(snap)
+        self.settings.pop("tools_off_snapshot", None)
+        app.save_settings(self.settings)
+        self._set_status("🔐 Tools restored to their previous per-tool permissions")
+        self._chrome_dirty = True
+
+    def _tool_chip_state(self, name: str) -> str:
+        """The EFFECTIVE state a chip must show, not the stored permission.
+
+        Studio withholding makes a stored-'always' tool unavailable, so painting from
+        _perm_get() alone would show green for a tool the model never receives. This
+        mirrors _studio_chip_fg() exactly: red wins, then a Studio grant shows allow,
+        then the stored level.
+        """
+        try:
+            # Batch 7: plan mode greys a tool out too. The schemas are still SENT (the
+            # KV prefix must not move), so this is the only place the user learns the
+            # tool will be refused - and the execution wall in deskpilot.py is what
+            # makes the grey true rather than decorative.
+            if app.plan_tool_blocked(self._plan_chat_view(), name):
+                return "off"
+            if app.studio_tool_withheld(self._studio_chat_view(), name,
+                                        self.settings.get("studio_tools_off", True)):
+                return "off"
+            if self._studio_active() and name in app.studio_tool_grants(self.current_chat()):
+                return "allow"
+        except Exception:
+            pass
+        return self._perm_get(name)
+
+    def _mcp_rebuild_permissions_bar(self) -> None:
+        """The MCP tool chips are drawn by the page from chrome state, not in Tk.
+
+        WHY AN OVERRIDE WAS NEEDED. An earlier test asserted "every widget NAME the Tk
+        build assigns has an equivalent" and passed - and the app crashed anyway,
+        because this method does `tk.Label(inner, ...)` with my FrameShim as the parent,
+        and tkinter reaches for master.tk. Names were covered; CONSTRUCTION was not.
+        dev_scripts/_builders.py now enumerates every method that builds a Tk widget
+        outside the build path, and each is handled here rather than discovered later.
+
+        All the state the Tk chips show already exists on self (_mcp_tool_map,
+        _mcp_is_collapsed), so the web version just publishes it into chrome.
+        """
+        try:
+            state: Dict[str, list] = {}
+            for name, pair in (getattr(self, "_mcp_tool_map", {}) or {}).items():
+                state.setdefault(pair[0], []).append(name)
+            self._mcp_chip_state = state
+        except Exception:
+            self._mcp_chip_state = {}
+        self._chrome_dirty = True
+
+    def _ask_permission_modal(self, name: str, args: dict,
+                              decision: Optional[dict] = None) -> bool:
+        """Allow / Always allow / Deny, asked in the page.
+
+        Same contract as the Tk modal: blocks the WORKER thread (never the pump),
+        returns a bool, defaults to REFUSAL on Stop or timeout, and shows the same
+        _permission_preview() text so what the user approves is what actually runs.
+
+        `decision` is the out-parameter the Tk modal also honours: a three-button dialog
+        returns a string, which is turned back into bool + decision["always"] here so the
+        shared caller in deskpilot.py stays unchanged.
+        """
+        try:
+            preview = self._permission_preview(name, args)
+        except Exception:
+            preview = json.dumps(args, ensure_ascii=False, default=str)[:4000]
+        # Agent-team Batch B: bound on THIS thread. On a background agent's thread the prompt is
+        # cancelled by that agent's own cancel event, NOT by the lead's Stop (D1), and the title
+        # names the agent so the user knows who is asking.
+        # getattr: a host without the Batch B helpers (test doubles) keeps the old rule.
+        _pcf = getattr(self, "_perm_cancel_fn", None)
+        _cancelled = _pcf() if callable(_pcf) else (
+            lambda: bool(self._closed or self._stop_event.is_set()))
+        _ptp = getattr(self, "_perm_title_prefix", None)
+        _who = (_ptp() if callable(_ptp) else "") or "Deskpilot"
+        if _cancelled():
+            return False
+        if self._dialogs is None or self._win is None:
+            return False          # nothing to ask in: refuse, never assume
+        # askpermission returns "always" / "allow" / None. bool("allow") and bool("always")
+        # are both True and None is the refusal, so the grant test is just truthiness - but
+        # the empty string is falsy too, which is why the answer is normalised rather than
+        # trusted.
+        self._await_user_begin()      # C12: THIS is the override the web build actually calls
+        try:
+            v = self._dialogs.askpermission(
+                "%s wants to run the tool: %s" % (_who, name), preview,
+                _cancel=_cancelled)
+        finally:
+            self._await_user_end()
+        choice = str(v or "").strip().lower()
+        if decision is not None:
+            try:
+                decision["always"] = (choice == "always")
+                # Same distinction as the Tk modal. askpermission returns None for BOTH a cancel
+                # and a timeout, and cancel is wired to (closed or stop_event) - so an empty answer
+                # with the turn still live can only mean nobody answered in time. Report it as such
+                # rather than letting the caller call it a denial. Nothing is granted either way.
+                if not choice and not _cancelled():
+                    decision["timeout"] = True
+            except Exception:
+                pass
+        return choice in ("always", "allow", "yes", "true")
+
+    def _ask_user_question_dialog(self, question: str, options):
+        """Ask the user a question in the page (A9). Blocks the worker, never the pump.
+
+        None means "no answer" - dismissed, Stop, closed, or no window to ask in. The tool turns
+        that into a distinct NOT ANSWERED result rather than an error, so the model does not retry.
+        """
+        if self._closed or self._stop_event.is_set():
+            return None
+        if self._dialogs is None or self._win is None:
+            return None          # nothing to ask in: report no answer, never invent one
+        self._await_user_begin()      # C12: the web path, not the Tk one
+        try:
+            v = self._dialogs.askquestion(
+                str(question or ""), list(options or []),
+                _cancel=lambda: bool(self._closed or self._stop_event.is_set()))
+        finally:
+            self._await_user_end()
+        s = str(v).strip() if v else ""
+        return s or None
+    def _elicit_dialog(self, server_name: str, params: dict) -> dict:
+        """MCP elicitation, asked in the page.
+
+        Same subset the Tk form supports: a flat object of string/number/integer/
+        boolean, enums shown as the allowed values. Anything deeper is declined rather
+        than guessed at - sending a half-understood answer to a server is worse than
+        saying nothing.
+        """
+        # ⚠ The return shape is a contract, not a detail. _mcp_elicit initialises
+        # res = {"action": "decline"} and then res.update(<this>), and _handle_elicitation
+        # forwards content only when res["action"] == "accept". Returning a bare {field:
+        # value} therefore produced {"action": "decline", "field": ...}: the server was told
+        # NO after the user had just typed an answer. Every MCP elicitation in the web build
+        # silently declined for this reason. The Tk form returns the wrapped shape, which is
+        # why it never showed up there - and why reading only one of the two sinks hid it.
+        schema = (params or {}).get("requestedSchema") or {}
+        props = schema.get("properties") or {}
+        if not isinstance(props, dict) or not props:
+            return {"action": "decline"}
+        lines = []
+        for k, v in props.items():
+            # Both of these are DECLINES too. They were the two I missed on the first pass by
+            # reading only the end of the function - which is the lesson here, not the typo:
+            # a contract fix has to cover every exit, and a tail read finds the last one and
+            # not the early ones.
+            if not isinstance(v, dict):
+                return {"action": "decline"}
+            kind = str(v.get("type", "string"))
+            if kind not in ("string", "number", "integer", "boolean"):
+                return {"action": "decline"}
+            enum = v.get("enum")
+            hint = " [%s]" % ", ".join(str(x) for x in list(enum)[:8]) if enum else ""
+            desc = ("\n    " + str(v.get("description"))) if v.get("description") else ""
+            lines.append("%s (%s)%s%s" % (k, kind, hint, desc))
+        if self._dialogs is None or self._win is None:
+            return {"action": "decline"}
+        self._await_user_begin()      # C12: an elicitation is a question, asked by a server
+        try:
+            text = self._dialogs.askstring(
+                "MCP server %s is asking:" % server_name,
+                "\n".join(lines) + "\n\nAnswer as: key=value, key=value")
+        finally:
+            self._await_user_end()
+        if not text:
+            # Empty input or Cancel. Decline, not accept-with-nothing.
+            return {"action": "decline"}
+        out: Dict[str, Any] = {}
+        for part in str(text).split(","):
+            if "=" not in part:
+                continue
+            k, val = part.split("=", 1)
+            k, val = k.strip(), val.strip()
+            if k not in props:
+                continue
+            want = str((props[k] or {}).get("type", "string"))
+            try:
+                out[k] = (int(val) if want == "integer" else
+                          float(val) if want == "number" else
+                          val.lower() in ("true", "yes", "1")
+                          if want == "boolean" else val)
+            except Exception:
+                out[k] = val
+        if not out:
+            # Parsed to nothing (free prose, or only keys the schema did not ask for).
+            # Accepting an empty content object would tell the server the user agreed to
+            # supply values and supply none; declining is the honest answer.
+            return {"action": "decline"}
+        return {"action": "accept", "content": out}
+
+    def _render_chips(self) -> None:
+        """Attachment chips live in the page's input row (chrome.attachments)."""
+        self._chrome_dirty = True
+
+    def _embed_pil_image(self, img, path: Optional[str] = None,
+                         full_uri: Optional[str] = None) -> bool:
+        """Embed an image as a data URI the HTML layer emits as <img>.
+
+        The Tk version makes a tk.PhotoImage; this makes the same thumbnail base64, so
+        screenshots and generated images still appear inline. False on any failure and
+        the caller falls back to a text line, exactly as in Tk.
+
+        full_uri carries the un-downscaled bytes when the caller has them and there is no file to
+        re-read (a composer attachment is stored inline). It MUST stay in this signature: the base
+        class passes it, and an override that drops a parameter is a TypeError at the call site -
+        which the caller's except would swallow into "no image shown", i.e. a silent regression.
+        """
+        try:
+            import base64
+            import io as _io
+            img.thumbnail((app.THUMB_MAX_DIM, app.THUMB_MAX_DIM))
+            if img.mode not in ("RGB", "L", "RGBA"):
+                img = img.convert("RGB")
+            buf = _io.BytesIO()
+            img.save(buf, format="PNG")
+            uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(
+                "ascii")
+            idx = self.chat_text.index("end-1c")
+            # path= rides through to the renderer as data-full so a click can fetch the ORIGINAL.
+            # Only safe to add here: the Tk build calls real tk.Text.image_create, which rejects an
+            # unknown kwarg, and TranscriptBuffer stores **kw into rec.props by design.
+            # An inline attachment has no path, so it is addressable by the token the cache hands
+            # out instead - same data-full slot, and _image_full_uri knows the difference by prefix.
+            token = self._remember_image_full(full_uri) if (full_uri and not path) else ""
+            self.chat_text.image_create(idx, image=uri, path=path or token or "")
+            self._image_thumbs.append((uri, idx, path))
+            self.chat_text.insert("end", "\n")
+            self._chrome_dirty = True
+            return True
+        except Exception:
+            return False
+
+    def _on_chat_right_click(self, event) -> Optional[str]:
+        return None            # the browser's own context menu covers copy/paste
+
+    def _on_chat_double_click(self, event) -> Optional[str]:
+        return None
+
+    def _perm_reflow(self, *_a: Any, **_k: Any) -> None:
+        return None
+
+    def _perm_bind_wheel(self, *_a: Any, **_k: Any) -> None:
+        return None
+
+    def _perm_tooltip(self, *_a: Any, **_k: Any) -> None:
+        return None
+
+    def _add_perm_chip(self, name: str = "", label: str = "", **_k: Any):
+        self._chrome_dirty = True
+        return WidgetShim("chip", self, name)
+
+    # Skills, MCP servers and the prompt editor are NOT Tk-only: they are panels in the
+    # WebView2 settings window already (connection/sampling/conversation/workspace/prompt/
+    # skills/mcp/tools/consultant/appearance). Pointing those buttons at Settings is both
+    # correct and less code than reimplementing them; my first pass labelled them
+    # "unavailable", which would have been a regression against the Tk build.
+    def _manage_skills_dialog(self, parent=None) -> None:
+        self.open_settings()
+
+    def _add_skill_dialog(self, *a: Any, **k: Any) -> None:
+        self.open_settings()
+
+    def _preview_system_prompt(self, *a: Any, **k: Any) -> None:
+        self.open_settings()
+
+    def _mcp_servers_dialog(self, *a: Any, **k: Any) -> None:
+        self.open_settings()
+
+    def _mcp_add_server_dialog(self, *a: Any, **k: Any) -> None:
+        self.open_settings()
+
+    def _draw_mcp_server_rows(self, *a: Any, **k: Any) -> None:
+        return None
+
+    def _show_search_results(self, query: str = "", hits: Optional[list] = None) -> None:
+        """Full-text hits are published as chrome, not built as Tk rows.
+
+        The Tk version packs a Label per hit into chat_search_hits. The index, the
+        grouping and the debouncing all stay in the app (_ensure_search_index,
+        _search_group_by_chat, _run_body_search) - only the presentation is replaced,
+        which is the whole point of overriding at this boundary rather than rewriting.
+        """
+        out = []
+        # Key names come from the real hit dicts built by search_chats() /
+        # _search_chats_scan(): chat_id, title, idx, role, kind, snippet - plus "hits",
+        # which _search_group_by_chat adds. My first version guessed chat_title/seq/
+        # count and would have rendered blank rows.
+        for h in (hits or [])[:40]:
+            try:
+                out.append({
+                    "cid": str(h.get("chat_id", "")),
+                    "title": str(h.get("title") or "Untitled"),
+                    "snippet": re.sub(r"\s+", " ", str(h.get("snippet") or ""))[:240],
+                    "n": int(h.get("hits") or 1),
+                    "idx": h.get("idx", ""),
+                    "kind": str(h.get("kind") or "live"),
+                    "role": str(h.get("role") or ""),
+                })
+            except Exception:
+                continue
+        self._search_hits = out
+        self._chrome_dirty = True
+
+    def _clear_search_results(self) -> None:
+        self._search_hits = []
+        self._chrome_dirty = True
+
+    def _autoscroll(self) -> None:
+        # The browser owns scrolling and JS decides whether to follow the tail.
+        return None
+
+    def _see_input(self) -> None:
+        return None
+
+    def _set_sidebar_visible(self, visible: bool = True, save: bool = True) -> None:
+        """Web equivalent of deskpilot.py:22078.
+
+        Tk unmaps the sidebar pane; here chrome carries one boolean and the page hides the
+        <aside>. The important part is that `_sidebar_visible` stays the single source of
+        truth - inherited `toggle_sidebar()` reads it, boot restores from settings through it,
+        and _chrome_state() publishes it - so all three agree by construction.
+
+        sidebar_width is persisted by set_sidebar_width() (the sash), not here: the web width
+        lives in settings continuously, so there is no pre-collapse value to capture."""
+        if visible == bool(getattr(self, "_sidebar_visible", True)):
+            return                                   # same early-out as the Tk version
+        self._sidebar_visible = visible
+        self._chrome_dirty = True
+        if save:
+            self.settings["sidebar_collapsed"] = not visible
+            try:
+                app.save_settings(self.settings)     # shared key: remembered across both builds
+            except Exception:
+                pass                                 # a failed save must not eat the toggle
+
+    def _dlg_parent(self):
+        # Every Tk dialog is replaced by a page modal, so nothing needs a parent.
+        return None
+
+    def _set_window_icon(self) -> None:
+        return None
+
+    def apply_dark_titlebar(self) -> None:
+        return None
+
+    # ── clipboard: the real thing, not a no-op ────────────────────────────
+    def _root_clipboard(self, text: Optional[str] = None):
+        if text is None:
+            return _win_clipboard_get()
+        return _win_clipboard_set(text)
+
+    # ── shutdown ──────────────────────────────────────────────────────────
+    def on_close(self) -> None:
+        if getattr(self, "_closed", False):
+            return
+        try:
+            super().on_close()
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self._pump_stop.set()
+            if self._win is not None:
+                try:
+                    self._win.destroy()
+                except Exception:
+                    pass
+
+
+# ── the JS bridge ──────────────────────────────────────────────────────────
+def _safe_int(val: Any, default: int) -> int:
+    """Settings are hand-editable JSON: a string, None or float must not raise in chrome."""
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return default
+    return n if n > 0 else default
+
+
+FONT_PX_MIN, FONT_PX_MAX = 8, 24     # union of the schema's ui (8-20) and chat (8-24) bounds
+
+
+def _font_int(settings, key: str, fallback: int) -> int:
+    """One font size from settings, always an int.
+
+    `settings.get(key, fallback)` does NOT protect you here: when the key EXISTS with a null value
+    it returns None, and int(None) raises. The Tk store on this machine literally holds
+    "chat_font_size": null, so the old inline int() would have thrown inside _chrome_state - which
+    runs on every 20 Hz push - the moment the web build read a store written by a version that left
+    the key null. A bad font value should fall back to the default, never take the window down.
+
+    Two rules, deliberately different:
+      * not a number at all -> the documented default, because there is nothing to salvage;
+      * a number out of range -> the nearest legal size, because the intent is readable.
+    The range is the union of the two schema bounds (ui 8-20, chat 8-24) rather than a per-key
+    copy of them: this is a DISPLAY floor and ceiling, and settings validation already happens on
+    save in settings_schema. Duplicating per-key limits here would give one setting two sources of
+    truth that can disagree.
+    """
+    try:
+        v = int(settings.get(key))
+    except (TypeError, ValueError):
+        return int(fallback)
+    return max(FONT_PX_MIN, min(FONT_PX_MAX, v))
+
+
+PANEL_W_MIN, PANEL_W_MAX = 260, 900
+PANEL_TABS = ("files", "plan", "agents", "shell", "context")       # "shell" is the Activity tab
+PANEL_TABS_OLD = {"diff": "files", "live": "shell"}                 # merged in v1.2.149
+
+
+def _clamp_compact_pct(v: Any) -> int:
+    """The auto-compaction threshold as a 0-100 percent, or 0 when compaction is off.
+
+    Same shape as _clamp_panel_w(): the bridge is a trust boundary, so a malformed setting becomes a
+    number the page can divide by rather than NaN. 0 means "never", which the Context tab renders as
+    no "Compacts in" row at all rather than a misleading zero.
+    """
+    try:
+        n = int(float(v))
+    except (TypeError, ValueError):
+        return 0
+    return n if 0 < n <= 100 else 0
+
+
+def _clamp_panel_w(v: Any) -> int:
+    """Panel width from settings, always inside the range the sash can produce."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return 380
+    return max(PANEL_W_MIN, min(PANEL_W_MAX, n))
+
+
+def _persist_setting(w, key: str, value: Any) -> bool:
+    """Write one settings key through the REAL save path, skipping an unchanged write.
+
+    Same shape as set_sidebar_width / set_composer_height: compare first so a no-op drag never
+    touches the store, and swallow a failed save rather than letting it eat the interaction.
+    """
+    if w.settings.get(key) == value:
+        return False
+    w.settings[key] = value
+    try:
+        app.save_settings(w.settings)
+    except Exception:
+        pass
+    return True
+
+
+def _clamp_panel_tab(v: Any) -> str:
+    """Tab name from settings. An unknown value falls back to Files rather than blanking the tab
+    bar - the page renders tabs from this string, so a stale value must not be able to hide them."""
+    s = str(v or "").strip().lower()
+    s = PANEL_TABS_OLD.get(s, s)
+    return s if s in PANEL_TABS else "files"
+class Api:
+    """Methods the page calls.
+
+    Contract (the same one test_backend_facade.py enforces for the settings bridge):
+    return only JSON-serialisable values, and never touch app state on the calling
+    thread - pywebview invokes these on its own worker thread.
+    """
+
+
+    def delete_chats(self, ids: list) -> dict:
+        """Delete several chats; the page already asked for one confirmation."""
+        wanted = [str(i) for i in (ids or [])]
+
+        def go():
+            for cid in wanted:
+                if cid not in self.w.chats["chats"]:
+                    continue
+                try:
+                    self.w.load_chat(cid)
+                    self.w.delete_chat(False)   # no per-chat dialog
+                except Exception:
+                    pass
+
+        r = self._call(go, timeout=320.0)
+        return self._state_or(r)
+
+    def move_chats(self, ids: list, delta: int = 1) -> dict:
+        """Move the selected chats as one block up (-1) or down (+1)."""
+        ids_set = {str(i) for i in (ids or [])}
+
+        def go():
+            order = self.w.chats["order"]
+            idxs = [i for i, c in enumerate(order) if c in ids_set]
+            if not idxs:
+                return
+            block = [order[i] for i in idxs]
+            rest = [c for c in order if c not in ids_set]
+            pos = max(0, min(len(rest), idxs[0] + int(delta)))
+            order[:] = rest[:pos] + block + rest[pos:]
+            app.save_chats(self.w.chats)
+            self.w._refresh_chat_list()
+
+        r = self._call(go)
+        return self._state_or(r)
+
+    def set_chat_order(self, ids: list) -> dict:
+        """Commit the sidebar order after a drag. The page reorders DOM nodes during the
+        gesture and sends the final sequence once - one round trip per drag, not per pixel.
+
+        Refuses anything that is not an exact permutation of the current order. That is the
+        whole safety story: a JS bug (or a chat created/removed mid-drag) can then never
+        lose, duplicate or invent an id; it just gets refused and the returned state puts
+        the list back to what the store actually holds.
+        """
+        wanted = [str(i) for i in (ids or [])]
+
+        def go():
+            order = self.w.chats["order"]
+            if sorted(wanted) != sorted(str(c) for c in order):
+                return False
+            if list(order) == wanted:
+                return False                              # nothing moved - do not touch disk
+            order[:] = wanted
+            app.save_chats(self.w.chats)
+            self.w._refresh_chat_list()
+            self.w._set_status("\U0001F4AC Chat order updated")   # same note as the Tk build
+            return True
+
+        moved = self._call(go)
+        return {"ok": bool(moved), **self._state()}
+
+    def __init__(self, w: WebApp):
+        self.w = w
+
+    def _call(self, fn, *a, timeout: float = 300.0) -> Any:
+        """Run fn on the UI thread and wait for its result.
+
+        Blocking is correct here only because the caller is pywebview's bridge thread.
+        A modal dialog blocks the pump and therefore blocks this wait, which is why the
+        default timeout matches the dialog timeout rather than being shorter.
+        """
+        if threading.current_thread() is self.w._pump:
+            return fn(*a)
+        box: Dict[str, Any] = {}
+        ev = threading.Event()
+
+        def run():
+            try:
+                box["v"] = fn(*a)
+            except Exception as e:
+                box["e"] = "%s: %s" % (type(e).__name__, e)
+                box["tb"] = traceback.format_exc()[-1200:]
+            finally:
+                ev.set()
+
+        self.w._ui_queue.put(run)
+        if not ev.wait(timeout=timeout):
+            return {"ok": False, "error": "UI thread did not answer in %ss" % timeout}
+        if "e" in box:
+            return {"ok": False, "error": box["e"], "trace": box.get("tb", "")}
+        return box.get("v")
+
+    @staticmethod
+    def _is_error(v: Any) -> bool:
+        """True when v is _call()'s failure payload rather than real data.
+
+        _call() returns {"ok": False, "error": ..., "trace": ...} on failure, and
+        that IS a dict - so a bare isinstance(v, dict) test passes it through as if it
+        were chrome state (v1.2.123: NEW-2). Checking the key is the only honest test.
+        """
+        return isinstance(v, dict) and v.get("ok") is False and "error" in v
+
+    def _state(self) -> dict:
+        v = self._call(self.w._chrome_state)
+        if self._is_error(v):
+            # Do not hand a chats-less error dict to the page: its `if (r && r.chats)`
+            # guard would silently skip the repaint and the user would see a frozen UI
+            # with no message. The `error` key is what web_ui.html's call() toasts.
+            return {"chats": [], "current": None,
+                    "error": v.get("error") or "UI thread error"}
+        return v if isinstance(v, dict) else {"chats": [], "error": str(v)}
+
+    def _state_or(self, r):
+        """Return the error payload if the mutation failed, else fresh state.
+
+        This is the ONE line the 26 mutators were missing (v1.2.123: NEW-1). Without
+        it a failed delete/rename/permission-change discarded the error and returned
+        valid-looking state, so the page repainted exactly as if it had worked and the
+        toast never fired. Api.send already did this by hand; this is the same test.
+        """
+        return r if self._is_error(r) else self._state()
+
+    # ── reads ─────────────────────────────────────────────────────────────
+    def boot(self) -> dict:
+        def snap():
+            return {"chrome": self.w._chrome_state(),
+                    "css": self.w._html.stylesheet(),
+                    "html": self.w._html.render(self.w.chat_text)}
+        r = self._call(snap)
+        if isinstance(r, dict) and r.get("error"):
+            return r
+        r = dict(r or {})
+        r["pending_toasts"] = self.w._toasts
+        self.w._toasts = []
+        return r
+
+    def state(self) -> dict:
+        return self._state()
+
+    # ── actions ───────────────────────────────────────────────────────────
+    def send(self, text: str, replace_index=None, attachments=None) -> dict:
+        def go():
+            # send_message() reads self.input_text, so the shell writes the browser's
+            # textarea into it and lets the real method do everything else.
+            self.w.input_text.delete("1.0", "end")
+            if text:
+                self.w.input_text.insert("1.0", text)
+            # Agent-team Batch D: the page clears its composer on send without an input event,
+            # so the "user is typing" flag auto-wake honours is cleared here.
+            self.w._composer_nonempty = False
+            # C10 resend: stage the rewind, and carry the old message's attachments back in, then
+            # let the ONE normal send path do the rest. Staging rather than truncating here is what
+            # keeps cancelling free - nothing is destroyed until send_message() actually runs.
+            idx = replace_index if isinstance(replace_index, int) else None
+            self.w._replace_index = idx
+            if idx is not None and attachments:
+                # Kept if send_message() bails early: staged attachments that stay VISIBLE in the
+                # composer are honest, silently rolled-back ones are not.
+                # Path, not str. _attachment_to_part does p.suffix / p.read_bytes() straight
+                # onto whatever lands here, so a str raised AttributeError. Api.attach stores
+                # Path objects, which is why this only bit on the edit+resend path - the one
+                # place an attachment arrives as a plain string.
+                self.w._attachments = [Path(str(p)) for p in attachments
+                                       if str(p).strip()]
+                self.w._render_chips()
+            try:
+                self.w.send_message()
+            finally:
+                # send_message() has five early returns before its _apply_pending_edit hook (no
+                # openai class, empty input, steering-while-busy). If the flag survived one of
+                # those, the NEXT ordinary send would rewind the chat - silent data loss on an
+                # unrelated turn. Clearing here is required, not defensive.
+                self.w._replace_index = None
+            return True
+        r = self._call(go)
+        return r if isinstance(r, dict) and r.get("error") else self._state()
+
+    def edit_last_message(self) -> dict:
+        """C10: what the last user message says, and what resending would discard.
+
+        Read-only by design (see deskpilot.edit_last_message). Returns ok=False plus a `note`
+        explaining why when editing is unavailable, so the shell can say so instead of opening an
+        editor that would fail.
+        """
+        r = self._call(self.w.edit_last_message)
+        if isinstance(r, dict) and r.get("error"):
+            return r
+        return r if isinstance(r, dict) else {"ok": False, "note": str(r)}
+
+    def stop(self) -> dict:
+        r = self._call(self.w.stop_generation)
+        return self._state_or(r)
+
+    def new_chat(self) -> dict:
+        r = self._call(self.w.new_chat)
+        return self._state_or(r)
+
+    def select_chat(self, cid: str) -> dict:
+        r = self._call(self.w.load_chat, str(cid))
+        return self._state_or(r)
+
+    def delete_chat(self, cid: str) -> dict:
+        # delete_chat() acts on the CURRENT selection, so select first. Getting this
+        # wrong would delete the wrong conversation, which is why it is explicit here.
+        # v1.2.122: load_chat() did NOT used to update that selection, so this pair
+        # silently resolved to whichever chat was active BEFORE the click - the
+        # explicitness here was decorative. load_chat() now repairs the mirror on both
+        # its paths (see _sync_list_selection); do not remove that to "simplify".
+        def go():
+            self.w.load_chat(str(cid))
+            self.w.delete_chat()
+        r = self._call(go, timeout=320.0)
+        return self._state_or(r)
+
+    def rename_chat(self, cid: str) -> dict:
+        def go():
+            self.w.load_chat(str(cid))
+            self.w.rename_chat()
+        r = self._call(go, timeout=320.0)
+        return self._state_or(r)
+
+    def set_thinking(self, level: str) -> dict:
+        # Set the shim's value, then call the APP's handler. The handler owns the rules
+        # (chat field vs _pending_thinking for a welcome-state chat, save, combo sync),
+        # so re-deriving them here would be a second implementation free to drift.
+        def go():
+            self.w.think_combo.set(level)
+            self.w._on_thinking_selected()
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def set_temperature(self, value: str) -> dict:
+        def go():
+            self.w.temp_combo.set("" if value in ("", None) else str(float(value)))
+            self.w._on_temp_selected()
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def cycle_studio(self) -> dict:
+        """off -> full -> pure -> off.
+
+        Studio is THREE states (chat_studio_mode), not a boolean - my first version
+        toggled True/False, which chat_studio_mode happens to tolerate (True reads as
+        'full') but could never reach 'pure'. _apply_studio_mode owns the rest: the
+        per-chat field, the welcome-state _pending_studio, and the chip colours.
+        """
+        def go():
+            cur = app.chat_studio_mode(self.w.current_chat()
+                                       or {"studio": getattr(self.w, "_pending_studio",
+                                                             None)})
+            nxt = {"off": "full", "full": "pure", "pure": "off"}[cur]
+            self.w._apply_studio_mode(nxt)
+            self.w._chrome_dirty = True
+        self._call(go)
+        # No second _chrome_state() here: the pump pushes the new chrome within one
+        # 50 ms tick, and computing it twice per click is what made Studio feel laggy.
+        return {"ok": True}
+
+    def set_sidebar_width(self, px: Any) -> dict:
+        """Persist the sidebar width after a sash drag (settings key shared with the Tk build).
+
+        Clamped here as well as in the page: the bridge is a trust boundary, and a bad value
+        would otherwise be written to the store and read back by the desktop app."""
+        try:
+            w = int(px)
+        except (TypeError, ValueError):
+            return {"ok": False}
+        # 170 = Tk's pane minsize. The ceiling must stay ABOVE what the Tk build writes:
+        # it saves winfo_width() uncapped and the live profile already holds 800, so a
+        # tighter web clamp silently shrank the user's pane on the first drag.
+        w = max(170, min(900, w))
+
+        def go():
+            if _safe_int(self.w.settings.get("sidebar_width"), 246) == w:
+                return False                   # unchanged: do not touch disk
+            self.w.settings["sidebar_width"] = w
+            # Keep the shim honest. DeskpilotApp.on_close() and _set_sidebar_visible() persist
+            # int(self.sidebar.winfo_width()), so without this line a later close writes whatever
+            # width the shim last saw - not the one the user dragged to - over the value saved
+            # here. Same object, one source of truth.
+            try:
+                self.w.sidebar.configure(width=w)
+            except Exception:
+                pass
+            try:
+                app.save_settings(self.w.settings)
+            except Exception:
+                pass                           # a failed save must not eat the resize
+            return True
+
+        return {"ok": bool(self._call(go))}
+
+    def set_composer_height(self, px: Any) -> dict:
+        """Persist the height the user dragged the composer's grip to.
+
+        Same shape as set_sidebar_width(): clamp in Python because the bridge is a trust boundary,
+        skip the write when nothing changed, and never let a failed save eat the resize.
+
+        0 means "no fixed height - autosize to content", which is what the grip's double-click
+        resets to. The value is deliberately NOT applied by autosize(); the page only honours it
+        until the user types, at which point autosize legitimately takes over again (see the
+        composer comment in web_ui.html).
+        """
+        try:
+            h = int(px)
+        except (TypeError, ValueError):
+            return {"ok": False}
+        if h != 0:
+            h = max(32, min(600, h))     # 32 ~= the CSS min-height floor; 600 keeps it sane
+
+        def go():
+            if _safe_int(self.w.settings.get("composer_height"), 0) == h:
+                return False
+            self.w.settings["composer_height"] = h
+            try:
+                app.save_settings(self.w.settings)
+            except Exception:
+                pass
+            return True
+
+        return {"ok": bool(self._call(go))}
+
+    # ── right-hand inspector panel (SOW batch 3) ─────────────────────────────
+    # Every setter here saves IMMEDIATELY. SOW 7a is explicit about why: the sidebar width was
+    # lost for a night because the value was derived from a widget in on_close() and a shim
+    # answered with a hardcoded 800. The panel has no close-time write at all.
+    def set_panel_open(self, on: Any) -> dict:
+        """Open or close the inspector. Persisted the moment the user clicks."""
+        def go():
+            return _persist_setting(self.w, "panel_open", bool(on))
+        return {"ok": bool(self._call(go))}
+
+    def set_panel_width(self, px: Any) -> dict:
+        """Persist the width the user dragged the panel's sash to.
+
+        Clamped in Python because the bridge is a trust boundary - the page can send anything.
+        """
+        try:
+            w = int(px)
+        except (TypeError, ValueError):
+            return {"ok": False}
+        w = max(PANEL_W_MIN, min(PANEL_W_MAX, w))
+
+        def go():
+            return _persist_setting(self.w, "panel_width", w)
+        return {"ok": bool(self._call(go))}
+
+    def set_panel_tab(self, tab: Any) -> dict:
+        """Remember the last-used tab, so reopening the panel returns to it."""
+        t = _clamp_panel_tab(tab)
+
+        def go():
+            return _persist_setting(self.w, "panel_tab", t)
+        return {"ok": bool(self._call(go))}
+
+    def toggle_plan(self) -> dict:
+        """Flip plan mode for this conversation.
+
+        No second _chrome_state() and no returned payload beyond ok: the pump pushes
+        the new chrome within one 50 ms tick, and computing it twice per click is what
+        made the Studio toggle feel laggy (v1.2.x).
+        """
+        def go():
+            self.w._apply_plan_mode(not app.chat_plan(self.w._plan_chat_view()))
+        self._call(go)
+        return {"ok": True}
+
+    def panel_plan(self) -> dict:
+        """The plan text, on demand. Bounded by PLAN_DOC_MAX on the way in, so this
+        cannot be talked into shipping an unbounded string across the bridge.
+        """
+        def go():
+            chat = self.w.current_chat()
+            return {"doc": app.plan_doc_of(chat)[:app.PLAN_DOC_MAX],
+                    "steps": app.plan_steps_of(app.plan_doc_of(chat)),
+                    "todos": app.todos_of(chat)}
+        r = self._call(go)
+        return r if isinstance(r, dict) and not self._is_error(r) else {"error": str(r)}
+
+    def panel_shell_output(self, idx: int) -> dict:
+        """The full result of one logged command. Fetched on click, never per push."""
+        r = self._call(lambda: self.w._panel_shell_output(self.w.current_chat_id or "",
+                                                          idx))
+        return r if isinstance(r, dict) else {"ok": False, "name": "", "args": "",
+                                              "state": "error", "output": "",
+                                              "note": "the app did not answer"}
+
+    def panel_bg_output(self, jid: str) -> dict:
+        """One live background command's captured output. Fetched on click, never per push.
+
+        The tail is capped by BG_OUTPUT_CAP in the job itself, so this cannot put an unbounded
+        string on a 20 Hz repaint no matter what the command prints.
+        """
+        r = self._call(lambda: self.w._panel_bg_output(jid))
+        return r if isinstance(r, dict) else {"ok": False, "command": "", "state": "error",
+                                              "output": "",
+                                              "note": "the app did not answer"}
+
+    def panel_live_output(self, rid: str, since: int = 0) -> dict:
+        """One running command's output, from byte `since` on. Fetched while the tab is visible.
+
+        A DELTA, not a resend: the page passes back the `next` offset it received, so a 400 KB
+        command costs 400 KB in total rather than 400 KB per poll. Containment (which chat the row
+        belongs to) is enforced in the backend, not here, because the id is guessable.
+        """
+        r = self._call(lambda: self.w._panel_live_output(rid, since))
+        return r if isinstance(r, dict) else {"ok": False, "output": "", "next": 0,
+                                              "state": "gone",
+                                              "note": "the app did not answer"}
+
+    def panel_live_clear(self) -> dict:
+        """Drop the finished Live rows for this chat. Running ones stay - clearing a live command
+        would make the tab claim nothing is happening while a process is still producing output."""
+        n = self._call(lambda: self.w._live_clear())
+        return {"ok": True, "cleared": int(n or 0)}
+
+    def panel_bg_kill(self, jid: str) -> dict:
+        """Stop one live background command from the Shell tab.
+
+        Ownership is checked HERE, not trusted from the page: _bg_kill has no chat filter of
+        its own (the tool path adds one), so a stale card would otherwise be able to stop a
+        job belonging to a conversation the user is not looking at.
+        """
+        def go():
+            job = self.w._bg_get(jid)
+            if job is None:
+                return {"ok": False,
+                        "error": "it is not running in this app session anymore"}
+            if job.chat_id != (self.w.current_chat_id or ""):
+                return {"ok": False, "error": "it belongs to a different conversation"}
+            return self.w._bg_kill(jid)
+        r = self._call(go)
+        return r if isinstance(r, dict) else {"ok": False, "error": "the app did not answer"}
+
+    def panel_agent_report(self, run_id: str) -> dict:
+        """The full report of one subagent run. Fetched on click, never per push."""
+        r = self._call(lambda: self.w._panel_agent_report(self.w.current_chat_id or "",
+                                                           run_id))
+        return r if isinstance(r, dict) else {"ok": False, "task": "", "state": "error",
+                                              "report": "",
+                                              "note": "the app did not answer"}
+
+    def panel_agent_transcript(self, run_id: str, since: int = 0) -> dict:
+        """Agent-team Batch C: one agent's transcript after seq `since` - a DELTA, polled only
+        while its card is open and it is still working. Containment is enforced app-side."""
+        r = self._call(lambda: self.w._panel_agent_transcript(self.w.current_chat_id or "",
+                                                               run_id, since))
+        return r if isinstance(r, dict) else {"ok": False, "entries": [], "next": 0,
+                                              "changed": False, "live": False,
+                                              "note": "the app did not answer"}
+
+    # ── Agent-team Batch D: the agent window talks back ──────────────────────────────────
+    def panel_agent_message(self, run_id: str, text: str) -> dict:
+        """The user writes to an agent from its window (the lead is cc'd app-side)."""
+        r = self._call(lambda: self.w._panel_agent_message(self.w.current_chat_id or "",
+                                                            run_id, text))
+        return r if isinstance(r, dict) else {"ok": False, "note": "the app did not answer"}
+
+    def panel_agent_control(self, run_id: str, action: str) -> dict:
+        """Stop / Retire / open workspace, from the agent window's header."""
+        r = self._call(lambda: self.w._panel_agent_control(self.w.current_chat_id or "",
+                                                            run_id, action))
+        return r if isinstance(r, dict) else {"ok": False, "note": "the app did not answer"}
+
+    # ── Agent-team Batch F: the Changes tab ─────────────────────────────────────────────────
+    def panel_agent_changes(self, run_id: str) -> dict:
+        """The agent's workspace diff, on demand, with each file's apply status."""
+        r = self._call(lambda: self.w._panel_agent_changes(self.w.current_chat_id or "", run_id))
+        return r if isinstance(r, dict) else {"ok": False, "note": "the app did not answer"}
+
+    def panel_agent_apply(self, run_id: str, files: Any = None) -> dict:
+        """The user applies an agent's changes (all that apply cleanly, or the named files)."""
+        r = self._call(lambda: self.w._panel_agent_apply(self.w.current_chat_id or "", run_id,
+                                                          files))
+        return r if isinstance(r, dict) else {"ok": False, "note": "the app did not answer"}
+
+    def panel_agent_permission(self, run_id: str, choice: str) -> dict:
+        """The user's answer to an agent's permission card: once | always | deny."""
+        r = self._call(lambda: self.w._agent_answer_permission(self.w.current_chat_id or "",
+                                                                run_id, choice))
+        return r if isinstance(r, dict) else {"ok": False, "note": "the app did not answer"}
+
+    # ── Agent-team Batch G: pop an agent out into its own window (D3) ─────────────────────
+    def panel_agent_popout(self, run_id: str) -> dict:
+        """Open one agent's window as a separate OS window, pinned to THIS chat and agent - so it
+        keeps following that agent when the main window switches conversation. A second click on
+        the same agent brings its window forward instead of opening another."""
+        rid = str(run_id or "")
+        info = self._call(lambda: self.w._panel_agent_popout_info(self.w.current_chat_id or "",
+                                                                   rid))
+        if not isinstance(info, dict) or not info.get("ok"):
+            return {"ok": False, "note": (info or {}).get("note") if isinstance(info, dict)
+                    else "the app did not answer"}
+        pops = self.__dict__.setdefault("_popouts", {})
+        old = pops.get(rid)
+        if old is not None:
+            try:
+                old.restore()
+                old.show()
+            except Exception:
+                pass
+            return {"ok": True, "note": "already open - brought to the front"}
+        if webview is None:
+            return {"ok": False, "note": "pywebview is not available"}
+        api = PopoutApi(self, str(info.get("chat_id") or ""), rid)
+        try:
+            win = webview.create_window(
+                "Agent %s - %s" % (str(info.get("title") or rid).strip(), app.APP_NAME),
+                html=POPOUT_HTML, js_api=api, width=560, height=720, min_size=(360, 300),
+                text_select=True)
+        except Exception as e:
+            return {"ok": False, "note": "could not open a window: %s" % e}
+        pops[rid] = win
+
+        def _gone(rid=rid):
+            pops.pop(rid, None)
+        try:
+            win.events.closed += _gone
+        except Exception:
+            pass
+        return {"ok": True, "note": "opened in its own window"}
+
+    def _popouts_close(self) -> None:
+        """Main window closing: take every pop-out with it. Never raises."""
+        for win in list((self.__dict__.get("_popouts") or {}).values()):
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+    def set_agent_autowake(self, on: Any) -> dict:
+        r = self._call(lambda: self.w._set_agent_autowake(on))
+        return r if isinstance(r, dict) else {"ok": False}
+
+    def composer_typing(self, nonempty: Any = True) -> dict:
+        """The page reports composer activity so auto-wake never starts a turn over the user's
+        typing (the web composer's text lives in the page until Send, not in input_text).
+        Plain attribute writes - no _call round trip on every keystroke batch."""
+        self.w._composer_nonempty = bool(nonempty)
+        self.w._composer_t = time.time()
+        return {"ok": True}
+
+    def image_full(self, path: str) -> dict:
+        """The full-resolution original behind an embedded thumbnail, for the lightbox.
+
+        Fetched on click, never per push: shipping every original inside the transcript would put
+        megabytes on every 20 Hz repaint. Returns {"uri": ""} rather than an error when there is
+        nothing better to show, so the page keeps the thumbnail it already has.
+        """
+        uri = self._call(lambda: self.w._image_full_uri(str(path or "")))
+        return {"uri": uri if isinstance(uri, str) else ""}
+
+    def panel_diff(self, turn_id: str, path: str) -> dict:
+        """The before/after diff for one file of one turn. Fetched on click, never per push."""
+        r = self._call(lambda: self.w._panel_diff(self.w.current_chat_id or "",
+                                                  str(turn_id or ""), str(path or "")))
+        return r if isinstance(r, dict) else {"ok": False, "state": "error", "diff": "",
+                                              "note": "the app did not answer"}
+
+    def revert_turn(self) -> dict:
+        """Undo the most recent checkpointed turn.
+
+        DELEGATES to the inherited _on_revert_clicked() rather than reimplementing it here: that
+        method already confirms, blocks while a turn is running, calls _checkpoint_restore (which
+        owns the containment rules - snapshot must be inside the store, sha256 must match) and
+        renders the per-file report. Forking it in the web layer would put two copies of a
+        destructive path in the codebase. messagebox is already routed to the web modal.
+        """
+        r = self._call(lambda: self.w._on_revert_clicked())
+        return self._state_or(r)      # full refresh: the manifest just changed
+    def set_chats_grouped(self, on: Any) -> dict:
+        """Group / ungroup the chat list by project. Saved in the setter (SOW 7a)."""
+        def go():
+            return _persist_setting(self.w, "chats_grouped", bool(on))
+        return {"ok": bool(self._call(go))}
+    def toggle_sidebar(self) -> dict:
+        """☰ - show or hide the chat list. Delegates to the inherited deskpilot method so the
+        page never holds its own idea of whether the sidebar is open."""
+        self._call(lambda: self.w.toggle_sidebar())
+        return {"ok": True}
+
+    def toggle_prompt(self) -> dict:
+        def go():
+            k = "custom_system_prompt_enabled"
+            self.w.settings[k] = not bool(self.w.settings.get(k, False))
+            app.save_settings(self.w.settings)
+            try:
+                self.w.prompt_var.set(self.w.settings[k])
+                self.w._sync_prompt_check()
+            except Exception:
+                pass
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def toggle_mcp_group(self, server: str) -> dict:
+        """Click a server header: fold or unfold that server's tools in the strip.
+
+        Delegates to the app's own `_mcp_toggle_collapsed`, which persists `mcp_bar_expanded` and
+        rebuilds. Deliberately not reimplemented over `settings["tool_permissions"]`: the Tk bar reads
+        the same list, so a second write path here would have the two UIs disagree about what is open
+        within one session.
+        """
+        def go():
+            self.w._mcp_toggle_collapsed(str(server))
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    # Both bulk controls live on Api, not WebApp: the page reaches them through the bridge, and a
+    # method on the wrong class is invisible to it (the suite caught that as an AttributeError).
+    def set_mcp_group_perm(self, server: str, level: str = "next") -> dict:
+        """Bulk-set every tool of one MCP server, the way 'Tools off' bulk-sets the whole strip.
+
+        Snapshots the previous per-tool mix FIRST, under its own key, so a bulk change is reversible
+        instead of destroying a mix the user tuned tool by tool. `tools_off_snapshot` is deliberately
+        left alone: the two bulk features must not read each other's key, or restoring one would
+        silently clobber the other.
+        """
+        def go():
+            names = [n for n, (s, _r) in (getattr(self.w, "_mcp_tool_map", {}) or {}).items()
+                     if s == server]
+            if not names:
+                self.w._set_status("\U0001f510 no tools for server %s" % server)
+                return
+            tp = self.w.settings.setdefault("tool_permissions", {})
+            want = str(level)
+            if want == "next":
+                # Cycle from the group's shared level. A mixed group has no single "current", so it
+                # steps to the first level in the app's own PERM_CYCLE rather than guessing.
+                cur = {tp.get(n, app.DEFAULT_PERMS.get(n, "ask")) for n in names}
+                want = (next(iter(cur)) if len(cur) == 1 else None)
+                try:
+                    want = app.PERM_CYCLE[(app.PERM_CYCLE.index(want) + 1)
+                                          % len(app.PERM_CYCLE)] if want else app.PERM_CYCLE[0]
+                except ValueError:
+                    want = app.PERM_CYCLE[0]
+            elif want not in app.PERM_CYCLE:
+                self.w._set_status("\U0001f510 unknown permission %r" % level)
+                return
+            prev = self.w.settings.setdefault("mcp_group_snapshot", {})
+            prev[server] = {n: tp.get(n, app.DEFAULT_PERMS.get(n, "ask")) for n in names}
+            for n in names:
+                tp[n] = want
+            app.save_settings(self.w.settings)
+            self.w._set_status("\U0001f510 %s: all %d tool(s) %s"
+                               % (server, len(names), app.PERM_HINT.get(want, want)))
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def restore_mcp_group_perm(self, server: str) -> dict:
+        """Undo a bulk change to one server: back to the mix saved just before it."""
+        def go():
+            prev = (self.w.settings.get("mcp_group_snapshot") or {}).get(server)
+            if not prev:
+                self.w._set_status("\U0001f510 nothing to undo for %s" % server)
+                return
+            tp = self.w.settings.setdefault("tool_permissions", {})
+            tp.update(prev)
+            self.w.settings.get("mcp_group_snapshot", {}).pop(server, None)
+            app.save_settings(self.w.settings)
+            self.w._set_status("\U0001f510 %s: restored each tool's own permission" % server)
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    # ── v1.2.145: the strip's own fold, and built-in tool groups (TOOL_GROUPS) ──────────────────
+    def toggle_tools_strip(self) -> dict:
+        """Click the "Tools" heading: fold the whole strip down to it, or open it again. Only what
+        the strip SHOWS changes - every tool keeps its permission and stays in the request."""
+        def go():
+            _persist_setting(self.w, "tools_strip_collapsed",
+                             not bool(self.w.settings.get("tools_strip_collapsed")))
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def toggle_tool_group(self, group: str) -> dict:
+        """Click a built-in group's arrow: fold or unfold its chips. Permissions are untouched."""
+        def go():
+            key = str(group or "")
+            if not self.w._tool_group_members(key):
+                self.w._set_status("\U0001f510 no tool group %s" % key)
+                return
+            cur = self.w._tool_groups_expanded()
+            new = [k for k in cur if k != key] if key in cur else cur + [key]
+            _persist_setting(self.w, "tool_groups_expanded", new)
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def set_tool_group_perm(self, group: str, level: str = "next") -> dict:
+        """Click a built-in group's name: set every member at once, exactly like an MCP server's
+        header (set_mcp_group_perm) - the previous per-tool mix is saved first, under its OWN key,
+        so shift-click can put it back."""
+        def go():
+            key = str(group or "")
+            names = self.w._tool_group_members(key)
+            if not names:
+                self.w._set_status("\U0001f510 no tool group %s" % key)
+                return
+            tp = self.w.settings.setdefault("tool_permissions", {})
+            want = str(level)
+            if want == "next":
+                cur = {tp.get(n, app.DEFAULT_PERMS.get(n, "ask")) for n in names}
+                want = (next(iter(cur)) if len(cur) == 1 else None)
+                try:
+                    want = app.PERM_CYCLE[(app.PERM_CYCLE.index(want) + 1)
+                                          % len(app.PERM_CYCLE)] if want else app.PERM_CYCLE[0]
+                except ValueError:
+                    want = app.PERM_CYCLE[0]
+            elif want not in app.PERM_CYCLE:
+                self.w._set_status("\U0001f510 unknown permission %r" % level)
+                return
+            prev = self.w.settings.setdefault("tool_group_snapshot", {})
+            prev[key] = {n: tp.get(n, app.DEFAULT_PERMS.get(n, "ask")) for n in names}
+            for n in names:
+                tp[n] = want
+            app.save_settings(self.w.settings)
+            self.w._set_status("\U0001f510 %s: all %d tool(s) %s"
+                               % (key, len(names), app.PERM_HINT.get(want, want)))
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def restore_tool_group_perm(self, group: str) -> dict:
+        """Shift-click a built-in group's name: back to the mix saved before the bulk change."""
+        def go():
+            key = str(group or "")
+            prev = (self.w.settings.get("tool_group_snapshot") or {}).get(key)
+            if not prev:
+                self.w._set_status("\U0001f510 nothing to undo for %s" % key)
+                return
+            self.w.settings.setdefault("tool_permissions", {}).update(prev)
+            self.w.settings.get("tool_group_snapshot", {}).pop(key, None)
+            app.save_settings(self.w.settings)
+            self.w._set_status("\U0001f510 %s: restored each tool's own permission" % key)
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def cycle_perm(self, name: str) -> dict:
+        """Click a chip: allow -> ask -> off, in the app's own PERM_CYCLE order.
+
+        Uses PERM_CYCLE rather than a literal list so a fourth level added to the app
+        is picked up here automatically instead of silently skipping.
+        """
+        def go():
+            # Studio first, exactly as the Tk chip does. A red chip in Studio is not a stored
+            # "off" - it is a tool the MODE is withholding - and clicking it means "re-admit
+            # this tool for this chat". Without these two branches the web chip cycled the
+            # stored permission instead: the chip stayed red because Studio was still
+            # withholding, the user's real default permission was silently overwritten, and
+            # clicking again did not help. _tool_chip_state already paints from the
+            # withholding predicate, so the two sides disagreed about one click.
+            off_setting = self.w.settings.get("studio_tools_off", True)
+            if app.studio_tool_withheld(self.w._studio_chat_view(), name, off_setting):
+                self.w._toggle_studio_grant(name)
+                self.w._chrome_dirty = True
+                self.w._set_status("\U0001F510 %s: granted for this chat" % name)
+                return
+            if (self.w._studio_active() and off_setting
+                    and name in app.studio_tool_grants(self.w.current_chat())):
+                self.w._toggle_studio_grant(name)      # revoke the grant
+                self.w._chrome_dirty = True
+                self.w._set_status("\U0001F510 %s: grant revoked for this chat" % name)
+                return
+            tp = self.w.settings.setdefault("tool_permissions", {})
+            cur = tp.get(name, app.DEFAULT_PERMS.get(name, "ask"))
+            try:
+                nxt = app.PERM_CYCLE[(app.PERM_CYCLE.index(cur) + 1) % len(app.PERM_CYCLE)]
+            except ValueError:
+                nxt = app.PERM_CYCLE[0]
+            tp[name] = nxt
+            app.save_settings(self.w.settings)
+            self.w._set_status(
+                "🔐 %s: %s" % (name, app.PERM_HINT.get(nxt, nxt)))
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def toggle_tools_off(self, checked: bool = True) -> dict:
+        """The 'Tools off' checkbox. Snapshots on check, restores the snapshot on uncheck."""
+        def go():
+            if checked:
+                self.w._set_all_tools_off()
+            else:
+                self.w._restore_tools_snapshot()
+        r = self._call(go)
+        return self._state_or(r)
+
+    def set_perm(self, mode: str) -> dict:
+        """Legacy single-value setter. Kept because a dict-shaped tool_permissions is
+        what the app actually stores; assigning a bare string raises on the next
+        save_settings() call (tp.setdefault on a str).
+        """
+        def go():
+            if isinstance(mode, dict):
+                self.w.settings["tool_permissions"] = dict(mode)
+            elif mode == "all_off":
+                self.w._set_all_tools_off()
+            elif mode == "all_ask":
+                self.w.settings["tool_permissions"] = {
+                    n: "ask" for n in app.DEFAULT_PERMS}
+                self.w.settings.pop("tools_off_snapshot", None)
+                app.save_settings(self.w.settings)
+            else:
+                return
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def search(self, text: str) -> dict:
+        def go():
+            self.w.chat_search._value = text or ""
+            # Call the app's own handler so the title filter, the debounce and the
+            # body-search scheduling are all its existing logic.
+            self.w._on_chat_search()
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def search_commit(self) -> dict:
+        """Enter in the search box: open the top match, then clear. The app's handler."""
+        def go():
+            self.w._chat_search_enter()
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def open_hit(self, cid: str) -> dict:
+        def go():
+            self.w._clear_chat_search()
+            self.w.load_chat(str(cid), force=True)
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def open_settings(self) -> dict:
+        # Already WebView2 and already a separate process, so it works from here.
+        self._call(self.w.open_settings)
+        return {"ok": True}
+
+    def attach(self) -> dict:
+        def go():
+            self.w.attach_files()
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def remove_attachment(self, path: str) -> dict:
+        def go():
+            try:
+                self.w._remove_attachment(Path(path))
+            except Exception:
+                pass
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def mic(self) -> dict:
+        """Dictation. The app's own toggle_mic does everything; it only touches the mic
+        button shim and the status label, both of which exist here."""
+        def go():
+            self.w.toggle_mic()
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def tts(self) -> dict:
+        def go():
+            self.w.toggle_tts()
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def tts_stop(self) -> dict:
+        r = self._call(self.w.stop_tts)
+        return self._state_or(r)
+
+    def hook(self, tag: str) -> dict:
+        """Run the app's own <Button-1> handler for a transcript tag.
+
+        Accordion headers, inline links and code buttons are all bound to tags by the
+        existing renderer (tag_bind). Rather than reimplement what a click means in JS -
+        which would fork the collapse/archive bookkeeping - the page reports WHICH tag
+        was clicked and the app runs the handler it already has.
+        """
+        def go():
+            fn = self.w.chat_text.tag_bind(tag, "<Button-1>")
+            if fn is None:
+                return {"ok": False, "error": "no handler for %s" % tag}
+            try:
+                fn(None)
+            except Exception as e:
+                return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+            self.w._chrome_dirty = True
+            return {"ok": True}
+        r = self._call(go)
+        if isinstance(r, dict) and r.get("error"):
+            return r
+        # The handler mutated the buffer (arrow glyph, elide flag), so the caller needs
+        # the fresh HTML, not just chrome.
+        out = self._state()
+        out["html"] = self._call(lambda: self.w._html.render(self.w.chat_text))
+        return out
+
+    def copy_text(self, text: str) -> dict:
+        return {"ok": bool(_win_clipboard_set(str(text)))}
+
+    def open_url(self, url: str) -> dict:
+        """Open a transcript link in the default browser.
+
+        Marshalled to the UI thread because the shared opener writes the status bar
+        ("🔗 Opened …"), and it is the SAME method the Tk shell calls, so the http(s)
+        scheme guard cannot drift between the two. The page also refuses non-http(s)
+        before calling; this is the guard that actually matters, because it sits at
+        the one point that reaches the OS.
+        """
+        ok = bool(self.w._call(self.w._open_url, str(url or "")))
+        return {"ok": ok}
+
+    def paste_text(self) -> dict:
+        return {"text": _win_clipboard_get() or ""}
+
+    # ── composer spellcheck ────────────────────────────────────────────────
+    #
+    # Corrections are served by the app's OWN engine, not Chromium's. Measured
+    # reason (2026-11-13, _scratch/_probe6_menu.py): WebView2's native menu - the
+    # only place Chromium renders suggestions - also carries Back / Reload /
+    # Save as / Print, and a stray Reload from the composer would wipe an unsent
+    # draft. That menu is off because pywebview sets
+    # Settings.AreDefaultContextMenusEnabled = False (edgechromium.py:288); we
+    # CAN flip just that flag with DevTools and accelerator keys still off
+    # (_scratch/_probe_native_menu4.py), so this is a product decision, not a
+    # technical limit. Chromium also exposes no API to read its suggestions or
+    # filter that menu (Microsoft's IContextMenuTarget2 spec is still unmerged),
+    # and its dictionary does not know settings["spellcheck_words"] anyway.
+    #
+    # The engine is built here instead of via DeskpilotApp._spell_ensure_engine
+    # because that one finishes in _spell_rescan, which drives Tk tag_add /
+    # tag_remove on input_text - a path the web shell never wired up.
+
+    def _spell_engine(self):
+        """The app's shared SpellChecker, or None while it is still being built.
+
+        Delegates to WebApp._ensure_spell_engine, which starts the build at
+        startup; this is just the accessor the bridge calls.
+        """
+        return self.w._ensure_spell_engine()
+
+    def spell_at(self, text: Any, offset: Any) -> dict:
+        """The flagged word around `offset`, with candidate corrections.
+
+        Read-only: nothing changes until the user clicks a suggestion. Returns
+        {} when the word is fine, unknown to us, or the engine is still loading.
+        """
+        eng = self._spell_engine()
+        if eng is None:
+            return {}
+        text = str(text or "")
+        try:
+            off = int(offset)
+        except (TypeError, ValueError):
+            return {}
+        if not (0 <= off <= len(text)):
+            return {}
+        hits = app.spell_scan(text, eng,
+                              self.w.settings.get("spellcheck_words") or [])
+        for s, e, word in hits:
+            if s <= off <= e:
+                return {"word": word, "start": s, "end": e,
+                        "sugg": app.spell_suggestions(word, eng)}
+        return {}
+
+    def spell_add_word(self, word: Any) -> dict:
+        """Persist to settings["spellcheck_words"] - the same list the Tk build
+        wrote, so both builds keep sharing one user dictionary."""
+        word = str(word or "").strip()
+        if not word:
+            return {"ok": False}
+
+        # Through _call, like every other mutating bridge method. pywebview invokes Api on its
+        # OWN worker thread, so the old body mutated w.settings and rewrote the store from
+        # there while the pump thread was reading the same dict and the turn path was saving
+        # it. Invisible at one word per click; a real race when a turn happens to be saving.
+        # The class docstring says this is required - this was the one method that did not.
+        def go():
+            w = self.w
+            words = [str(x) for x in (w.settings.get("spellcheck_words") or [])]
+            if word.lower() not in {x.lower() for x in words}:
+                words.append(word)
+                w.settings["spellcheck_words"] = sorted(words, key=str.lower)
+                app.save_settings(w.settings)
+            return {"ok": True, "count": len(words)}
+
+        r = self._call(go)
+        return r if isinstance(r, dict) else {"ok": False, "error": str(r)}
+
+    # ── dialog answers ────────────────────────────────────────────────────
+    def dialog_answer(self, key: str, value: Any) -> dict:
+        if self.w._dialogs is not None:
+            self.w._dialogs.answer(str(key), value)
+        return {"ok": True}
+
+    def close(self) -> dict:
+        threading.Thread(target=self.w.on_close, daemon=True).start()
+        return {"ok": True}
+
+
+def _split_geometry(geo: str) -> tuple:
+    m = re.match(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geo or "")
+    if m:
+        return int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+    m = re.match(r"(\d+)x(\d+)", geo or "")
+    if m:
+        return int(m.group(1)), int(m.group(2)), 100, 100
+    return 1280, 800, 100, 100
+
+
+def _geometry_string(logical: tuple, scale: float, requested: tuple) -> str:
+    """Device-pixel geometry string, from what the window reports now.
+
+    `logical` is (width, height, x, y) as pywebview reports them; `requested` is the DEVICE
+    geometry we asked create_window for. When the window has not been resized or moved, the
+    original device values are written back VERBATIM: converting device -> logical -> device
+    truncates in both directions, so a naive round trip loses a pixel per launch (2082 ->
+    2081 -> 2080) and the window creeps toward the origin. Skipping the conversion when
+    nothing changed makes the common case exactly stable, and only a real resize pays for it.
+    """
+    want = tuple(int(v / scale) for v in requested)
+    got = tuple(int(v) for v in logical)
+    # Tolerance, not equality: if the window manager reports a constant small offset from what
+    # we asked for (decorations, rounding), strict equality would never take the verbatim path
+    # and the 1px/launch creep would be back. A real user resize is tens of pixels, so it is
+    # still detected; a few px of slop on a drag is not worth losing stability for.
+    if all(abs(a - b) <= 6 for a, b in zip(got, want)):
+        return "%dx%d%+d%+d" % tuple(int(v) for v in requested)
+    return "%dx%d%+d%+d" % tuple(int(v * scale) for v in got)
+
+
+def _web_profile(live_dir: Path) -> Path:
+    """Give the web build its OWN data dir, seeded from a copy of the live one.
+
+    Why not just run on the live store: the shell is new code and it saves chats. A bug
+    in the save path would damage 66 real conversations, and "it keeps versioned
+    backups" is a recovery plan, not a safety plan. Running against a copy means a
+    first-launch bug costs a copy. This is the same isolation the Next settings window
+    used, and it is why that work was safe to try.
+
+    Chats ARE copied here (unlike Next, which skipped them): the point of this launch is
+    to see real transcripts render, and a welcome screen proves nothing about the
+    renderer.
+    """
+    prof = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "DeskpilotWeb"
+    prof.mkdir(parents=True, exist_ok=True)
+    for name in ("deskpilot_settings.json", "deskpilot_chats.json"):
+        dst = prof / name
+        srcf = live_dir / name
+        if srcf.exists() and (not dst.exists()
+                              or dst.stat().st_size == 0
+                              or "--resync" in sys.argv):
+            try:
+                import json
+                import shutil
+                # Parse before adopting. The app's own loader refuses unparseable JSON and
+                # starts EMPTY, which is survivable in general and dangerous here: this copy
+                # runs on first launch, so a truncated source would land as an empty profile
+                # that the app then treats as truth - opening with zero conversations and
+                # saving that emptiness back, with the real history left only in a folder
+                # nobody looks at. Refuse the copy instead of seeding a blank.
+                json.loads(srcf.read_text(encoding="utf-8"))
+                shutil.copy2(srcf, dst)
+                print("[web] seeded %s from the live store (%s B)"
+                      % (name, f"{dst.stat().st_size:,}"))
+            except Exception as e:
+                print("[web] could not copy %s: %s" % (name, e))
+    return prof
+
+
+def _settings_window_child(argv: List[str]) -> int:
+    """``--settings-window`` in the WEB build: open the Settings child and nothing else.
+
+    ``open_settings()`` re-enters this executable with that flag, and in a FROZEN build
+    ``web_main.main()`` IS the entry point - ``deskpilot.py``'s own dispatch never runs.
+    Without this branch the child fell straight through and opened a SECOND APP WINDOW
+    instead of Settings: the Settings button looked dead while a duplicate process
+    fought the same chat store for the instance lock. Dispatched before the lock and
+    before WebApp() for the same reason deskpilot.py dispatches it before acquiring it -
+    this child IS a second process on the profile, and it must not load the chat store.
+
+    The parent always passes ``--settings-file`` (its own resolved path), which is what
+    makes the child edit the store the running app is using. If it is somehow absent,
+    fall back to the WEB profile rather than the module default - the default resolves
+    to %LOCALAPPDATA%\\Deskpilot, i.e. the Tk store, and a Settings save would have
+    written the wrong profile.
+    """
+    target = None
+    for i, a in enumerate(argv):
+        if a == "--settings-file" and i + 1 < len(argv):
+            target = argv[i + 1]
+            break
+    live = Path(app.resolve_data_dir())
+    prof = Path(target).parent if target else _web_profile(live)
+    app.DATA_DIR = prof
+    app.SETTINGS_FILE = prof / "deskpilot_settings.json"
+    app.CHATS_FILE = prof / "deskpilot_chats.json"
+    app.GEN_DIR = prof / "generated_images"
+    return app._run_settings_window_child(prof)
+
+
+class PopoutApi:
+    """Agent-team Batch G: the bridge of ONE popped-out agent window.
+
+    Pinned to the chat and agent it was opened for (the main window's current chat may change
+    under it), and limited to what the in-app agent window can do: read the transcript, talk to
+    the agent, answer its permission card, stop / retire / restart it. Every call goes through
+    the same app methods - and the same containment checks - as the in-app window. Attributes
+    are underscored so pywebview exposes only the methods."""
+
+    def __init__(self, main_api: "Api", chat_id: str, run_id: str):
+        self._m = main_api
+        self._cid = chat_id
+        self._rid = run_id
+
+    def _ask(self, fn) -> dict:
+        r = self._m._call(fn)
+        return r if isinstance(r, dict) else {"ok": False, "note": "the app did not answer"}
+
+    def state(self, since: int = 0) -> dict:
+        return self._ask(lambda: self._m.w._panel_agent_transcript(self._cid, self._rid, since))
+
+    def report(self) -> dict:
+        return self._ask(lambda: self._m.w._panel_agent_report(self._cid, self._rid))
+
+    def message(self, text: str) -> dict:
+        return self._ask(lambda: self._m.w._panel_agent_message(self._cid, self._rid, text))
+
+    def control(self, action: str) -> dict:
+        act = str(action or "")
+        if act not in ("stop", "retire", "restart", "open"):
+            return {"ok": False, "note": "not a control this window offers"}
+        return self._ask(lambda: self._m.w._panel_agent_control(self._cid, self._rid, act))
+
+    def permission(self, choice: str) -> dict:
+        return self._ask(lambda: self._m.w._agent_answer_permission(self._cid, self._rid, choice))
+
+
+# The pop-out page. Embedded rather than a file beside web_ui.html so the installer bundles it with
+# no new entry. Self-contained: polls its own bridge (state) - once a second while the agent works,
+# every 4 s while it is idle (it may get a follow-up) - and appends only the DELTA, like the panel.
+POPOUT_HTML = r"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Agent</title>
+<style>
+:root{--bg:#16181d;--fg:#d8dbe2;--mut:#8b919e;--line:#2c3039;--card:#1e2128;--ok:#4caf50;
+--bad:#e06c6c;--wait:#d9a33a;--acc:#5b8def}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 "Segoe UI",system-ui,sans-serif;
+display:flex;flex-direction:column;height:100vh}
+#head{padding:10px 12px;border-bottom:1px solid var(--line)}
+#title{font-weight:600;font-size:14px}
+#sub{color:var(--mut);font-size:12px;margin-top:2px}
+#st{display:inline-block;padding:0 6px;border-radius:8px;font-size:11px;margin-left:6px;
+border:1px solid var(--line)}
+#st.wait{color:var(--wait);border-color:var(--wait)}#st.bad{color:var(--bad);border-color:var(--bad)}
+#st.live{color:var(--acc);border-color:var(--acc)}
+#ctl{margin-top:6px;display:flex;gap:6px;flex-wrap:wrap}
+button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;
+padding:3px 10px;font:inherit;cursor:pointer}
+button.go{border-color:var(--acc)}button.danger{border-color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+#pend{margin:8px 12px 0;padding:8px;border:1px solid var(--wait);border-radius:8px;display:none}
+#log{flex:1;overflow:auto;padding:8px 12px}
+.e{margin:6px 0;padding:6px 8px;border-radius:6px;background:var(--card)}
+.lab{color:var(--mut);font-size:11px;margin-bottom:2px}
+.pre{white-space:pre-wrap;word-break:break-word}
+.e.err{border-left:3px solid var(--bad)}.e.hung{border-left:3px solid var(--bad)}
+.e.q{border-left:3px solid var(--wait)}.e.user{border-left:3px solid var(--acc)}
+details summary{cursor:pointer;color:var(--mut)}
+#comp{border-top:1px solid var(--line);padding:8px 12px;display:none}
+textarea{width:100%;background:var(--card);color:var(--fg);border:1px solid var(--line);
+border-radius:6px;padding:6px;font:inherit;resize:vertical}
+#crow{display:flex;justify-content:space-between;align-items:center;color:var(--mut);
+font-size:11px;margin-top:4px}
+#rev{margin:8px 12px 0;padding:8px;border:1px solid var(--line);border-radius:8px;display:none}
+#rev .b{font-size:11px;padding:0 6px;border:1px solid var(--line);border-radius:6px;margin-left:6px}
+#rev .b.run{color:var(--wait);border-color:var(--wait)}#rev .b.find{color:var(--bad);border-color:var(--bad)}
+#rev .rv{margin:3px 0;font-size:12px}#rev .rv.bad{color:var(--bad)}
+#rev .pre{max-height:32vh;overflow:auto;margin-top:6px;font-size:12px}
+#toast{position:fixed;bottom:10px;left:50%;transform:translateX(-50%);background:#000c;
+padding:6px 12px;border-radius:6px;display:none}
+</style></head><body>
+<div id="head"><div id="title">Agent<span id="st"></span></div><div id="sub">Connecting…</div>
+<div id="ctl"></div></div>
+<div id="pend"></div>
+<div id="rev"></div>
+<div id="log"></div>
+<div id="comp"><textarea rows="2" placeholder="Tell the agent something (the assistant is cc'd)…"></textarea>
+<div id="crow"><span>Ctrl+Enter sends.</span><button class="go" id="send">Send</button></div></div>
+<div id="toast"></div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+  ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const KEEP = 400;
+let P = {next: 0, entries: [], live: false, state: "", loaded: false, timer: null, busy: false};
+function api() { return (window.pywebview && window.pywebview.api) || null; }
+function toast(t) {
+  const el = $("toast"); el.textContent = t; el.style.display = "block";
+  clearTimeout(toast._t); toast._t = setTimeout(() => { el.style.display = "none"; }, 3500);
+}
+function short(s, n) { s = String(s || "").replace(/\s+/g, " ").trim();
+  return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+function entryHtml(e, results) {
+  const t = e.text || "";
+  switch (e.kind) {
+    case "brief": return '<details class="e"><summary>Brief (what the agent was told)</summary>'
+      + '<div class="pre">' + esc(t) + '</div></details>';
+    case "task": return '<div class="e"><div class="lab">' + (e.followup ? "Task " + e.followup
+      + " (follow-up)" : "Task") + (e.endpoint ? " · " + esc(e.endpoint) : "")
+      + '</div><div class="pre">' + esc(t) + '</div></div>';
+    case "message": case "inbox": return '<div class="e' + (e.sender === "user" ? " user" : "")
+      + '"><div class="lab">' + (e.sender === "user" ? "You" : "The lead")
+      + (e.kind === "inbox" ? " sent" : " → delivered") + '</div><div class="pre">' + esc(t) + '</div></div>';
+    case "progress": return '<div class="e"><div class="lab">Check-in</div><div class="pre">' + esc(t) + '</div></div>';
+    case "question": return '<div class="e q"><div class="lab">Asked the lead</div><div class="pre">' + esc(t) + '</div></div>';
+    case "permission": return '<div class="e q"><div class="lab">Asked permission for ' + esc(e.name || "a tool")
+      + '</div><div class="pre">' + esc(short(t, 300)) + '</div></div>';
+    case "hung": return '<div class="e hung">⚠ May be stuck: ' + esc(t) + ' (nothing was killed)</div>';
+    case "note": return '<div class="e"><div class="lab">' + esc(t) + '</div></div>';
+    case "assistant": return '<div class="e"><div class="lab">Step ' + (e.step || "")
+      + '</div><div class="pre">' + esc(t) + '</div></div>';
+    case "call": { const r = results[e.id];
+      return '<details class="e"><summary>' + esc(e.name || "tool") + " " + esc(short(e.args, 80))
+        + (r ? " · " + esc(r.state || "ok") : (P.live ? " · running…" : "")) + '</summary><div class="pre">'
+        + esc(e.args || "") + (r ? "\n\n── result ──\n" + esc(r.text || "") : "") + '</div></details>'; }
+    case "result": return e.id && results._calls[e.id] ? "" : '<div class="e"><div class="lab">Result of '
+      + esc(e.name || "a tool") + '</div><div class="pre">' + esc(t) + '</div></div>';
+    case "error": return '<div class="e err"><div class="pre">' + esc(t) + '</div></div>';
+    case "end": return '<div class="e' + (e.state === "done" ? "" : " err") + '"><div class="lab">Task ended: '
+      + esc(e.state || "") + " · " + (e.steps || 0) + " steps · " + (e.calls || 0) + " tool calls"
+      + (t ? " — " + esc(t) : "") + '</div></div>';
+    default: return "";
+  }
+}
+function render(r) {
+  const busy = ["running", "queued", "waiting_on_lead", "waiting_permission"].indexOf(P.state) >= 0;
+  $("title").firstChild.nodeValue = (r.agent ? r.agent + " " : "") + (r.name || "Agent");
+  const st = $("st");
+  st.textContent = r.hung ? "may be stuck" : ({waiting_on_lead: "asks the lead",
+    waiting_permission: "needs your OK"}[P.state] || P.state || "");
+  st.className = r.hung ? "bad" : (P.state.indexOf("waiting") === 0 ? "wait" : (busy ? "live" : ""));
+  const bits = [];
+  if (r.activity && busy) bits.push("now: " + short(r.activity, 120));
+  bits.push((r.steps || 0) + " steps", (r.calls || 0) + " tool calls");
+  if (r.spend) bits.push(r.spend);
+  if (r.hung) bits.push("⚠ " + r.hung);
+  if (r.note) bits.push(r.note);
+  $("sub").textContent = bits.join(" · ");
+  $("ctl").innerHTML = (r.can_stop ? '<button data-a="stop">Stop task</button>' : "")
+    + (r.can_restart ? '<button data-a="restart">Restart</button>' : "")
+    + (r.can_retire ? '<button class="danger" data-a="retire">Retire</button>' : "")
+    + (r.workspace ? '<button data-a="open" title="' + esc(r.workspace) + '">Open workspace</button>' : "");
+  const pe = $("pend");
+  if (r.perm) {
+    pe.style.display = "block";
+    pe.innerHTML = '<div class="lab">Wants to run ' + esc(r.perm.tool || "a tool") + ' - waiting for you</div>'
+      + '<div class="pre">' + esc(r.perm.command || r.perm.detail || "") + '</div><div id="ctl2" style="margin-top:6px;display:flex;gap:6px">'
+      + '<button class="go" data-p="once">Allow once</button><button data-p="always">Always allow</button>'
+      + '<button class="danger" data-p="deny">Deny</button></div>';
+  } else if (r.question) {
+    pe.style.display = "block";
+    pe.innerHTML = '<div class="lab">Asks the lead (you may answer below)</div><div class="pre">' + esc(r.question) + '</div>';
+  } else { pe.style.display = "none"; pe.innerHTML = ""; }
+  $("comp").style.display = r.can_message ? "block" : "none";
+  /* SOW H6: the Review section - the reviewers listed under this agent, each with what it
+     found and its own bill, then the findings. */
+  const rv = $("rev"), R = r.review;
+  if (R) {
+    rv.style.display = "block";
+    rv.innerHTML = '<div class="lab">Review' + (R.round ? " (round " + R.round + ")" : "")
+      + '<span class="b' + (R.state === "reviewing" ? " run" : (R.findings ? " find" : "")) + '">'
+      + esc(R.badge || "") + '</span></div>'
+      + (R.reviewers || []).map((v) => '<div class="rv' + (v.failed ? " bad" : "") + '"><b>'
+        + esc(v.name) + '</b>' + (v.where ? " (" + esc(v.where) + ")" : "") + " - "
+        + esc(R.state === "reviewing" ? "reading its changes…" : (v.result || "no answer"))
+        + (v.spend ? " · " + esc(v.spend) : "") + '</div>').join("")
+      + (R.note ? '<div class="lab">' + esc(R.note) + '</div>' : "")
+      + (R.text ? '<div class="pre">' + esc(R.text) + '</div>' : "");
+  } else { rv.style.display = "none"; rv.innerHTML = ""; }
+  const log = $("log");
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+  const results = {_calls: {}};
+  P.entries.forEach((e) => { if (e.kind === "result" && e.id) results[e.id] = e;
+                             if (e.kind === "call" && e.id) results._calls[e.id] = 1; });
+  log.innerHTML = P.entries.length ? P.entries.map((e) => entryHtml(e, results)).join("")
+    : '<div class="lab">' + esc(r.note || (P.live ? "Starting…" : "Nothing was recorded.")) + '</div>';
+  if (atEnd) log.scrollTop = log.scrollHeight;
+}
+function poll() {
+  P.timer = null;
+  const a = api();
+  if (!a) { P.timer = setTimeout(poll, 300); return; }
+  if (P.busy) return;
+  P.busy = true;
+  a.state(P.next || 0).then((r) => {
+    P.busy = false;
+    if (!r || !r.ok) {
+      $("sub").textContent = (r && r.note) || "this agent is not available any more";
+      P.timer = setTimeout(poll, 4000);
+      return;
+    }
+    const was = JSON.stringify([P.state, P.live, P.perm || null, P.question || "", P.hung || "",
+                                P.spend || "", P.review || null]);
+    if (r.entries && r.entries.length) {
+      P.entries = P.entries.concat(r.entries);
+      if (P.entries.length > KEEP) P.entries = P.entries.slice(-KEEP);
+    }
+    P.next = r.next || P.next || 0;
+    P.live = !!r.live; P.state = r.state || "";
+    /* the last-rendered values live on P: comparing r with r (as before) could never differ */
+    P.perm = r.perm || null; P.question = r.question || ""; P.hung = r.hung || "";
+    P.spend = r.spend || ""; P.review = r.review || null;
+    const now = JSON.stringify([P.state, P.live, P.perm, P.question, P.hung, P.spend, P.review]);
+    if (r.changed || !P.loaded || was !== now) render(r);
+    P.loaded = true;
+    P.timer = setTimeout(poll, P.live ? 1000 : 4000);
+  }).catch(() => { P.busy = false; P.timer = setTimeout(poll, 4000); });
+}
+function kick() { if (P.timer) { clearTimeout(P.timer); P.timer = null; } poll(); }
+document.addEventListener("click", (ev) => {
+  const a = api(); if (!a) return;
+  const c = ev.target.closest("[data-a]");
+  if (c) {
+    const act = c.getAttribute("data-a");
+    if (act === "retire" && !window.confirm("Retire this agent? It leaves the team (its report and transcript stay).")) return;
+    a.control(act).then((r) => { toast((r && r.note) || (r && r.ok ? "Done" : "Not done")); kick(); });
+    return;
+  }
+  const p = ev.target.closest("[data-p]");
+  if (p) { a.permission(p.getAttribute("data-p")).then((r) => { toast((r && r.note) || "Answered"); kick(); }); }
+});
+function send() {
+  const a = api(); const ta = document.querySelector("#comp textarea");
+  const text = (ta.value || "").trim(); if (!a || !text) return;
+  $("send").disabled = true;
+  a.message(text).then((r) => {
+    $("send").disabled = false;
+    if (r && r.ok) { ta.value = ""; toast(r.note || "Sent"); kick(); }
+    else toast("Not sent: " + ((r && r.note) || "the app did not answer"));
+  });
+}
+$("send").addEventListener("click", send);
+document.querySelector("#comp textarea").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); send(); }
+});
+window.addEventListener("pywebviewready", kick);
+poll();
+</script></body></html>
+"""
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--settings-window" in argv:
+        return _settings_window_child(argv)
+    if "--tk" in argv:
+        # A/B escape hatch: the untouched Tk UI, from this same source tree.
+        return app.main()
+    if webview is None:
+        print("pywebview is required for the web UI.  pip install pywebview\n"
+              "Or run the Tk UI:  py -3 web_main.py --tk", file=sys.stderr)
+        return 2
+
+    # Isolate BEFORE anything reads a path. --live opts out and runs on the real store.
+    if "--live" not in argv:
+        live = Path(app.resolve_data_dir())
+        prof = _web_profile(live)
+        # These four are the ONLY assignable path globals (verified against the module:
+        # there is no SYSTEM_PROMPT_FILE and no BACKUP_DIR - my first attempt assigned
+        # both, which created dead names and would have left the web build reading the
+        # LIVE SYSTEMPROMPT.md while looking isolated). Everything else derives:
+        #   _backup_dir()        -> CHATS_FILE's directory
+        #   system_prompt_file() -> DATA_DIR
+        app.DATA_DIR = prof
+        app.SETTINGS_FILE = prof / "deskpilot_settings.json"
+        app.CHATS_FILE = prof / "deskpilot_chats.json"
+        app.GEN_DIR = prof / "generated_images"
+        # Reset the prompt-path cache by CLEARING it, not by assigning None. The module
+        # declares _SP_FILE_CACHE as a dict and reads .get("base") on the first request,
+        # so assigning None made every send die with "'NoneType' object has no attribute
+        # 'get'" - and because the failure is caught and rendered as a transcript error
+        # line, the app looked alive while being completely unable to answer.
+        try:
+            app._SP_FILE_CACHE.clear()
+            app._SP_CACHE.clear()
+        except Exception:
+            pass
+        # SEED the prompt, do not mirror it. The copy used to be unconditional, which was
+        # fine while the web profile was a scratch copy and fatal at cutover: `live` is
+        # %LOCALAPPDATA%\Deskpilot, so as soon as the web app became primary, every launch
+        # overwrote the prompt the user had just edited with the retired Tk profile's stale
+        # one. Same first-run-only rule as the settings/chats seeding above.
+        src_prompt = live / app.SYSTEMPROMPT_NAME
+        dst_prompt = prof / app.SYSTEMPROMPT_NAME
+        if src_prompt.exists() and (not dst_prompt.exists()
+                                    or dst_prompt.stat().st_size == 0):
+            try:
+                import shutil
+                shutil.copy2(src_prompt, dst_prompt)
+            except Exception as e:
+                print("[web] prompt copy failed: %s" % e)
+        print("[web] data dir: %s   (live store untouched; pass --live to override)"
+              % prof)
+
+    # The single-instance lock is taken by app.main(), which this path does not go
+    # through. Without it, two web windows on one profile can both save the chat store -
+    # and that is precisely how the 2026-10-30 loss happened, so it is not optional.
+    try:
+        if not app._acquire_instance_lock(Path(app.CHATS_FILE).parent):
+            print("[web] another DeskPilot already uses this data profile - "
+                  "refusing to start (pass --live to run on the real store, or "
+                  "close the other window)", file=sys.stderr)
+            return 3
+    except Exception as e:
+        print("[web] instance lock unavailable (%s) - continuing" % e)
+
+    w = WebApp()
+    api = Api(w)
+    if not UI_HTML.exists():
+        print("missing %s" % UI_HTML, file=sys.stderr)
+        return 2
+    html = UI_HTML.read_text(encoding="utf-8")
+
+    # window_geometry is stored in DEVICE pixels (the Tk build wrote it). pywebview
+    # takes LOGICAL pixels and multiplies by the scale itself, so convert here or every
+    # Tk<->web flip resizes the window by the DPI factor. See SOW 5d.
+    try:
+        import ctypes
+        scale = ctypes.windll.user32.GetDpiForSystem() / 96.0 or 1.0
+    except Exception:
+        scale = 1.0
+    width, height, left, top = _split_geometry(
+        str(w.settings.get("window_geometry") or ""))
+    requested_device = (width, height, left, top)
+    win = webview.create_window(
+        "%s v%s" % (app.APP_NAME, getattr(app, "VERSION_DISPLAY", app.VERSION)),
+        html=html, js_api=api,
+        width=int(width / scale), height=int(height / scale),
+        x=int(left / scale), y=int(top / scale),
+        min_size=(760, 480), text_select=True)
+    w._win = win
+
+    def remember_geometry():
+        """Store device pixels, using the SAME scale create_window divided by.
+
+        The old code read getattr(win, "scale", 1.0). webview.Window has no `scale` property
+        (width/x are plain gui.get_size()/get_position()), so that was a constant 1.0 while the
+        load side divided by the real DPI scale - not an inverse pair. Each launch therefore
+        shrank the window by that factor (2082 -> 1885 -> 1707 at 106 DPI) and slid it toward
+        the origin, which is what "position/size is never saved" looked like: it WAS saved,
+        then re-read at the wrong scale."""
+        try:
+            w.settings["window_geometry"] = _geometry_string(
+                (win.width, win.height, win.x, win.y), scale, requested_device)
+            app.save_settings(w.settings)
+        except Exception:
+            pass
+
+    def on_closing():
+        remember_geometry()
+        api._popouts_close()        # Batch G: agent pop-outs close with the main window
+        w.on_close()
+
+    try:
+        win.events.closing += on_closing
+    except Exception:
+        pass
+
+    # --autoexit N: close by itself. Used by the launch probe so a crash THERE cannot
+    # leave a GUI process running on the owner's machine, holding the instance lock and
+    # competing for the single-slot inference engine.
+    if "--autoexit" in argv:
+        try:
+            secs = float(argv[argv.index("--autoexit") + 1])
+        except Exception:
+            secs = 30.0
+
+        def _auto():
+            time.sleep(secs)
+            try:
+                w.on_close()
+            except Exception:
+                os._exit(0)
+        threading.Thread(target=_auto, daemon=True, name="dp-autoexit").start()
+        print("[web] auto-exit armed for %.0fs" % secs)
+
+    # debug=True opens DevTools, which is how the first visual pass gets checked.
+    webview.start(debug="--debug" in argv)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

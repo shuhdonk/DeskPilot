@@ -78,6 +78,10 @@
   /* Server feedback under a refreshable name field (which models are loaded, etc).
      Dimmer than .help because it is transient server state, not a permanent hint. */
   .model-note { margin-top: 6px; font-size: 11.5px; color: var(--text-dim); }
+  /* SOW H6: the live check under an agent folder field */
+  .folder-check { margin-top: 6px; font-size: 11.5px; color: var(--text-dim); }
+  .folder-check.good { color: var(--ok); }
+  .folder-check.bad { color: var(--danger); }
   /* Probe evidence: monospace and scrollable, because alignment in the report is
      meaningful and it is routinely 40+ lines long. */
   .probe-out { margin-top: 8px; padding: 10px 12px; max-height: 320px; overflow: auto;
@@ -159,8 +163,12 @@
     background: var(--bg-card); color: var(--text-dim); border: 1px solid var(--border);
     border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer;
   }
-  .prompt-tabs button.on { background: var(--bg-input); color: var(--text);
-                           border-color: var(--accent); }
+  /* The old .on state was --bg-input on --bg-card: a 9-level grey step that read as
+     "nothing happened". Fill it with the accent instead - the active view is now obvious
+     at a glance, and aria-pressed carries the same fact for assistive tech. */
+  .prompt-tabs button.on { background: var(--accent-dim); color: #fff;
+                           border-color: var(--accent); font-weight: 600; }
+  .prompt-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   textarea.prompt-body {
     width: 100%; min-height: 380px; resize: vertical;
     background: var(--bg-input); color: var(--text); border: 1px solid var(--border);
@@ -173,6 +181,34 @@
   }
   textarea.prompt-body:focus { outline: none; border-color: var(--accent); }
   textarea.prompt-body[readonly] { color: var(--text-dim); background: var(--bg-card); }
+
+  /* "As sent" as read-only DIVs, one per region. A textarea cannot be styled per span, which
+     is why every section used to run together into one wall of identical text. */
+  .prompt-sent { width: 100%; min-height: 380px; max-height: 62vh; overflow-y: auto;
+    background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px;
+    font: 12px/1.5 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sp-seg { padding: 10px 12px; border-left: 3px solid transparent; }
+  .sp-seg + .sp-seg { border-top: 1px solid var(--border); }
+  .sp-app  { background: var(--bg-card); border-left-color: var(--accent-dim); }
+  .sp-yours { background: transparent; border-left-color: var(--ok); }
+  .sp-tag { display: block; font-size: 10.5px; letter-spacing: .4px; text-transform: uppercase;
+    color: var(--text-mute); margin-bottom: 6px; }
+  .sp-tag b { color: var(--text-dim); font-weight: 600; }
+
+  /* the custom prompt box */
+  .persona-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+    margin: 0 0 12px 0; background: var(--bg-card); }
+  .persona-box h4 { margin: 0 0 4px 0; font-size: 13px; }
+  textarea.persona-body { width: 100%; min-height: 150px; resize: vertical; margin-top: 8px;
+    background: var(--bg-input); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 12px; font: 12px/1.5 Consolas, monospace;
+    white-space: pre-wrap; overflow-wrap: anywhere; }
+  textarea.persona-body:focus { outline: none; border-color: var(--accent); }
+  .persona-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+  .send-toggle { display: inline-flex; align-items: center; gap: 7px; font-size: 12px;
+    color: var(--text); cursor: pointer; user-select: none; }
+  .send-toggle input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+  .persona-box.off textarea.persona-body { opacity: .55; }
   /* modal overlay - used by the Add skills catalog picker */
   .modal-scrim {
     position: fixed; inset: 0; z-index: 50;
@@ -222,6 +258,36 @@
   .form-actions { display: flex; gap: 8px; }
 
   .scroll-list { max-height: 420px; overflow-y: auto; padding-right: 4px; }
+
+/* ── connection panel ────────────────────────────────────────────────
+   Compact rows, because the previous layout stacked seven full-width field
+   cards plus three separate bars and pushed its own controls below the fold -
+   the Save-as-profile button was never visible, which read as "profiles are
+   not saving". One row per decision, controls beside what they act on. */
+.conn-row { display: flex; gap: 8px; align-items: center; margin: 0 0 8px 0; }
+.conn-row select { flex: 1; min-width: 0; }
+.conn-row .btn { flex: 0 0 auto; }
+.conn-hint { color: var(--text-dim); font-size: calc(var(--fs) * 11.5 / 13);
+             margin: -2px 0 14px 2px; }
+.conn-check { display: flex; align-items: center; gap: 7px; flex: 0 0 auto;
+              cursor: pointer; user-select: none; }
+.conn-check span { white-space: nowrap; }
+.or-row { border-top: 1px solid var(--border); padding-top: 10px; }
+.conn-paste { margin: 0 0 10px 0; }
+.conn-paste textarea { width: 100%; resize: vertical;
+                       font-family: "Cascadia Mono", Consolas, monospace;
+                       font-size: calc(var(--fs) * 11.5 / 13); }
+.conn-save { display: flex; gap: 8px; align-items: center; margin-top: 6px;
+             padding-top: 12px; border-top: 1px solid var(--border); }
+.conn-save input { flex: 1; min-width: 0; }
+.conn-save .btn { flex: 0 0 auto; }
+/* Advisory warning row. Amber, not red: these are legal settings, not errors. */
+.conn-warn { margin: 0 0 14px 0; padding: 10px 12px; border-radius: 6px;
+             border: 1px solid var(--warning, #b8860b);
+             background: rgba(184, 134, 11, 0.10);
+             font-size: calc(var(--fs) * 11.5 / 13); line-height: 1.45; }
+.conn-warn strong { display: block; margin-bottom: 4px; }
+.conn-warn div { color: var(--text-dim); }
 </style>
 </head>
 <body>
@@ -257,6 +323,11 @@ const state = {
   /* Verify parameters output, kept out of the DOM so re-rendering the section does
      not discard evidence the user is still reading. */
   probe: null,
+  /* The saved connection profile currently being EDITED: {name, kind} or null.
+     Held here rather than in the DOM because the panel re-renders on every change,
+     and losing it would silently turn "Update this profile" back into "save a new
+     one" - which is the duplicate-creating failure this exists to prevent. */
+  editing: null,
   active: PAYLOAD.sections[0].id,
   filter: "",
   // panel caches, so switching nav tabs does not re-download anything
@@ -336,17 +407,30 @@ function fieldEl(f) {
     const inp = document.createElement("input");
     inp.type = "text";
     inp.value = state.values[f.key] ?? "";
-    inp.oninput = () => { state.values[f.key] = inp.value; clearError(f.key); };
+    inp.oninput = () => { state.values[f.key] = inp.value; clearError(f.key);
+                          if (f.check) scheduleFolderCheck(); };
     const b = document.createElement("button");
     b.className = "btn";
     b.textContent = "Browse…";
     b.onclick = async () => {
       const picked = await window.pywebview.api.pick_folder(f.label, inp.value || "");
-      if (picked) { inp.value = picked; state.values[f.key] = picked; }
+      if (picked) { inp.value = picked; state.values[f.key] = picked; clearError(f.key);
+                    if (f.check) scheduleFolderCheck(); }
     };
     row.appendChild(inp); row.appendChild(b);
     wrap.appendChild(row);
     inp.classList.toggle("err", !!state.errors[f.key]);
+    if (f.check) {
+      /* SOW H6: a live check line - green when the folder will work (and what it will do),
+         red with the reason when Save would refuse it. Filled by runFolderCheck(). */
+      const ck = document.createElement("div");
+      ck.className = "folder-check";
+      ck.dataset.check = f.key;
+      const c = state.folderCheck && state.folderCheck[f.key];
+      if (c) paintFolderCheck(ck, c);
+      wrap.appendChild(ck);
+      if (!state.folderCheck) scheduleFolderCheck();
+    }
   } else if (f.multiline) {
     const ta = document.createElement("textarea");
     ta.value = state.values[f.key] ?? "";
@@ -376,7 +460,10 @@ function fieldEl(f) {
       setStatus("Verifying sampling parameters\u2026");
       let res;
       try {
-        res = await window.pywebview.api.verify_sampling();
+        /* state.values is the LIVE form, exactly what Save sends. Passing nothing made the
+           child probe the settings loaded when the window opened, so editing a parameter and
+           clicking Verify tested the old value and reported it as if it were on screen. */
+        res = await window.pywebview.api.verify_sampling(state.values);
       } catch (e) {
         res = { ok: false, lines: ["Verification failed: " + e], status: "" };
       }
@@ -429,21 +516,33 @@ function fieldEl(f) {
     row.appendChild(inp); row.appendChild(b);
 
     // "Use loaded model": the reliable fix when you do not know the exact ID.
-    if (f.refresh === "models") {
+    // v1.2.131: this used to be gated to f.refresh === "models", so the CONSULTANT field
+    // never got it - even though its endpoint reports status:{value:"loaded"} and the
+    // whole point is not having to know the ID. Any server-backed field gets it now.
+    if (m.loaded && m.loaded.length === 1) {
       const ub = document.createElement("button");
       ub.className = "btn";
       ub.textContent = "Use loaded model";
-      ub.disabled = m.loaded.length !== 1;
       ub.onclick = () => {
-        if (m.loaded.length === 1) {
-          inp.value = m.loaded[0];
-          state.values[f.key] = m.loaded[0];
-          clearError(f.key);
-          setStatus("Model Name set to loaded model: " + m.loaded[0], "ok");
-        }
+        inp.value = m.loaded[0];
+        state.values[f.key] = m.loaded[0];
+        clearError(f.key);
+        setStatus("Set to the model the server has loaded: " + m.loaded[0], "ok");
       };
       row.appendChild(ub);
     }
+    // "Browse": pick from the server's own list. "Use loaded model" cannot help on
+    // a proxy-style server (OpenRouter and friends), which reports nothing as loaded
+    // because it routes to models it does not host - yet the ID still has to be exact,
+    // and those IDs are long and namespaced. Typing one is where people get a 404 at
+    // chat time. v1.2.131: shown for ANY server-backed field, not just f.refresh ===
+    // "models", which is what left the CONSULTANT field with no way to pick a name.
+    const bb = document.createElement("button");
+    bb.className = "btn";
+    bb.textContent = "Browse";
+    bb.disabled = !(m.rows && m.rows.length);
+    bb.onclick = () => openModelBrowser(f, inp, m.rows);
+    row.appendChild(bb);
     wrap.appendChild(row);
     wrap.appendChild(dl);
 
@@ -485,6 +584,32 @@ function fieldEl(f) {
     wrap.appendChild(e);
   }
   return wrap;
+}
+
+/* ── SOW H6: live folder checks (Agents folder, DeskPilot source folder) ── */
+let folderCheckTimer = null;
+function scheduleFolderCheck() {
+  if (folderCheckTimer) clearTimeout(folderCheckTimer);
+  folderCheckTimer = setTimeout(runFolderCheck, 350);
+}
+async function runFolderCheck() {
+  folderCheckTimer = null;
+  let res = null;
+  try {
+    res = await window.pywebview.api.check_folders(state.values);
+  } catch (e) {
+    res = null;
+  }
+  state.folderCheck = res || {};
+  content.querySelectorAll(".folder-check").forEach((ck) => {
+    paintFolderCheck(ck, state.folderCheck[ck.dataset.check]);
+  });
+}
+function paintFolderCheck(ck, c) {
+  c = c || {};
+  ck.classList.toggle("bad", !!c.error);
+  ck.classList.toggle("good", !c.error && !!c.ok);
+  ck.textContent = c.error ? "✖ " + c.error : (c.ok ? "✔ " + c.ok : "");
 }
 
 function truthy(v) {
@@ -546,9 +671,532 @@ function render() {
 
   if (sec.kind === "skills") { renderSkillsPanel(); return; }
   if (sec.kind === "mcp")    { renderMcpPanel();    return; }
+  if (sec.kind === "endpoints") { renderEndpointsPanel(); return; }
+  if (sec.kind === "team") { renderTeamPanel(); return; }
   if (sec.kind === "prompt") { renderPromptPanel(); return; }
+  if (sec.kind === "connection") { renderConnectionPanel(sec); return; }
 
   for (const f of (sec.fields || [])) content.appendChild(fieldEl(f));
+}
+
+/* ── connection panel ─────────────────────────────────────────────────
+   Profiles, because switching between servers used to mean retyping a URL and a
+   key every time, and on OpenRouter it meant re-pasting a snippet. Two shapes:
+   a saved SERVER (url + key, picked from a dropdown) and a saved OPENROUTER
+   profile (the paste box fills everything, including the provider pin).
+   The api key is never rendered back to the page by profiles_list - it is only
+   handed over by profile_apply at the moment it has to fill the form. */
+async function renderConnectionPanel(sec) {
+  const panel = document.createElement("div");
+  panel.className = "panel";
+  content.appendChild(panel);
+
+  if (!state.profiles) {
+    // Never let a failed/slow profile fetch hide the connection fields. They are the
+    // reason this panel exists, and an awaited bridge call that rejects used to abort
+    // the whole render - the fields simply vanished.
+    //
+    // ⚠ And do NOT cache a failure. `state.profiles = []` looks like "loaded, none
+    // saved", and [] is TRUTHY in JS - so `if (!state.profiles)` never fires again and
+    // an empty first result sticks for the whole session. That was a reported bug: no
+    // profiles at open (the fetch ran before the pywebview bridge existed), then they
+    // appeared after a save. Only a SUCCESSFUL reply is cached; a failure leaves null
+    // so the next render retries.
+    let rows = null;
+    try {
+      if (window.pywebview && window.pywebview.api &&
+          window.pywebview.api.profiles_list) {
+        const r = await window.pywebview.api.profiles_list();
+        if (r && r.ok !== false) rows = r.profiles || [];
+      }
+    } catch (e) {
+      rows = null;
+    }
+    if (rows === null) {
+      setTimeout(() => { if (!state.profiles) render(); }, 300);
+      state.profiles = null;
+      const note = document.createElement("div");
+      note.className = "conn-hint";
+      note.textContent = "Loading saved connections…";
+      panel.appendChild(note);
+      return;
+    }
+    state.profiles = rows;
+  }
+
+  const servers = state.profiles.filter(p => p.kind !== "openrouter");
+  const ors = state.profiles.filter(p => p.kind === "openrouter");
+  const isOR = /openrouter/i.test(state.values.server_url || "");
+  const editing = state.editing || null;
+
+  const optRows = (list, label) =>
+    `<option value="">${label}</option>` +
+    list.map(p => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)}` +
+      (p.server_url ? ` — ${escapeHtml(p.server_url.replace(/^https?:\/\//, ""))}` : "") +
+      `</option>`).join("");
+
+  // ── 1. saved connections ────────────────────────────────────────────────
+  const bar = document.createElement("div");
+  bar.className = "conn-row";
+  bar.innerHTML = `
+    <select id="prof-pick">${optRows(servers, "Saved connections…")}</select>
+    <button class="btn" id="prof-apply" disabled>Load</button>
+    <button class="btn" id="prof-del" disabled>Delete</button>`;
+  panel.appendChild(bar);
+
+  const hint = document.createElement("div");
+  hint.className = "conn-hint";
+  hint.textContent = servers.length
+    ? `${servers.length} saved connection(s). Load one to edit it.`
+    : `No saved connections yet — fill in the fields below, then name and save one.`;
+  panel.appendChild(hint);
+
+  // ── 2. save / update ────────────────────────────────────────────────────
+  const saveBar = document.createElement("div");
+  saveBar.className = "conn-save";
+  saveBar.innerHTML = `
+    <input type="text" id="prof-name" placeholder="Name this connection to save it as a profile"
+           value="${editing ? escapeHtml(editing.name) : ""}">
+    <button class="btn primary" id="prof-save">${editing
+      ? "Update “" + escapeHtml(editing.name) + "”" : "Save as profile"}</button>
+    <button class="btn" id="prof-new" ${editing ? "" : "disabled"}>New</button>`;
+  panel.appendChild(saveBar);
+
+  const saveHint = document.createElement("div");
+  saveHint.className = "conn-hint";
+  saveHint.textContent = editing
+    ? `Editing “${editing.name}”. Change anything below and press Update to save the `
+      + `changes to this profile. Press New to save a separate copy instead.`
+    : `Saves the Server URL, API key, Model Name and provider pin below. Saving an `
+      + `existing name replaces it.`;
+  panel.appendChild(saveHint);
+
+  // Sampler values carried over from a local server are legal on a router but can
+  // produce degenerate output there - measured: top_k=20 from a llama.cpp box produced
+  // token soup on a second PC. Advisory only; nothing changes automatically.
+  try {
+    const w = await window.pywebview.api.sampler_warnings(state.values);
+    if (w && w.is_router && (w.notes || []).length) {
+      const box = document.createElement("div");
+      box.className = "conn-warn";
+      box.innerHTML = `<strong>Sampler settings that can scramble output on a `
+        + `router</strong>` + w.notes.map(n => `<div>${escapeHtml(n)}</div>`).join("");
+      panel.appendChild(box);
+    }
+  } catch (e) { /* advisory only - never block the panel */ }
+
+  // ── 3. OpenRouter ──────────────────────────────────────────────────────
+  const orBox = document.createElement("div");
+  orBox.className = "conn-row or-row";
+  orBox.innerHTML = `
+    <label class="conn-check">
+      <input type="checkbox" id="or-box" ${isOR ? "checked" : ""}>
+      <span>OpenRouter</span>
+    </label>
+    <select id="or-pick">${optRows(ors, "OpenRouter profiles…")}</select>
+    <button class="btn" id="or-apply" disabled>Load</button>
+    <button class="btn" id="or-del" disabled>Delete</button>`;
+  panel.appendChild(orBox);
+
+  // ── 4. paste box (OpenRouter only) ─────────────────────────────────────
+  const paste = document.createElement("div");
+  paste.className = "conn-paste";
+  paste.id = "or-paste";
+  paste.style.display = isOR ? "" : "none";
+  paste.innerHTML = `
+    <textarea rows="4" placeholder='Paste the Python (OpenAI) sample from the model page, or {"base_url":"…","api_key":"…","model":"…"}'></textarea>
+    <div class="conn-row">
+      <button class="btn" id="or-parse">Extract into form</button>
+    </div>`;
+  panel.appendChild(paste);
+
+  // ── 5. the fields ──────────────────────────────────────────────────────
+  for (const f of (sec.fields || [])) panel.appendChild(fieldEl(f));
+
+  const setStatusSafe = (t, k) => { try { setStatus(t, k); } catch (e) {} };
+
+  const wirePick = (selId, btnId, delId, kind) => {
+    const sel = el(selId), btn = el(btnId), del = el(delId);
+    if (!sel || !btn || !del) return;
+    // Preselect the profile being edited, so the dropdown reflects reality.
+    if (editing && editing.kind === (kind === "OpenRouter" ? "openrouter" : "server")) {
+      sel.value = editing.name;
+    }
+    const sync = () => { btn.disabled = del.disabled = !sel.value; };
+    sel.onchange = sync; sync();
+    btn.onclick = async () => {
+      const r = await window.pywebview.api.profile_apply(sel.value);
+      if (!r.ok) { setStatusSafe(r.message, "err"); return; }
+      for (const [k, v] of Object.entries(r.values)) state.values[k] = v;
+      // Remember WHICH profile is loaded, so Update can write back to it.
+      state.editing = { name: r.name,
+                        kind: (kind === "OpenRouter" ? "openrouter" : "server") };
+      state.profiles = null; render();
+      setStatusSafe("Loaded " + kind + " profile: " + r.name + " — edit and Update to save changes.", "ok");
+    };
+    del.onclick = async () => {
+      if (!confirm("Delete profile '" + sel.value + "'?")) return;
+      const r = await window.pywebview.api.profile_delete(sel.value);
+      if (state.editing && state.editing.name === sel.value) state.editing = null;
+      state.profiles = r.profiles || []; render();
+      setStatusSafe("Deleted profile: " + sel.value, "ok");
+    };
+  };
+  wirePick("prof-pick", "prof-apply", "prof-del", "connection");
+  wirePick("or-pick", "or-apply", "or-del", "OpenRouter");
+
+  const box = el("or-box");
+  if (box) {
+    box.onchange = () => {
+      const p = el("or-paste");
+      if (p) p.style.display = box.checked ? "" : "none";
+    };
+  }
+
+  const parseBtn = el("or-parse");
+  if (parseBtn) {
+    parseBtn.onclick = async () => {
+      const ta = el("or-paste").querySelector("textarea");
+      const r = await window.pywebview.api.parse_snippet(ta.value || "");
+      if (!r.ok) { setStatusSafe(r.message, "err"); return; }
+      for (const [k, v] of Object.entries(r.values)) state.values[k] = v;
+      state.profiles = null; render();
+      setStatusSafe(r.message, "ok");
+    };
+  }
+
+  // "New": stop editing, so the next save creates a separate profile. Discoverable
+  // rather than a side effect of retyping the name box.
+  const newBtn = el("prof-new");
+  if (newBtn) {
+    newBtn.onclick = () => {
+      state.editing = null;
+      render();
+      const n = el("prof-name");
+      if (n) { n.value = ""; n.focus(); }
+      setStatusSafe("New profile — name it and press Save.", "ok");
+    };
+  }
+
+  const collect = () => {
+    const vals = {};
+    for (const k of ["server_url", "api_key", "model_name", "provider_routing",
+                     "context_window_override", "max_tokens"]) {
+      // The INPUT is the source of truth, not state.values: a re-render can re-seed
+      // state.values from the saved payload while the box on screen holds what the user
+      // actually typed. Measured: reading state alone dropped the api_key. data-key
+      // lives on the .field WRAPPER, which is where fieldEl puts it.
+      const wrap2 = document.querySelector(`#content .field[data-key="${k}"]`);
+      const inp2 = wrap2 ? wrap2.querySelector("input, select, textarea") : null;
+      if (inp2 && inp2.type === "checkbox") { vals[k] = inp2.checked; }
+      else if (inp2 && inp2.value !== undefined) { vals[k] = inp2.value; }
+      else if (state.values[k] !== undefined) { vals[k] = state.values[k]; }
+    }
+    return vals;
+  };
+
+  const saveBtn = el("prof-save");
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      const typed = (el("prof-name").value || "").trim();
+      // While editing, the loaded profile's name wins unless the user deliberately
+      // typed a different one - so an accidental empty box cannot orphan the edit, and
+      // renaming still works as "save as new".
+      const name = typed || (editing ? editing.name : "");
+      if (!name) { setStatusSafe("Give the profile a name first.", "err"); return; }
+      const kind = (el("or-box") && el("or-box").checked) ? "openrouter" : "server";
+      const r = await window.pywebview.api.profile_save(name, collect(), kind);
+      state.profiles = r.profiles || [];
+      // The saved profile is now the one being edited, whichever path was taken.
+      state.editing = r.ok ? { name: name, kind: kind } : editing;
+      render();
+      setStatusSafe(r.message || (r.ok ? "Saved." : "Save failed."), r.ok ? "ok" : "err");
+    };
+  }
+}
+
+/* ── Team panel (v1.2.147) ──────────────────────────────────────────────────
+   The nine agents, each with an optional role, model and standing instructions, and the
+   reviewers for information. There is no form to submit: each card saves itself when a field
+   changes, so pressing the window's own Save (or leaving the tab) cannot lose an edit. */
+async function renderTeamPanel() {
+  const panel = document.createElement("div");
+  panel.className = "panel";
+  panel.id = "team-panel";
+  content.appendChild(panel);
+  panel.innerHTML = `<div class="empty">Loading the team…</div>`;
+  let data;
+  try { data = await window.pywebview.api.team_list(); }
+  catch (e) { panel.innerHTML = `<div class="empty">${escapeHtml(String(e))}</div>`; return; }
+  if (!data || !data.ok) { panel.innerHTML = `<div class="empty">Could not load the team.</div>`; return; }
+  const eps = data.endpoints || [];
+  const card = "border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px";
+  /* Auto, Main model and Consultant are always offered; models added under Subagents follow. */
+  const opts = (m) => {
+    const o = (v, label, off) => `<option value="${escapeHtml(v)}"${v === m.endpoint ? " selected" : ""}${off ? " disabled" : ""}>${escapeHtml(label)}</option>`;
+    const has = (n) => eps.includes(n);
+    let h = o("", "Auto");
+    if (!has("main")) h += o("main", "Main model");
+    if (!has("consultant") && (data.consultant || m.endpoint !== "consultant"))
+      h += o("consultant", data.consultant ? "Consultant" : "Consultant (not set up)", !data.consultant);
+    h += eps.map((n) => o(n, n + " (Subagents)")).join("");
+    return m.endpoint_ok ? h : h + o(m.endpoint, m.endpoint + " (not set up - uses the main model)");
+  };
+  panel.innerHTML = `
+    <div class="hint">Changes on this page save by themselves. If an agent with a role is busy,
+      another one stands in with the same role and instructions.</div>
+    <div class="hint"><strong>Auto</strong>: the assistant picks the model for each job.
+      <strong>Main model</strong>${data.main_model ? " (" + escapeHtml(data.main_model) + ")" : ""} and
+      <strong>Consultant</strong>${data.consultant ? " (" + escapeHtml(data.consultant) + ")" : ""}: always that
+      model. If a model is offline, the agent carries on with the main model and tells the assistant.
+      An agent on the consultant sends its work to the consultant's server.</div>
+    ${(data.members || []).map((m) => `
+    <div class="field" data-member="${escapeHtml(m.name)}" style="${card}">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+        <strong>${escapeHtml(m.name)}</strong><span class="help" style="margin:0" data-msg role="status"></span>
+      </div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,200px);gap:6px 8px">
+        <input type="text" data-f="role" aria-label="${escapeHtml(m.name)}: role" maxlength="${data.role_max}"
+          placeholder="Role (blank = the assistant decides)" value="${escapeHtml(m.role)}">
+        <select data-f="endpoint" aria-label="${escapeHtml(m.name)}: model" title="Which model this agent runs on"
+          style="min-width:0;width:100%;background:var(--bg-input);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 8px;font:inherit">${opts(m)}</select>
+        <textarea data-f="instructions" rows="2" aria-label="${escapeHtml(m.name)}: standing instructions"
+          style="grid-column:1 / -1;min-height:0;height:56px" maxlength="${data.instr_max}"
+          placeholder="Standing instructions (optional), e.g. Report only real bugs, with file and line."></textarea>
+      </div>
+    </div>`).join("")}
+    <div class="sec-head" style="margin:18px 0 10px"><h1 style="font-size:15px">Reviewers</h1>
+      <p>For information. They check the agents' work and only report. Their names come from their
+      models; switch them on or off under Agent team.</p></div>
+    <div id="team-reviewers" style="${card}">
+      ${data.reviews_on
+        ? (data.reviewers || []).map((r) => `<div><strong>${escapeHtml(r.name)}</strong>
+            <span class="help">${escapeHtml(r.where)}</span></div>`).join("")
+          + (data.review_note ? `<div class="help">${escapeHtml(data.review_note)}</div>` : "")
+        : `<div class="help">Reviews are switched off under Agent team.</div>`}
+    </div>`;
+  for (const m of (data.members || [])) {
+    const box = panel.querySelector(`[data-member="${m.name}"]`);
+    const f = (k) => box.querySelector(`[data-f="${k}"]`);
+    const msg = box.querySelector("[data-msg]");
+    f("instructions").value = m.instructions || "";   /* as a value: no HTML, newlines kept */
+    let n = 0;
+    box.addEventListener("change", async () => {
+      const mine = ++n;
+      msg.style.color = "";
+      msg.textContent = "Saving…";
+      let res;
+      try {
+        res = await window.pywebview.api.team_save(m.name, f("role").value,
+          f("endpoint").value, f("instructions").value);
+      } catch (e) { res = { ok: false, error: "Could not reach the app: " + String(e) }; }
+      if (mine !== n) return;                          /* a newer save owns the message */
+      const ok = !!(res && res.ok);
+      msg.textContent = ok ? "Saved" : ("Not saved: " + ((res && res.error) || "unknown error"));
+      msg.style.color = ok ? "var(--ok, #4caf50)" : "var(--err, #e06c6c)";
+    });
+  }
+}
+
+/* ── endpoints panel (Batch 6) ────────────────────────────────────────────
+   Extra models a subagent can be pinned to. With none configured every child runs on
+   the primary, so this panel is optional by design and says so. A row is only useful
+   if ALL of name/url/model are set - the resolver treats anything less as unconfigured
+   and falls back to the primary, so a half-filled row is marked rather than trusted. */
+async function renderEndpointsPanel() {
+  const panel = document.createElement("div");
+  panel.className = "panel";
+  content.appendChild(panel);
+  panel.innerHTML = `<div class="empty">Loading endpoints…</div>`;
+
+  let data;
+  try { data = await window.pywebview.api.endpoints_list(); }
+  catch (e) { panel.innerHTML = `<div class="empty">${escapeHtml(String(e))}</div>`; return; }
+  if (!data || !data.ok) {
+    panel.innerHTML = `<div class="empty">${escapeHtml((data && data.message) || "Failed")}</div>`;
+    return;
+  }
+  const rows = data.endpoints || [];
+  state.endpoints = rows;
+
+  const primary = data.primary || "(primary model)";
+  const rowHtml = rows.map((r) => `
+    <div class="field" style="border:1px solid var(--line,#333);border-radius:8px;padding:10px;margin-bottom:8px">
+      <div style="display:flex;align-items:center;gap:8px">
+        <strong>${escapeHtml(r.name)}</strong>
+        ${r.usable ? "" : `<span class="hint" style="color:#d9a33a">incomplete - will fall back to the primary</span>`}
+        <span style="flex:1"></span>
+        <button class="btn small" data-ep-edit="${escapeHtml(r.name)}">Edit</button>
+        <button class="btn small" data-ep-del="${escapeHtml(r.name)}">Remove</button>
+      </div>
+      <div class="help">${escapeHtml(r.model)} via ${escapeHtml(r.server_url)}${r.api_key ? " (key set)" : " (no key)"}${r.context_window ? " · context " + Number(r.context_window).toLocaleString() + " tokens (manual)" : " · context detected from the server"}</div>
+    </div>`).join("");
+
+  panel.innerHTML = `
+    <div class="hint">
+      ${rows.length
+        ? `${rows.length} endpoint${rows.length === 1 ? "" : "s"} configured.`
+        : "No endpoints configured, so every subagent runs on the primary model."}
+      The primary is <strong>${escapeHtml(primary)}</strong>. Add one below to let the
+      assistant run a subagent on a different model - for example the same code review
+      on two models, so you can compare what each one finds.
+    </div>
+    <div id="ep-list">${rowHtml}</div>
+    <div class="sec-head" style="margin:18px 0 10px"><h1 style="font-size:15px">Add an endpoint</h1></div>
+    <div class="form-grid">
+      <div class="field">
+        <label>Name</label>
+        <input id="ep-name" type="text" placeholder="e.g. local">
+        <div class="help">One word. This is what the assistant passes as <code>endpoint</code>.</div>
+      </div>
+      <div class="field">
+        <label>Server URL</label>
+        <input id="ep-url" type="text" placeholder="http://127.0.0.1:11434/v1">
+        <div class="help">Any OpenAI-compatible endpoint, including /v1.</div>
+      </div>
+      <div class="field">
+        <label>API key</label>
+        <input id="ep-key" type="password" placeholder="blank for a local server">
+        <div class="help">Blank is fine for a local server that needs no auth.</div>
+      </div>
+      <div class="field">
+        <label>Model</label>
+        <input id="ep-model" type="text" placeholder="use List models">
+        <div class="help">Exact model ID. Guessing is how an endpoint ends up answering 400.</div>
+      </div>
+      <div class="field">
+        <label>Context length (optional)</label>
+        <input id="ep-ctx" type="text" inputmode="numeric" placeholder="blank = detect from the server">
+        <div class="help">Tokens this model can hold. Leave blank: it is read from the server, or learned the first time the server refuses an oversized request. Set it only if the server reports nothing or reports the wrong number.</div>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
+      <button class="btn small" id="ep-models">List models</button>
+      <button class="btn small primary" id="ep-add">${state.epEditing ? "Save changes" : "Add endpoint"}</button>
+      <span class="help" id="ep-msg"></span>
+    </div>
+    <div id="ep-model-list" class="help" style="margin-top:8px"></div>`;
+
+  const msg = panel.querySelector("#ep-msg");
+  panel.querySelectorAll("[data-ep-del]").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const name = b.getAttribute("data-ep-del");
+      const res = await window.pywebview.api.endpoint_remove(name);
+      if (res && res.ok) { renderEndpointsPanel(); }
+      else { msg.textContent = "Could not remove that endpoint."; }
+    });
+  });
+
+  // v1.2.135: Edit loads the row back into the form. Without this the only way to fix a
+  // typo in a URL or model was to delete the endpoint and re-add it.
+  // NOTE: `editing` lives in module state (state.epEditing), not a closure local, because
+  // renderEndpointsPanel() rebuilds the whole panel - a closure variable would be reset by
+  // the re-render and the second click on "Save changes" would silently add a duplicate.
+  panel.querySelectorAll("[data-ep-edit]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const name = b.getAttribute("data-ep-edit");
+      const row = (state.endpoints || []).find((e) => e.name === name);
+      if (!row) return;
+      state.epEditing = row.name;
+      panel.querySelector("#ep-name").value = row.name;
+      panel.querySelector("#ep-url").value = row.server_url || "";
+      panel.querySelector("#ep-key").value = "";   // never echo the stored key back
+      panel.querySelector("#ep-model").value = row.model || "";
+      panel.querySelector("#ep-ctx").value = row.context_window ? String(row.context_window) : "";
+      const btn = panel.querySelector("#ep-add");
+      btn.textContent = "Save changes";
+      msg.style.color = "";
+      msg.textContent = "Editing \u2018" + row.name + "\u2019. Leave the API key blank to keep "
+        + "the stored one.";
+      panel.querySelector("#ep-name").focus();
+    });
+  });
+
+  panel.querySelector("#ep-models").addEventListener("click", async () => {
+    const url = panel.querySelector("#ep-url").value.trim();
+    const key = panel.querySelector("#ep-key").value;
+    const list = panel.querySelector("#ep-model-list");
+    const modelInput = panel.querySelector("#ep-model");
+    if (!url) { list.textContent = "Enter a server URL first."; return; }
+    list.textContent = "Asking the server\u2026";
+    try {
+      const res = await window.pywebview.api.endpoint_models(url, key);
+      // v1.2.133: the bridge returns `ids` and `loaded`. This read `models` / `model_ids`,
+      // neither of which endpoint_models has ever returned, so `models` was always [] and
+      // the field never filled in - the click looked like it did nothing even though the
+      // call succeeded (the note even said "1 models from the expert endpoint").
+      const models = (res && (res.ids || res.models || res.model_ids)) || [];
+      if (!models.length) {
+        list.textContent = (res && (res.note || res.message)) || "The server returned no models.";
+        return;
+      }
+      // Exactly one model loaded: fill it in. Making the user click a one-item list is the
+      // same no-feedback trap in miniature, and it is the common case for a local server.
+      if (models.length === 1) {
+        modelInput.value = models[0];
+        list.textContent = "Filled in the only model this server serves: " + models[0];
+        return;
+      }
+      list.innerHTML = "Pick one (" + models.length + "): " + models.slice(0, 40).map((m) =>
+        `<a href="#" data-ep-pick="${escapeHtml(m)}" style="margin-right:8px">${escapeHtml(m)}</a>`
+      ).join(" ");
+      list.querySelectorAll("[data-ep-pick]").forEach((a) => {
+        a.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          modelInput.value = a.getAttribute("data-ep-pick");
+        });
+      });
+    } catch (e) { list.textContent = String(e); }
+  });
+
+  panel.querySelector("#ep-add").addEventListener("click", async () => {
+    const name = panel.querySelector("#ep-name").value.trim();
+    const url = panel.querySelector("#ep-url").value.trim();
+    const key = panel.querySelector("#ep-key").value;
+    const model = panel.querySelector("#ep-model").value.trim();
+    const ctx = panel.querySelector("#ep-ctx").value.trim();
+    const btn = panel.querySelector("#ep-add");
+    // v1.2.132: SAY SOMETHING EITHER WAY. This used to call renderEndpointsPanel() and
+    // return on success with no message at all, so a successful add looked identical to a
+    // click that did nothing - and errors only wrote into #ep-msg at the bottom of a long
+    // form, below the fold. Both outcomes now report next to the button that was pressed.
+    btn.disabled = true;
+    msg.textContent = state.epEditing ? "Saving\u2026" : "Adding\u2026";
+    let res;
+    try {
+      res = state.epEditing
+        ? await window.pywebview.api.endpoint_update(state.epEditing, name, url, key, model, ctx)
+        : await window.pywebview.api.endpoint_add(name, url, key, model, ctx);
+    } catch (e) {
+      btn.disabled = false;
+      msg.textContent = "Could not reach the app: " + String(e);
+      return;
+    }
+    btn.disabled = false;
+    if (res && res.ok) {
+      const wasEditing = state.epEditing;
+      state.epEditing = null;
+      state.endpoints = res.endpoints || [];
+      // Re-render so the new row appears, then restore a confirmation that survives it.
+      renderEndpointsPanel().then(() => {
+        const m2 = document.querySelector("#ep-msg");
+        if (m2) {
+          m2.textContent = wasEditing
+            ? "Saved changes to \u2018" + name + "\u2019."
+            : "Added \u2018" + name + "\u2019 (" + model + "). A subagent can now be "
+              + "pinned to it.";
+          m2.style.color = "var(--ok, #4caf50)";
+        }
+        setStatusSafe(wasEditing ? "Endpoint '" + name + "' updated."
+                                 : "Endpoint '" + name + "' added.", "ok");
+      });
+      return;
+    }
+    const errs = (res && res.errors) || {};
+    msg.textContent = errs._ || Object.values(errs)[0] || "Could not save that endpoint.";
+    msg.style.color = "var(--bad, #d9534f)";
+    setStatusSafe(msg.textContent, "bad");
+  });
 }
 
 /* ── skills panel ─────────────────────────────────────────── */
@@ -847,6 +1495,38 @@ async function renderMcpPanel() {
 
 
 /* ── system prompt panel ──────────────────────────────────── */
+function renderSentView(meta) {
+  /* Read-only by construction: a div, not a textarea, so nothing can be typed into the
+     preview and then saved back as the file (which would bake timestamps and app-owned
+     blocks into SYSTEMPROMPT.md). Segments come from the backend's own offsets. */
+  const wrap = document.createElement("div");
+  wrap.className = "prompt-sent";
+  const text = meta.sent || "";
+  if (!text) {
+    wrap.innerHTML = `<div class="empty">${escapeHtml(meta.sent_err || "Nothing to show")}</div>`;
+    return wrap;
+  }
+  const NAMES = { workspace: "Workspace", search: "Web search", scraper: "Scraper",
+                  skills: "Skills", memory: "Memory index", persona: "Your prompt" };
+  const blocks = (meta.sent_blocks || []).filter(b => b && b.end > b.start && b.start >= 0);
+  let pos = 0;
+  const out = [];
+  for (const b of blocks) {
+    if (b.start > pos)
+      out.push(`<div class="sp-seg sp-yours">${escapeHtml(text.slice(pos, b.start))}</div>`);
+    const mine = b.kind === "persona";
+    out.push(`<div class="sp-seg ${mine ? "sp-yours" : "sp-app"}">`
+             + `<span class="sp-tag"><b>${escapeHtml(NAMES[b.kind] || b.kind)}</b>`
+             + ` · ${mine ? "yours, from Settings" : "app-owned, rewritten each turn"}</span>`
+             + escapeHtml(text.slice(b.start, b.end)) + `</div>`);
+    pos = b.end;
+  }
+  if (pos < text.length)
+    out.push(`<div class="sp-seg sp-yours">${escapeHtml(text.slice(pos))}</div>`);
+  wrap.innerHTML = out.join("");
+  return wrap;
+}
+
 async function renderPromptPanel() {
   const panel = document.createElement("div");
   panel.className = "panel";
@@ -880,28 +1560,99 @@ async function renderPromptPanel() {
         ? "Injected into every request. The app owns the blocks listed below and "
           + "rewrites them before each turn - text typed inside a pair of markers "
           + "is replaced, not kept."
-        : "Currently NOT sent. The text is kept, just not injected - the Prompt "
-          + "toggle in the main window does the same thing."}
+        : "Currently NOT sent. The text is kept, just not injected - tick "
+          + "\"Send to the model\" below to put it back."}
     </div>`);
+
+  /* ── your custom prompt ───────────────────────────────────────────────────
+     Bound to the SETTING, not to the file. sync_system_prompt() regenerates the file's
+     persona block from this value on every save/startup/toggle, so editing that block in
+     the file editor below is thrown away - which is what made the persona feel
+     uneditable. This box is the control the schema's comment always claimed existed. */
+  if (state.promptPersona === undefined || state.promptPersona === null)
+    state.promptPersona = meta.persona || "";
+  const pbox = document.createElement("div");
+  pbox.className = "persona-box" + (meta.enabled ? "" : " off");
+  pbox.innerHTML = `
+    <h4>Your custom system prompt</h4>
+    <div class="hint" style="margin:0">
+      Stored in Settings and written into SYSTEMPROMPT.md as the
+      <b>persona</b> block${meta.persona_in_file ? " (visible in the file below)"
+                                                 : " (absent from the file while unsent)"}.
+      Blank = no persona. Edit it here, not in the file - the app rewrites that block.
+    </div>
+    <textarea class="persona-body" spellcheck="false"
+      placeholder="e.g. You are an expert Python engineer. Prefer surgical edits over rewrites..."></textarea>
+    <div class="persona-foot">
+      <button class="btn primary" id="persona-save" title="Save the custom prompt and rewrite the persona block in SYSTEMPROMPT.md">Save prompt</button>
+      <label class="send-toggle" title="Off: your persona is kept but not sent. The rest of the prompt still goes.">
+        <input type="checkbox" id="prompt-enabled" ${meta.enabled ? "checked" : ""}>
+        Send to the model</label>
+      <span class="grow"></span>
+      <span id="persona-count" class="hint" style="margin:0"></span>
+    </div>`;
+  panel.appendChild(pbox);
+  const pta = pbox.querySelector(".persona-body");
+  pta.value = state.promptPersona;
+  const pSave = pbox.querySelector("#persona-save");
+  const pCount = pbox.querySelector("#persona-count");
+  const capTxt = meta.cap ? " / " + meta.cap.toLocaleString() : "";
+  const paintPersona = () => {
+    const n = pta.value.length;
+    pCount.textContent = n.toLocaleString() + capTxt + " chars"
+      + (pta.value !== (meta.persona || "") ? "  ·  unsaved" : "");
+    pCount.style.color = (meta.cap && n > meta.cap) ? "var(--danger)" : "var(--text-mute)";
+    pSave.disabled = pta.value === (meta.persona || "");
+  };
+  pta.addEventListener("input", () => { state.promptPersona = pta.value; paintPersona(); });
+  paintPersona();
+  pSave.onclick = async () => {
+    if (dirty) {
+      // Saving the persona re-syncs the file; doing that with unsaved file edits in the
+      // buffer would silently discard them, so refuse instead of surprising the user.
+      state.promptMsg = { text: "Save or discard your SYSTEMPROMPT.md edits first - "
+                              + "saving the prompt rewrites the file.", warn: true };
+      render();
+      return;
+    }
+    setStatus("Saving prompt...");
+    const res = await window.pywebview.api.prompt_persona_save(pta.value);
+    if (!res.ok) {
+      state.promptMsg = { text: res.message, warn: true };
+      render();
+      setStatus("Not saved", "bad");
+      return;
+    }
+    state.prompt = res;
+    state.promptPersona = null;          // re-derive from the saved value
+    state.promptDisk = res.text;         // the file changed: the persona block was rewritten
+    state.promptBuf = res.text;
+    state.promptMsg = { text: "Custom prompt saved.", warn: false };
+    render();
+    setStatus("Saved", "ok");
+  };
 
   // tabs: the two views are different texts and must never be conflated
   const tabs = document.createElement("div");
   tabs.className = "prompt-tabs";
   tabs.innerHTML = `
-    <button id="pv-file" class="${editing ? "on" : ""}">Edit file</button>
-    <button id="pv-sent" class="${editing ? "" : "on"}">As sent</button>
+    <button id="pv-file" class="${editing ? "on" : ""}" aria-pressed="${editing}"
+      title="The SYSTEMPROMPT.md on disk - what Save writes">Edit file</button>
+    <button id="pv-sent" class="${editing ? "" : "on"}" aria-pressed="${!editing}"
+      title="What the model actually receives, shaded by section">As sent</button>
     <span class="grow"></span>
-    <label class="hint" style="margin:0;display:flex;align-items:center;gap:6px">
-      <input type="checkbox" id="prompt-enabled" ${meta.enabled ? "checked" : ""}> sent
-    </label>`;
+    <span class="hint" style="margin:0">${editing ? "editable" : "read-only preview"}</span>`;
   panel.appendChild(tabs);
 
   const ta = document.createElement("textarea");
   ta.className = "prompt-body";
   ta.spellcheck = false;
-  ta.value = editing ? state.promptBuf : (meta.sent || "");
-  if (!editing) ta.readOnly = true;
-  panel.appendChild(ta);
+  ta.value = state.promptBuf;
+  if (editing) {
+    panel.appendChild(ta);
+  } else {
+    panel.appendChild(renderSentView(meta));
+  }
 
   if (!editing && meta.sent_err) {
     panel.insertAdjacentHTML("beforeend",
@@ -924,12 +1675,13 @@ async function renderPromptPanel() {
   foot.className = "prompt-foot";
   foot.innerHTML = `
     <button class="btn primary" id="p-save" ${(!editing || !dirty) ? "disabled" : ""}>Save</button>
-    <button class="btn" id="p-reload">Reload</button>
-    ${editing ? `<select id="p-block">
+    <button class="btn" id="p-reload" title="Discard the buffer and re-read SYSTEMPROMPT.md from disk">Reload</button>
+    ${editing ? `<select id="p-block" title="Pick an app-owned section to hand back to you">
         <option value="">Release block…</option>
         ${(meta.blocks || []).map(b => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join("")}
       </select>
-      <button class="btn" id="p-release" ${(meta.blocks || []).length ? "" : "disabled"}>Release</button>` : ""}
+      <button class="btn" id="p-release" ${(meta.blocks || []).length ? "" : "disabled"}
+        title="Delete a block's markers so the app stops rewriting that section. It stays in the file as yours.">Release</button>` : ""}
     <span class="grow"></span>
     <span id="p-dirty" class="hint" style="margin:0;color:var(--warn)">${dirty ? "unsaved changes" : ""}</span>`;
   panel.appendChild(foot);
@@ -961,16 +1713,29 @@ async function renderPromptPanel() {
     // Re-read the file before assembling: a skill toggle or a Settings save in
     // another window changes what is sent, and this tab claims to show exactly that.
     state.promptView = "sent";
-    state.promptBuf = ta.value;
+    if (editing) state.promptBuf = ta.value;   // the preview is a div, not the buffer
     const res = await window.pywebview.api.prompt_get();
     if (res.ok) { state.prompt = { ...res, text: state.promptDisk }; }
     render();
   };
-  tabs.querySelector("#prompt-enabled").onchange = async (e) => {
+  pbox.querySelector("#prompt-enabled").onchange = async (e) => {
+    const wasSize = meta.size, wasIn = meta.persona_in_file;
     const res = await window.pywebview.api.prompt_toggle(e.target.checked);
     if (!res.ok) { setStatus(res.message || "Could not save", "bad"); e.target.checked = !e.target.checked; return; }
-    state.prompt = { ...res, text: state.promptDisk };
-    setStatus(res.enabled ? "Prompt will be sent" : "Prompt kept but not sent", "ok");
+    state.prompt = res;
+    state.promptPersona = null;
+    // The file changed underneath the editor: the persona block was added or removed. Adopt
+    // the real bytes, or the editor would show a file that no longer exists on disk.
+    state.promptDisk = res.text;
+    state.promptBuf = res.text;
+    // Say what happened in measurable terms. The persona block sits at the END of a
+    // ~6,300-char file, so toggling used to look like nothing at all from the top.
+    const d = res.size - wasSize;
+    const delta = d === 0 ? "file size unchanged"
+                          : (d > 0 ? "+" : "") + d.toLocaleString() + " chars";
+    setStatus(res.enabled
+      ? `Persona ${wasIn ? "restored" : "added"} to the prompt (${delta}) - it will be sent`
+      : `Persona removed from the prompt (${delta}) - text kept, not sent`, "ok");
     render();
   };
 
@@ -1089,7 +1854,7 @@ async function refreshField(f, inp, auto) {
     return;
   }
   state.models[f.key] = { ids: res.ids || [], loaded: res.loaded || [],
-                          note: res.note || "" };
+                          rows: res.rows || [], note: res.note || "" };
   if (!expert && auto) {
     const loaded = res.loaded || [];
     const cur = String(state.values[f.key] || "").trim();
@@ -1108,13 +1873,24 @@ async function refreshField(f, inp, auto) {
     }
   }
   render();
-  setStatus(res.message || (res.ok ? "Model list updated" : "Model list unavailable"),
-            res.ok ? "ok" : "bad");
+  // v1.2.133: an AUTO refresh must not touch the page status line. It runs at window open
+  // against the PRIMARY endpoint, so writing its count there left "273 model(s) from
+  // server" sitting next to an endpoint's own "1 models from the expert endpoint" - two
+  // different servers' numbers on one line. A user-initiated refresh still reports.
+  if (!auto) {
+    setStatus(res.message || (res.ok ? "Model list updated" : "Model list unavailable"),
+              res.ok ? "ok" : "bad");
+  }
 }
 
 /* Open-time silent refresh of the primary model list, mirroring the Tk dialog's
    `_refresh_models(True)` at build time. Best-effort: a server that is down must not
-   make the window look broken, so a failure settles into the field's own note. */
+   make the window look broken, so a failure settles into the field's own note.
+   v1.2.133: it also used to write its count into the PAGE status line ("273 model(s) from
+   server"). That line is shared, so opening Settings and then clicking "List models" on an
+   endpoint showed the PRIMARY's count next to the endpoint's result - which reads as if
+   the endpoint had 273 models. The count now goes into the field's own note only; the page
+   status is left to whatever the user actually did. */
 async function autoLoadModels() {
   const f = PAYLOAD.sections.flatMap(s => s.fields).find(x => x.refresh === "models");
   if (!f) return;
@@ -1123,8 +1899,117 @@ async function autoLoadModels() {
   } catch (e) { /* no server / no bridge: leave the saved value alone */ }
 }
 
-render();
-autoLoadModels();
+/* Model browser. A MODAL, reusing the catalog picker's scrim, because the
+   alternative is a datalist of 400+ namespaced IDs behind one text box - which is
+   exactly what fails on a proxy-style server: nothing is reported loaded, so
+   "Use loaded model" is dead, and the ID has to be typed exactly right or the chat
+   request 404s. Rows arrive pre-sorted (tool-capable first) with the fields the
+   backend could read; anything a server does not report renders as blank rather
+   than as a guess. */
+async function openModelBrowser(f, inp, rows) {
+  const scrim = document.createElement("div");
+  scrim.className = "modal-scrim";
+  scrim.id = "model-scrim";
+  const close = () => {
+    scrim.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", onKey);
+  scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
+  document.body.appendChild(scrim);
+
+  const wrap = document.createElement("div");
+  wrap.className = "modal";
+  wrap.id = "model-panel";
+  scrim.appendChild(wrap);
+
+  const pick = (id) => {
+    inp.value = id;
+    state.values[f.key] = id;
+    clearError(f.key);
+    render();
+    close();
+    setStatus("Model Name set to: " + id, "ok");
+  };
+
+  wrap.innerHTML = `
+    <div class="sec-head" style="margin-bottom:12px">
+      <h1 style="font-size:15px">Models on this server</h1>
+      <p>${rows.length} model(s). Click one to use it as the Model Name. Models that
+         cannot do tool calls are marked - DeskPilot's tool loop needs them.
+         Prices are the server's published rate per 1M tokens.</p>
+    </div>
+    <div class="panel-toolbar">
+      <input id="model-filter" type="text" placeholder="Filter models…" autocomplete="off">
+      <button class="btn" id="model-close">Close</button>
+    </div>
+    <div class="scroll-list" id="model-list"></div>`;
+
+  const list = el("model-list");
+  const draw = () => {
+    const q = (el("model-filter").value || "").toLowerCase();
+    const shown = rows.filter(r => !q || (r.id + " " + (r.name || "")).toLowerCase().includes(q));
+    list.innerHTML = "";
+    if (!shown.length) {
+      list.innerHTML = `<div class="empty">No model matches that filter.</div>`;
+      return;
+    }
+    for (const r of shown) {
+      const row = document.createElement("div");
+      row.className = "row";
+      const bits = [];
+      if (r.ctx) bits.push(r.ctx.toLocaleString() + " ctx");
+      if (r.tools_known) bits.push(r.tools ? "tools ok" : "NO tool calls");
+      if (r.name && r.name !== r.id) bits.push(r.name);
+      row.innerHTML = `
+        <div class="body">
+          <div class="name">${escapeHtml(r.id)}
+            ${r.tools_known && !r.tools ? '<span class="tag off">no tools</span>' : ""}</div>
+          <div class="meta">${escapeHtml(bits.join(" · "))}</div>
+          ${r.price ? `<div class="meta price">${escapeHtml(r.price)}</div>` : ""}
+        </div>`;
+      row.style.cursor = "pointer";
+      row.onclick = () => pick(r.id);
+      list.appendChild(row);
+    }
+  };
+  draw();
+  el("model-filter").oninput = draw;
+  el("model-filter").focus();
+  el("model-close").onclick = close;
+}
+
+// The page must not touch the bridge before it exists. pywebview injects
+// window.pywebview after the document loads, so calling render() immediately threw
+// on every bridge call and - because the profile fetch cached its failure as [] -
+// the Connection panel showed no saved profiles for the whole session. Measured:
+// no pywebviewready handler existed at all.
+let dpBooted = false;
+function bootSettingsPage() {
+  if (dpBooted) return;      // the event and the fallback can both fire
+  dpBooted = true;
+  render();
+  autoLoadModels();
+}
+if (window.pywebview && window.pywebview.api) {
+  bootSettingsPage();
+} else {
+  window.addEventListener("pywebviewready", bootSettingsPage, { once: true });
+  // Belt and braces: some WebView2 builds fire the event before this script runs,
+  // and some never fire it at all. Poll briefly rather than hang on a blank window.
+  let tries = 0;
+  const iv = setInterval(() => {
+    tries += 1;
+    if (window.pywebview && window.pywebview.api) {
+      clearInterval(iv);
+      bootSettingsPage();
+    } else if (tries > 25) {      // ~5s: give up polling, render what we can
+      clearInterval(iv);
+      bootSettingsPage();
+    }
+  }, 200);
+}
 </script>
 </body>
 </html>

@@ -23,7 +23,7 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # ── make the stable app importable, but DO NOT run its main() ───────────────
 _HERE = Path(__file__).resolve().parent
@@ -331,12 +331,29 @@ class Api:
             updated, errors = apply_values(dict(self._settings), values or {})
             if errors:
                 return {"ok": False, "errors": errors}
+            # H6: a refused agent folder is refused HERE, inline under its field - the app
+            # would otherwise fall back silently to the default and the owner would not know
+            try:
+                rep = app.agent_folder_report(updated)
+            except Exception:
+                rep = {}
+            ferr = {k: r["error"] for k, r in (rep or {}).items()
+                    if isinstance(r, dict) and r.get("error")}
+            if ferr:
+                return {"ok": False, "errors": ferr}
             notes = self._normalize_models(updated)
 
             self._settings = updated
             if not self._persist():
                 return {"ok": False, "errors": {"_": f"Could not write {self._path}"}}
             app._sync_active_file_workspace(self._settings)
+            try:
+                # H6: same order as load_settings - the source first, the Agents folder is
+                # checked against it; this also makes the 9 team folders
+                app.sync_deskpilot_source(self._settings)
+                app.sync_agents_dir(self._settings)
+            except Exception:
+                pass
             # Echo back what was actually stored, not what was typed: normalisation
             # may have rewritten the model name, and the form must show the truth.
             # Only keys that are really present - the UI spreads this over its own
@@ -396,13 +413,18 @@ class Api:
         """
         if not (url or "").strip():
             return {"ok": False, "message": "Set the Server URL first."}
+        why: Dict[str, Any] = {}
         try:
-            info = app.fetch_model_info(url or "", key or "", timeout=8)
+            info = app.fetch_model_info(url or "", key or "", timeout=8, errors=why)
         except Exception as e:
             self._model_entries = []
             return {"ok": False, "message": f"Failed: {e}", "ids": [], "loaded": []}
         self._model_entries = info or []
         ids = [str(m.get("id")).strip() for m in self._model_entries if m.get("id")]
+        try:
+            rows = app.model_browser_rows(self._model_entries)
+        except Exception:
+            rows = []
         try:
             loaded = list(app.loaded_model_ids(self._model_entries))
         except Exception:
@@ -410,13 +432,28 @@ class Api:
         if loaded:
             note = "Loaded on server (use these exact IDs): " + ", ".join(loaded)
         elif ids:
-            note = "Server lists models but reports none loaded - pick one to load."
+            # A proxy-style server (OpenRouter and friends) lists every model it can
+            # route to and states no residency. "Pick one to load" is wrong advice for
+            # those - nothing is loaded there, and the ID still has to be exact. The
+            # browser is the way to choose: the ID is long, namespaced and typed wrong
+            # far more often than not.
+            note = (f"Server lists {len(ids)} model(s) and reports none as loaded - it "
+                    "routes to models it does not host. Use Browse to pick one.")
         else:
-            note = "No model list from the server - saved history shown below."
-        return {"ok": bool(ids), "ids": ids, "loaded": loaded, "note": note[:200],
+            # The list came back empty. Before this, that was a dead end: a wrong URL,
+            # a dead server, a rejected key and a server that simply has no /models all
+            # looked identical. fetch_model_info now says which, so say it here.
+            note = "No model list from the server" + (
+                ": " + str(why.get("reason")) if why.get("reason") else
+                " - saved history shown below.")
+            if why.get("detail"):
+                note += " | " + str(why["detail"])[:160]
+        return {"ok": bool(ids), "ids": ids, "loaded": loaded, "rows": rows,
+                "note": note[:400],
                 "message": (f"Model list updated: {len(ids)} model(s) from server"
                             if ids else
-                            "Model list unavailable - showing saved history")}
+                            "Model list unavailable: " + str(why.get("reason")
+                                                             or "no /models response"))}
 
     def refresh_expert_models(self, url: str, key: str) -> Dict[str, Any]:
         """GET {url}/models for the CONSULTANT endpoint - its own URL and key.
@@ -430,11 +467,13 @@ class Api:
         if not (url or "").strip() or not (key or "").strip():
             return {"ok": False,
                     "message": "Set Consultant URL and key first.", "ids": []}
+        why: Dict[str, Any] = {}
         try:
-            info = app.fetch_model_info(url, key, timeout=20)
+            info = app.fetch_model_info(url, key, timeout=20, errors=why)
         except Exception as e:
             return {"ok": False, "message": f"Failed: {e}", "ids": []}
         ids: List[str] = []
+        loaded: List[str] = []
         for m in info or []:
             mid = str(m.get("id") or "").strip()
             if not mid:
@@ -442,6 +481,17 @@ class Api:
             bare = mid[7:] if mid.startswith("models/") else mid
             if bare not in ids:
                 ids.append(bare)
+            # v1.2.131: this used to always return loaded=[], so "Use loaded model" could
+            # never appear for the CONSULTANT field - and a one-model server then looked
+            # like an empty box with no way to discover its name. llama.cpp / llama-swap /
+            # LM Studio report status:{value:"loaded"}; honour it.
+            st = m.get("status")
+            stv = str(st.get("value") if isinstance(st, dict) else (st or "")).lower()
+            if stv == "loaded" and bare not in loaded:
+                loaded.append(bare)
+        if not ids and why.get("reason"):
+            return {"ok": False, "message": "Model list unavailable: "
+                                             + str(why["reason"]), "ids": []}
         if ids:
             pro = [i for i in ids if "pro" in i.lower()]
             msg = f"{len(ids)} models from the expert endpoint"
@@ -450,11 +500,39 @@ class Api:
         else:
             msg = ("No model list from that endpoint (check the URL/key) - "
                    "type the ID.")
-        return {"ok": bool(ids), "ids": ids, "loaded": [], "note": msg[:200],
+        return {"ok": bool(ids), "ids": ids, "loaded": loaded, "note": msg[:200],
                 "message": msg}
 
-    def verify_sampling(self) -> Dict[str, Any]:
+    def sampler_warnings(self, values: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Sampler values that are legal but risky ON A ROUTER, for the Settings panel.
+
+        A router serves one model id from many upstreams at different quantizations. A
+        sampler tuned for a local llama.cpp box (typically top_k) travels with the
+        settings when the user switches to OpenRouter, and the combination can produce
+        degenerate output - measured on the owner's own profile, which carried
+        `top_k: 20` from his desktop server and produced token soup on a second PC.
+
+        Deliberately advisory: these parameters are all supported by OpenRouter, so
+        nothing is changed automatically. The user is told what to try.
+        """
+        src = values if isinstance(values, dict) and values else self._settings
+        notes = app.restrictive_router_samplers(src)
+        return {"ok": True, "notes": notes,
+                "is_router": app.is_router_url(str((src or {}).get("server_url") or ""))}
+
+    def verify_sampling(self, values: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Settings -> Sampling -> Verify parameters, ported from the Tk dialog.
+
+        `values` is the live form, and it is REQUIRED for the probe to mean anything. Called
+        with no arguments it read self._settings - the dictionary loaded when the window
+        opened - so editing repetition_penalty to 1.15 and clicking Verify parameters tested
+        the OLD value and reported on it as though it were the one on screen. The whole point
+        of the button is to test a parameter before committing to it. test_connection already
+        took its fields as arguments for exactly this reason; this one had been left behind.
+
+        Merged through apply_values onto a COPY, so an unsaved edit can never reach disk and
+        an invalid field cannot poison the session's working settings. Fields the form has not
+        touched keep their saved values, because the UI sends the whole form anyway.
 
         Asks the server, with a handful of bounded probe requests, whether it accepts
         each configured sampling key and whether the output behaves as though the
@@ -473,7 +551,15 @@ class Api:
         the caveat stated in the result rather than silently dropped. Silently dropping
         a behaviour is the exact bug class that lost the model list in 1.2.32.
         """
-        model = str(self._settings.get("model_name") or "").strip()
+        with self._lock:
+            probe_settings = dict(self._settings)
+        if values:
+            # Errors are deliberately ignored here: an invalid field shows its own inline
+            # message, and refusing to probe because some unrelated field is mid-edit would
+            # be worse than probing with that one field left at its saved value.
+            probe_settings, _errs = apply_values(probe_settings, dict(values))
+
+        model = str(probe_settings.get("model_name") or "").strip()
         if not model:
             return {"ok": False, "lines": ["REFUSED: Model Name is empty - set it first."],
                     "status": "Verification refused: no model name"}
@@ -482,8 +568,8 @@ class Api:
             return {"ok": False,
                     "lines": ["REFUSED: the 'openai' package is not installed."],
                     "status": "Verification refused: openai not installed"}
-        url = str(self._settings.get("server_url") or "").strip()
-        key = str(self._settings.get("api_key") or "").strip() or "sk-local"
+        url = str(probe_settings.get("server_url") or "").strip()
+        key = str(probe_settings.get("api_key") or "").strip() or "sk-local"
         try:
             client = cls(base_url=url or None, api_key=key,
                          timeout=app.VERIFY_TIMEOUT, max_retries=0)
@@ -496,7 +582,7 @@ class Api:
         lines: List[str] = []
         try:
             info = app.fetch_model_info(url, key) if url else []
-            kwargs = app.sampling_kwargs(self._settings)
+            kwargs = app.sampling_kwargs(probe_settings)
             app.run_sampling_verify(
                 client, model, kwargs["top"], kwargs["flat"], info,
                 timeout=app.VERIFY_TIMEOUT,
@@ -550,6 +636,85 @@ class Api:
         } for r in records]
         return {"ok": True, "records": rows, "live": bool(live and records)}
 
+    # ── connection profiles ──────────────────────────────────────────────
+    def profiles_list(self) -> Dict[str, Any]:
+        """Saved connection profiles, for the dropdown and the OpenRouter picker.
+
+        Per-profile API keys are NOT sent. The page needs only the name, the URL and
+        whether a key exists (has_key), so the dropdown can show and grey correctly;
+        the key itself is handed over by profile_apply at the one moment it has to
+        fill the form. That keeps a saved key from being copied into every profile
+        row in the DOM, where it would appear once per profile instead of once.
+
+        Note this does not make the page secret-free: build_payload already sends the
+        CURRENT connection's key, because the field is editable. That is by design
+        and predates profiles.
+        """
+        rows = []
+        for r in app._profiles(self._settings):
+            rows.append({"name": r["name"], "kind": r["kind"],
+                         "server_url": r.get("server_url") or "",
+                         "model_name": r.get("model_name") or "",
+                         "provider_routing": r.get("provider_routing") or "",
+                         "has_key": bool(str(r.get("api_key") or "").strip())})
+        return {"ok": True, "profiles": rows, "max": app.CONNECTION_PROFILES_MAX}
+
+    def profile_save(self, name: str, values: Dict[str, Any],
+                     kind: str = "server") -> Dict[str, Any]:
+        """Create or replace a profile, then persist immediately.
+
+        Written straight to disk rather than waiting for Save: a profile the user
+        just named and cannot find after closing the window would be worse than
+        useless. The form's own values are untouched, so saving a profile does not
+        silently switch the connection.
+        """
+        name = str(name or "").strip()
+        if not name:
+            return {"ok": False, "message": "Give the profile a name first."}
+        with self._lock:
+            self._settings = app.profile_upsert(self._settings, name, values or {},
+                                                kind)
+            # _persist(), NOT app.save_settings() directly. save_settings writes to the
+            # module-global SETTINGS_FILE, which in this child process is the default
+            # path - not the store the parent told us to use. Calling it directly wrote
+            # the profile to the WRONG FILE: the dropdown showed it (it was in memory),
+            # then closing and reopening read self._path and the profile was gone.
+            # That was the reported bug, reproduced by the round-trip probe.
+            ok = bool(self._persist())
+        return {"ok": ok, "message": ("Saved profile '%s'" % name) if ok
+                else "Could not write the settings file.", "profiles": self.profiles_list()["profiles"]}
+
+    def profile_delete(self, name: str) -> Dict[str, Any]:
+        """Remove a profile by name, then persist."""
+        with self._lock:
+            self._settings = app.profile_delete(self._settings, name)
+            # _persist() for the same reason as profile_save: a direct save_settings()
+            # writes the module-global path, not this window's store.
+            ok = bool(self._persist())
+        return {"ok": ok, "profiles": self.profiles_list()["profiles"]}
+
+    def profile_apply(self, name: str) -> Dict[str, Any]:
+        """Return the form values a profile sets, INCLUDING the api key.
+
+        The key is returned here (unlike profiles_list) because this is the moment
+        it has to reach the form: the user picked the profile and expects the fields
+        to fill in. It travels over the in-process bridge, never the network.
+        """
+        vals = app.profile_apply(self._settings, name)
+        if not vals:
+            return {"ok": False, "message": "No profile named '%s'." % name}
+        return {"ok": True, "values": vals, "name": name}
+
+    def parse_snippet(self, text: str) -> Dict[str, Any]:
+        """Extract connection details from a pasted OpenRouter snippet or JSON."""
+        got = app.parse_connection_snippet(text)
+        if not got:
+            return {"ok": False,
+                    "message": "Nothing recognised. Paste the Python (OpenAI) sample "
+                               "or a JSON object with base_url / api_key / model."}
+        return {"ok": True, "values": got,
+                "message": "Found: " + ", ".join(sorted(got))}
+
     def skills_install(self, names: List[str]) -> Dict[str, Any]:
         """Download the selected catalog folders into the skills dir.
 
@@ -597,6 +762,210 @@ class Api:
     def mcp_list(self) -> Dict[str, Any]:
         return {"ok": True, "servers": self._mcp_rows(),
                 "max": getattr(app, "MCP_MAX_SERVERS", 8)}
+
+    # ---- Batch 6: named model endpoints ----------------------------------------------
+    # The editor writes the same list resolve_agent_endpoint() reads, so what you see
+    # here is exactly what a subagent can be pinned to. Validation lives here rather than
+    # in the UI because the resolver treats a half-configured row as UNCONFIGURED, and a
+    # row that silently cannot be used is worse than one that refuses to save.
+    def _endpoint_rows(self) -> List[Dict[str, str]]:
+        rows = self._settings.get("endpoints")
+        if not isinstance(rows, list):
+            return []
+        out = []
+        for r in rows:
+            if isinstance(r, dict):
+                out.append({"name": str(r.get("name") or ""),
+                            "server_url": str(r.get("server_url") or ""),
+                            "api_key": str(r.get("api_key") or ""),
+                            "model": str(r.get("model") or ""),
+                            # Agent-team Batch A: optional manual window, 0 = detect. Kept
+                            # through every edit - this method used to rebuild rows from four
+                            # named keys, which would silently drop any field it did not name.
+                            "context_window": Api._ctx_int(r.get("context_window"))})
+        return out
+
+    @staticmethod
+    def _ctx_int(v: Any) -> int:
+        """A stored context_window as an int, 0 when blank or unusable."""
+        try:
+            n = int(float(str(v).replace(",", "").strip() or 0))
+        except (TypeError, ValueError):
+            return 0
+        return n if n > 0 else 0
+
+    @staticmethod
+    def _ctx_check(v: Any) -> Tuple[int, str]:
+        """Validate a typed context length: (value, error). Blank or 0 means detect it."""
+        s = str(v if v is not None else "").replace(",", "").strip()
+        if not s or s == "0":
+            return 0, ""
+        try:
+            n = int(float(s))
+        except (TypeError, ValueError):
+            return 0, "Context length must be a whole number of tokens, or blank to detect it."
+        if not (128 <= n <= 64_000_000):
+            return 0, "Context length must be between 128 and 64,000,000 tokens (or blank)."
+        return n, ""
+
+    def endpoints_list(self) -> Dict[str, Any]:
+        rows = self._endpoint_rows()
+        # Report which are USABLE, so the panel can mark a half-filled row rather than
+        # letting the user believe a model is configured when a subagent would fall back.
+        for r in rows:
+            r["usable"] = bool(r["name"] and r["server_url"] and r["model"])
+        return {"ok": True, "endpoints": rows,
+                "primary": str(self._settings.get("model_name") or "")}
+
+    def endpoint_add(self, name: str, server_url: str, api_key: str,
+                     model: str, context_window: Any = 0) -> Dict[str, Any]:
+        name = (name or "").strip()
+        server_url = (server_url or "").strip()
+        model = (model or "").strip()
+        errs: Dict[str, str] = {}
+        ctx, ctx_err = Api._ctx_check(context_window)
+        if ctx_err:
+            errs["context_window"] = ctx_err
+        if not name:
+            errs["name"] = "A name is required - it is what the assistant passes to delegate_task."
+        elif any(c in name for c in " \t"):
+            errs["name"] = "Use one word: spaces make the name awkward to pass."
+        if not server_url:
+            errs["server_url"] = "A URL is required."
+        elif not (server_url.startswith("http://") or server_url.startswith("https://")):
+            errs["server_url"] = "Must start with http:// or https://"
+        if not model:
+            errs["model"] = "A model ID is required - use the model list, do not guess."
+        with self._lock:
+            rows = self._endpoint_rows()
+            if name and any(r["name"] == name for r in rows):
+                errs["name"] = "An endpoint named '%s' already exists." % name
+            if errs:
+                return {"ok": False, "errors": errs}
+            rows.append({"name": name, "server_url": server_url,
+                         "api_key": (api_key or "").strip(), "model": model,
+                         "context_window": ctx})
+            self._settings["endpoints"] = rows
+            if not self._persist():
+                return {"ok": False, "errors": {"_": "Could not save"}}
+            return {"ok": True, "endpoints": self._endpoint_rows()}
+
+    def endpoint_remove(self, name: str) -> Dict[str, Any]:
+        name = (name or "").strip()
+        with self._lock:
+            rows = [r for r in self._endpoint_rows() if r["name"] != name]
+            self._settings["endpoints"] = rows
+            if not self._persist():
+                return {"ok": False, "errors": {"_": "Could not save"}}
+            return {"ok": True, "endpoints": rows}
+
+    def endpoint_update(self, old_name: str, name: str, server_url: str,
+                        api_key: str, model: str, context_window: Any = 0) -> Dict[str, Any]:
+        """Edit an existing endpoint in place. v1.2.135.
+
+        Same validation as endpoint_add, except the duplicate-name check ignores the row
+        being edited (renaming a row to itself is not a duplicate). The row is REPLACED in
+        position so the list order does not jump around after an edit.
+
+        An empty api_key means "leave the stored key alone" rather than "clear it": the
+        panel never sends a real key back to the browser, so treating blank as a clear
+        would silently wipe a working credential every time someone fixed a typo in the URL.
+        """
+        old_name = (old_name or "").strip()
+        name = (name or "").strip()
+        server_url = (server_url or "").strip()
+        model = (model or "").strip()
+        errs: Dict[str, str] = {}
+        if not name:
+            errs["name"] = "A name is required."
+        elif any(c in name for c in " \t"):
+            errs["name"] = "Use one word: spaces make the name awkward to pass."
+        if not server_url:
+            errs["server_url"] = "A URL is required."
+        elif not (server_url.startswith("http://") or server_url.startswith("https://")):
+            errs["server_url"] = "Must start with http:// or https://"
+        if not model:
+            errs["model"] = "A model ID is required."
+        ctx, ctx_err = Api._ctx_check(context_window)
+        if ctx_err:
+            errs["context_window"] = ctx_err
+        with self._lock:
+            rows = self._endpoint_rows()
+            idx = next((i for i, r in enumerate(rows) if r["name"] == old_name), None)
+            if idx is None:
+                return {"ok": False, "errors": {"_":
+                        "No endpoint named '%s' - it may have been removed." % old_name}}
+            if name and any(r["name"] == name for i, r in enumerate(rows) if i != idx):
+                errs["name"] = "An endpoint named '%s' already exists." % name
+            if errs:
+                return {"ok": False, "errors": errs}
+            keep_key = str(rows[idx].get("api_key") or "")
+            # Unlike the key, a blank context length DOES mean "clear it" (back to detect):
+            # the panel always sends the field's current value, so blank is a real choice.
+            rows[idx] = {"name": name, "server_url": server_url,
+                         "api_key": (api_key or "").strip() or keep_key,
+                         "model": model, "context_window": ctx}
+            self._settings["endpoints"] = rows
+            if not self._persist():
+                return {"ok": False, "errors": {"_": "Could not save"}}
+            return {"ok": True, "endpoints": self._endpoint_rows()}
+
+    def endpoint_models(self, server_url: str, api_key: str) -> Dict[str, Any]:
+        """List the models a candidate endpoint actually serves.
+
+        Reuses the same probe ask_expert uses, so an endpoint typed here is verified
+        against the server rather than trusted. A model ID guessed from memory is the
+        most common way a second endpoint silently answers 400.
+        """
+        return self.refresh_expert_models((server_url or "").strip(),
+                                          (api_key or "").strip())
+
+    # ---- v1.2.147: the Team panel -------------------------------------------------------
+    # What app.agent_team() reads when the assistant hires. One member is saved at a time, as its
+    # fields change; only members with something filled in are stored.
+    def team_list(self) -> Dict[str, Any]:
+        eps = app.endpoint_names(self._settings)
+        rows = [dict(m, name=nm, endpoint_ok=(not m["endpoint"]) or
+                     bool(app.agent_endpoint_canon(self._settings, m["endpoint"])))
+                for nm, m in app.agent_team(self._settings).items()]
+        # names and models only: review_endpoints also holds the servers' keys
+        on = bool(self._settings.get("agent_review", True))
+        revs, note = app.review_endpoints(self._settings)
+        return {"ok": True, "members": rows, "endpoints": eps,
+                "main_model": str(self._settings.get("model_name") or ""),
+                "consultant": str(self._settings.get("expert_model") or "")
+                if app.consultant_ready(self._settings) else "",
+                "role_max": app.AGENT_ROLE_MAX, "instr_max": app.AGENT_INSTR_MAX,
+                "reviews_on": on, "review_note": note,
+                "reviewers": [{"name": r["name"], "model": r["model"], "where": r["where"]}
+                              for r in revs]}
+
+    def team_save(self, name: str, role: str, endpoint: str,
+                  instructions: str) -> Dict[str, Any]:
+        """Save one member. All three blank = back to 'the assistant decides'."""
+        nm = app.agent_name_canon(name)
+        role = " ".join((role or "").split())
+        endpoint = (endpoint or "").strip()
+        instructions = (instructions or "").strip()
+        if not nm:
+            return {"ok": False, "error": "'%s' is not one of the team's names." % name}
+        if len(role) > app.AGENT_ROLE_MAX:
+            return {"ok": False, "error": "Keep the role short - at most %d characters."
+                    % app.AGENT_ROLE_MAX}
+        if len(instructions) > app.AGENT_INSTR_MAX:
+            return {"ok": False, "error": "Instructions: at most %d characters - they are sent "
+                    "with every job." % app.AGENT_INSTR_MAX}
+        with self._lock:
+            team = app.agent_team(self._settings)
+            # a model that was removed under Subagents may stay as it is; it cannot be picked anew
+            if endpoint and endpoint != team[nm]["endpoint"] and \
+                    not app.agent_endpoint_canon(self._settings, endpoint):
+                return {"ok": False, "error": "No model named '%s' under Subagents." % endpoint}
+            team[nm] = {"role": role, "endpoint": endpoint, "instructions": instructions}
+            self._settings["agent_team"] = {k: m for k, m in team.items() if any(m.values())}
+            if not self._persist():
+                return {"ok": False, "error": "Could not save the settings file."}
+            return {"ok": True}
 
     def mcp_add(self, name: str, command: str, args: str, env: str) -> Dict[str, Any]:
         name = (name or "").strip()
@@ -665,8 +1034,22 @@ class Api:
             sent = "" if msg is None else str(msg.get("content") or "")
         except Exception as e:
             sent_err = str(e)
+        # Block offsets come from the app's own scanner. SP_MARK uses ONE marker string for
+        # both ends of a block, so a JS regex would be a second parser free to disagree about
+        # where the app-owned regions are - and this view's whole job is to show them.
+        sent_blocks = []
+        try:
+            sent_blocks = [{"kind": k, "start": s, "end": e}
+                           for k, s, e in app._sp_managed_spans(sent)]
+        except Exception:
+            pass
         return {"ok": True, "path": str(path), "exists": exists, "name": name,
                 "text": text, "sent": sent, "sent_err": sent_err,
+                "sent_blocks": sent_blocks,
+                # The persona lives in Settings, not in the file: sync renders it INTO the file
+                # as the persona block, so the panel must read/write the SETTING.
+                "persona": str(self._settings.get("custom_system_prompt") or ""),
+                "persona_in_file": "persona" in blocks,
                 "sent_note": ("Assembled for a chat with Studio off. A chat's own "
                               "project memory block, its Studio mode, and the date "
                               "stamp the app appends to your latest message are not "
@@ -727,6 +1110,29 @@ class Api:
                 pass
             return self.prompt_get()
 
+    def prompt_persona_save(self, text: str) -> Dict[str, Any]:
+        """Store the custom system prompt (the persona) and re-sync the file.
+
+        The SETTING is authoritative, not the file block: sync_system_prompt() regenerates the
+        persona block from this value on every save, startup and toggle, which is exactly why
+        typing into the file's persona block is lost. Same order as the Tk toggle - persist,
+        then sync - so the file is rewritten from the value now on disk."""
+        with self._lock:
+            txt = str(text or "")
+            cap = int(getattr(app, "CUSTOM_PROMPT_MAX", 0) or 0)
+            if cap and len(txt) > cap:
+                return {"ok": False,
+                        "message": "Custom prompt is %d chars; the limit is %d."
+                                   % (len(txt), cap)}
+            self._settings["custom_system_prompt"] = txt
+            if not self._persist():
+                return {"ok": False, "message": "Could not save"}
+            try:
+                app.sync_system_prompt(self._settings, "persona-edit")
+            except Exception:
+                pass
+            return self.prompt_get()
+
     # ── browse ──────────────────────────────────────────────────────────────
     def pick_folder(self, label: str, current: str) -> str:
         import webview
@@ -738,6 +1144,20 @@ class Api:
         if not res:
             return ""
         return res[0] if isinstance(res, (list, tuple)) else str(res)
+
+    # ── SOW 2026-12-06 H6: live checks for the agent folders ────────────────
+    def check_folders(self, values: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """The two agent folders as they are ON SCREEN: {key: {"error", "ok"}}. The form's own
+        File Workspace is used when it is in `values` (the source folder must sit inside it)."""
+        v = dict(self._settings)
+        if isinstance(values, dict):
+            v.update({k: values[k] for k in ("agents_dir", "deskpilot_source_dir",
+                                             "file_workspace") if k in values})
+        try:
+            return app.agent_folder_report(v)
+        except Exception as e:                                  # noqa: BLE001
+            return {"agents_dir": {"error": "the check failed: %s" % e, "ok": ""},
+                    "deskpilot_source_dir": {"error": "", "ok": ""}}
 
     # ── test connection ────────────────────────────────────────────────────
     def test_connection(self, url: str, key: str) -> Dict[str, Any]:

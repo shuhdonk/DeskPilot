@@ -155,6 +155,28 @@ Long work outgrows a context window. DeskPilot has several layers for that and t
 
 - **Turn time limit** optionally caps a turn (off by default, since a real job can legitimately run long). **Spell check** underlines misspellings in the input box as you type using a local dictionary, with right-click suggestions and an *add to dictionary* option.
 
+## 🤖 The Agent Team
+
+DeskPilot can hire subagents that work **in the background while you keep chatting**. They
+are not a tool you wait on — you give one a job, carry on, and it reports back.
+
+- **Each agent gets its own copy** of your source and its own workspace, so two agents can
+  never corrupt each other's work.
+- **Named team.** You choose the names in Settings → Team; each gets a stable folder, and a
+  name is busy while it is working on any chat, so two agents never share one.
+- **You watch them work.** The Agents tab lists every agent with what it is doing right now;
+  click one to read its full transcript — every message and every tool result.
+- **Two-model review.** After an edit, two reviewers run automatically — one on your model,
+  one on your consultant endpoint — so you get two independent opinions, not one model
+  agreeing with itself.
+- **They can be stopped.** A hung agent shows as hung and can be killed; a running command
+  is abandoned rather than waited on.
+- **You apply the changes.** An agent never edits your real files. It reports a diff and you
+  decide what lands.
+
+Give agents a copy of the code in **Settings → Agent team → DeskPilot source folder**. Without
+it they are read-only: they can read and report, but not change anything.
+
 ## 📁 Projects and Project Memory
 
 A **project** is a named folder in your workspace with its own memory file. It's how you stop re-explaining the same thing every session.
