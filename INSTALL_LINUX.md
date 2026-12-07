@@ -1,10 +1,18 @@
 # DeskPilot — Linux install
 
+_Get a working DeskPilot on Linux. One step at a time — copy and paste each line._
 
-> ⚠ **Linux runs the classic interface.** The newer web interface is Windows-only for now —
-> it needs Windows' browser engine. Everything DeskPilot *does* works on Linux; it just
-> looks like the older window. There is no Linux installer either, so this is a five-minute
-> source install.
+**You do not need an AI model to install DeskPilot.** It's the app around a model, not a
+model — Step 6 points it at one you run or rent.
+
+> **Linux runs the same interface as Windows.** The web interface works here too — it needs
+> `pywebview`'s Qt backend, which bundles its own browser engine (Step 4 covers it). There is
+> no Linux installer, so this is a source install.
+>
+> Three things are Windows-only and degrade rather than fail: killing a whole process tree
+> when an agent is stopped (Linux terminates the child only), HiDPI scaling (falls back to
+> 1:1), and opening a file or folder from the UI. Everything else — agents, endpoints,
+> settings, transcripts — is identical.
 
 ---
 

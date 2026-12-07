@@ -24,13 +24,22 @@ thread and needs no Tk interpreter.
 """
 import ctypes
 import json
+import os
 import re
 import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
+# v1.2.151: this module used to bind the Win32 clipboard at IMPORT time, which made
+# `import web_dialogs` raise AttributeError on Linux (ctypes has no windll there) - and
+# web_main.py imports this module unconditionally, so DeskPilot could not start on Linux
+# at all. Everything else in this file (the dialog routers, js_quote) is plain Python and
+# portable. So the Win32 binding is now Windows-only and the two clipboard helpers become
+# no-ops elsewhere, letting the caller fall back to the browser's own navigator.clipboard.
+_IS_WINDOWS = os.name == "nt"
+
+user32 = ctypes.windll.user32 if _IS_WINDOWS else None
+kernel32 = ctypes.windll.kernel32 if _IS_WINDOWS else None
 
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
@@ -39,22 +48,25 @@ GMEM_MOVEABLE = 0x0002
 # build (measured: sizeof(c_void_p) == 8). Without these, GlobalAlloc's handle was
 # truncated and GlobalLock failed with error 6 (ERROR_INVALID_HANDLE) - the clipboard
 # write silently did nothing. Verified both ways in dev_scripts/_clip.py.
-kernel32.GlobalAlloc.restype = ctypes.c_void_p
-kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
-kernel32.GlobalLock.restype = ctypes.c_void_p
-kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
-kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
-kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
-user32.SetClipboardData.restype = ctypes.c_void_p
-user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
-user32.GetClipboardData.restype = ctypes.c_void_p
-user32.GetClipboardData.argtypes = [ctypes.c_uint]
-user32.OpenClipboard.argtypes = [ctypes.c_void_p]
-user32.IsClipboardFormatAvailable.argtypes = [ctypes.c_uint]
+if _IS_WINDOWS:
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.IsClipboardFormatAvailable.argtypes = [ctypes.c_uint]
 
 
 def _win_clipboard_set(text: str) -> bool:
     """Put UTF-16 text on the clipboard. Returns False rather than raising."""
+    if not _IS_WINDOWS:
+        return False        # caller falls back to navigator.clipboard in the page
     try:
         data = (text + "\0").encode("utf-16-le")
         if not user32.OpenClipboard(None):
@@ -89,6 +101,8 @@ def _win_clipboard_set(text: str) -> bool:
 
 
 def _win_clipboard_get() -> Optional[str]:
+    if not _IS_WINDOWS:
+        return None         # caller falls back to navigator.clipboard in the page
     try:
         if not user32.OpenClipboard(None):
             return None
