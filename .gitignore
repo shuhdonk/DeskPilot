@@ -14,3 +14,23 @@ generated_images/
 ai-imagegen/
 whisper_models/
 kokoro_models/
+
+# Development and test infrastructure (not part of the shipped app)
+test_*.py
+fixtures/
+_gate.py
+_negative_control.py
+_browser.py
+_launch_probe.py
+_sync_fixtures.py
+_sweep_temp.py
+_tidy.py
+
+# Scratch and backup clutter
+_scratch/
+_archive/
+_agents/
+_*.bak
+*.bak
+*.bak-*
+*.pre-*
