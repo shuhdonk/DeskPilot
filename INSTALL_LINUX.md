@@ -5,9 +5,13 @@ _Get a working DeskPilot on Linux. One step at a time — copy and paste each li
 **You do not need an AI model to install DeskPilot.** It's the app around a model, not a
 model — Step 6 points it at one you run or rent.
 
-> **Linux runs the same interface as Windows.** The web interface works here too — it needs
-> `pywebview`'s Qt backend, which bundles its own browser engine (Step 4 covers it). There is
-> no Linux installer, so this is a source install.
+> **Verified working on CachyOS** (kernel 7.3.7, Python 3.14.10) on 2026-12-07 — it starts
+> and is noticeably faster than the Windows build, because the Qt engine starts far more
+> cheaply than WebView2. This is the same interface Windows gets, not a cut-down version.
+>
+> There is no Linux installer, so this is a source install. The only non-obvious step is
+> `pywebview[qt]` in Step 4 — it pulls PyQt6 + PyQt6-WebEngine, which bundle their own
+> browser engine, so no system packages or WebView2 are needed.
 >
 > Three things are Windows-only and degrade rather than fail: killing a whole process tree
 > when an agent is stopped (Linux terminates the child only), HiDPI scaling (falls back to
@@ -26,9 +30,10 @@ git clone https://github.com/shuhdonk/DeskPilot.git ~/deskpilot
 cd ~/deskpilot
 ```
 
-## Step 2 · Install Python 3.12
+## Step 2 · Install Python
 
-**3.12 specifically.** 3.13 and 3.14 have no wheels yet for some dependencies.
+**Python 3.12 or newer.** 3.14 is confirmed working on CachyOS; 3.12 is the safe choice if
+any dependency ever fails to find a wheel.
 
 **Ubuntu / Debian:**
 
@@ -44,32 +49,50 @@ sudo dnf install -y python3.12 python3-tkinter
 
 …if that reports no package, use `python3.13` instead — it works.
 
-**Arch / CachyOS:** your default `python` is probably already 3.13+, which is fine. If
-`pip install` later fails to find a wheel, install 3.12 from the AUR and use `python3.12`
-in every command below.
-
-Confirm what you have:
+**Arch / CachyOS:** you already have a recent Python — just use it. Check:
 
 ```
-python3.12 --version
+python3 --version
 ```
+
+Confirm `tkinter` came with it (some minimal installs leave it out):
+
+```
+python3 -c "import tkinter; print('tkinter OK')"
+```
+
+If that errors on Arch: `sudo pacman -S tk`.
 
 ## Step 3 · Create a virtual environment
 
+A venv is **required on Arch and CachyOS** — those distros block system-wide `pip install`
+(PEP 668), so installing into the system Python fails with an error about an
+"externally-managed-environment".
+
 ```
-python3.12 -m venv ~/deskpilot/.venv
+python3 -m venv ~/deskpilot/.venv
 ```
+
+Activate it — **pick the line for your shell**:
+
+**bash / zsh:**
 
 ```
 source ~/deskpilot/.venv/bin/activate
+```
+
+**fish:**
+
+```
+source ~/deskpilot/.venv/bin/activate.fish
 ```
 
 Your prompt should now start with `(.venv)`. **You need this line again in every new
-terminal:**
+terminal.**
 
-```
-source ~/deskpilot/.venv/bin/activate
-```
+> **Using fish?** Two things trip people up. The activation file is `activate.fish`, not
+> `activate`. And if you copy a command that begins with `❯`, delete that character — it is
+> fish's prompt, not part of the command, and fish will answer `Unknown command: ❯`.
 
 ## Step 4 · Install the dependencies
 
@@ -91,6 +114,22 @@ package only removes one feature — but this line gets you everything.
 > cp requirements.txt ~/deskpilot/requirements.txt
 > ```
 
+> **If `pip install -r requirements.txt` fails on PyQt6 or PyQt6-WebEngine,** your Python is
+> newer than the wheels available for it. Install just the two packages you need to start
+> the app on a working Python, or install Python 3.12 and rebuild the venv (Step 3).
+
+### The one package that must not be skipped on Linux
+
+`pywebview` cannot choose a browser engine by itself on Linux. It needs the **Qt extra**:
+
+```
+pip install "pywebview[qt]"
+```
+
+`requirements.txt` already selects it on Linux, but if you installed packages piecemeal and
+see `No module named 'webview'`, this is the missing line. It pulls PyQt6 + PyQt6-WebEngine
+(~150 MB) which bundle their own render engine — no system browser packages needed.
+
 ## Step 5 · Check tkinter came through
 
 The interface needs it, and some minimal distro installs leave it out.
@@ -99,16 +138,19 @@ The interface needs it, and some minimal distro installs leave it out.
 python -c "import tkinter; print('tkinter OK')"
 ```
 
-If that errors, install the package from Step 2 for your distro (`python3-tk` on
-Ubuntu/Debian, `python3-tkinter` on Fedora).
+If that errors, install the package for your distro (`python3-tk` on Ubuntu/Debian,
+`python3-tkinter` on Fedora, `tk` on Arch).
 
 ## Step 6 · Run it
 
 ```
-python deskpilot.py
+python3 web_main.py
 ```
 
-A window opens with a chat list on the left and a box to type in at the bottom.
+The window opens with a chat list on the left and a box to type in at the bottom.
+
+> **`web_main.py`, not `deskpilot.py`.** `deskpilot.py` starts the older Tk interface. The
+> web interface is the current one, and on Linux it is the faster of the two.
 
 ## Step 7 · Point it at a model
 
@@ -135,16 +177,16 @@ Type a message and press **Enter**. That's a working install.
 DeskPilot can run subagents that work in the background while you keep chatting. None of
 this is needed for the app to work.
 
-On Linux the agents are **read-and-report only**. The workspace copier builds from a source
-folder and the web shell that drives edit agents is Windows-only, so an agent can read your
-files and answer questions but cannot change them. That is a platform limit, not a broken
-install — you'll see `READ-ONLY` on every hire.
+**Settings → Subagents** adds an extra endpoint (name, URL, key, model) so an agent can run
+on a different model than your primary one. Two models reviewing the same code is the most
+useful thing here, and it needs no write access at all. **Settings → Team** stores reusable
+roles the same way it does on Windows.
 
-**Settings → Subagents** still works: add an extra endpoint (name, URL, key, model) and an
-agent can run on a different model than your primary one. Two models reviewing the same
-code is the most useful thing here, and it needs no write access at all. **Settings →
-Team** stores reusable roles the same way it does on Windows — the role text still reaches
-the agent, it just cannot act on a file.
+Agents that only *read and report* work on Linux. Agents that **edit code** depend on the
+workspace copier plus a Windows-only path in the web shell, so an edit agent may report
+`READ-ONLY`. Set **Settings → Agent team → DeskPilot source folder** to your checkout to
+give an agent a copy of the code to read; whether it can *write* it is the part still
+Windows-only.
 
 ---
 
@@ -306,17 +348,24 @@ That deletes your chats and settings too — copy `deskpilot_chats.json` and
 
 ## For developers
 
-**Run the classic interface** (what this guide covers):
+**The web interface is the current one** — this guide installs and runs it:
 
 ```
-python deskpilot.py
+python3 web_main.py
 ```
 
-**The web interface** (`web_main.py`) needs `pywebview`, and on Linux that means the Qt
-backend — `pip install "pywebview[qt]"` pulls PyQt6 + PyQt6-WebEngine, which bundle their
-own render engine. With it installed the web shell starts on Linux too; without it you get
-`No module named 'webview'` and Settings falls back to the classic dialog. The *installed*
-Windows build is still the only one that ships the web shell as the default window.
+**The classic Tk interface** still exists and shares the same engine and settings file:
+
+```
+python3 deskpilot.py
+```
+
+It is useful for isolating whether a problem is in the app or in the web shell.
+
+**`pywebview` on Linux** means the Qt backend — `pip install "pywebview[qt]"` pulls PyQt6 +
+PyQt6-WebEngine, which bundle their own render engine. Without it you get
+`No module named 'webview'`. The *installed* Windows build is the only one that ships the
+web shell as the default window.
 
 **Files the app needs**, if you'd rather copy by hand than clone:
 
@@ -326,8 +375,9 @@ web_main.py   web_ui.html           requirements.txt
 next/settings_schema.py  next/settings_window.py  next/settings_ui.html
 ```
 
-Only `deskpilot.py` plus `transcript_*` are needed to run on Linux; the `web_*` files are
-present so the same tree works on Windows.
+All of them are used: the `web_*` files are the interface, `deskpilot.py` is the engine
+behind it, and `next/` is the Settings window. Copying only `deskpilot.py` gets you the
+classic interface and nothing else.
 
 **Build the Windows installer** (run on Windows, needs Inno Setup 6):
 
