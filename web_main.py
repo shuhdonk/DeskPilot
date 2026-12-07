@@ -2221,6 +2221,45 @@ def _geometry_string(logical: tuple, scale: float, requested: tuple) -> str:
     return "%dx%d%+d%+d" % tuple(int(v * scale) for v in got)
 
 
+def _on_a_screen(width: int, left: int, top: int) -> tuple:
+    """(left, top), or (100, 100) when the title bar would be on no monitor (one was unplugged).
+    Windows only: Linux window managers do this themselves."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        f = ctypes.windll.user32.MonitorFromPoint
+        f.argtypes, f.restype = [wintypes.POINT, wintypes.DWORD], ctypes.c_void_p
+        if not f(wintypes.POINT(int(left + width / 2), int(top + 20)), 0):
+            return 100, 100
+    except Exception:
+        pass
+    return left, top
+
+
+def remember_geometry(w: Any, win: Any, scale: float, requested: tuple, drift: Any = (0, 0)) -> None:
+    """Store device pixels, using the SAME scale create_window divided by.
+
+    The old code read getattr(win, "scale", 1.0). webview.Window has no `scale` property
+    (width/x are plain gui.get_size()/get_position()), so that was a constant 1.0 while the
+    load side divided by the real DPI scale - not an inverse pair. Each launch therefore
+    shrank the window by that factor (2082 -> 1885 -> 1707 at 106 DPI) and slid it toward
+    the origin, which is what "position/size is never saved" looked like: it WAS saved,
+    then re-read at the wrong scale.
+
+    v1.2.155: and then on_close() wrote root.geometry() over it - the shim's copy from startup - so
+    nothing was ever kept. The shim is told too, like the sidebar's width."""
+    try:
+        now = (int(win.width), int(win.height), int(win.x) - drift[0], int(win.y) - drift[1])
+        if now[0] < 500 or now[1] < 300 or min(now[2:]) < -15000:
+            return                      # closed while minimized: Windows reports a tiny parked window
+        geo = _geometry_string(now, scale, requested)
+        w.settings["window_geometry"] = geo
+        w.root.geometry(geo)
+        app.save_settings(w.settings)
+    except Exception:
+        pass
+
+
 def _web_profile(live_dir: Path) -> Path:
     """Give the web build its OWN data dir, seeded from a copy of the live one.
 
@@ -2625,6 +2664,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         scale = 1.0
     width, height, left, top = _split_geometry(
         str(w.settings.get("window_geometry") or ""))
+    left, top = _on_a_screen(width, left, top)
     requested_device = (width, height, left, top)
     win = webview.create_window(
         "%s v%s" % (app.APP_NAME, getattr(app, "VERSION_DISPLAY", app.VERSION)),
@@ -2634,24 +2674,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         min_size=(760, 480), text_select=True)
     w._win = win
 
-    def remember_geometry():
-        """Store device pixels, using the SAME scale create_window divided by.
+    drift = [0, 0]
 
-        The old code read getattr(win, "scale", 1.0). webview.Window has no `scale` property
-        (width/x are plain gui.get_size()/get_position()), so that was a constant 1.0 while the
-        load side divided by the real DPI scale - not an inverse pair. Each launch therefore
-        shrank the window by that factor (2082 -> 1885 -> 1707 at 106 DPI) and slid it toward
-        the origin, which is what "position/size is never saved" looked like: it WAS saved,
-        then re-read at the wrong scale."""
+    def on_loaded(*_a):
+        # Qt reports the position WITHOUT the title bar but places the window WITH it, so each launch
+        # would move it down by one title bar. Off Windows: what it reports now minus what was asked.
         try:
-            w.settings["window_geometry"] = _geometry_string(
-                (win.width, win.height, win.x, win.y), scale, requested_device)
-            app.save_settings(w.settings)
+            drift[:] = [int(win.x) - int(left / scale), int(win.y) - int(top / scale)]
+        except Exception:
+            drift[:] = [0, 0]
+        win.events.loaded -= on_loaded
+
+    if os.name != "nt":
+        try:
+            win.events.loaded += on_loaded
         except Exception:
             pass
 
     def on_closing():
-        remember_geometry()
+        remember_geometry(w, win, scale, requested_device, drift)
         api._popouts_close()        # Batch G: agent pop-outs close with the main window
         w.on_close()
 

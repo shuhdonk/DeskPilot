@@ -26,6 +26,8 @@ import ctypes
 import json
 import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 from typing import Any, Callable, Dict, Optional
@@ -34,8 +36,8 @@ from typing import Any, Callable, Dict, Optional
 # `import web_dialogs` raise AttributeError on Linux (ctypes has no windll there) - and
 # web_main.py imports this module unconditionally, so DeskPilot could not start on Linux
 # at all. Everything else in this file (the dialog routers, js_quote) is plain Python and
-# portable. So the Win32 binding is now Windows-only and the two clipboard helpers become
-# no-ops elsewhere, letting the caller fall back to the browser's own navigator.clipboard.
+# portable. So the Win32 binding is now Windows-only. v1.2.153: elsewhere the two clipboard
+# helpers use _linux_clipboard_*; as no-ops they broke every Copy and Paste button there.
 _IS_WINDOWS = os.name == "nt"
 
 user32 = ctypes.windll.user32 if _IS_WINDOWS else None
@@ -63,13 +65,113 @@ if _IS_WINDOWS:
     user32.IsClipboardFormatAvailable.argtypes = [ctypes.c_uint]
 
 
+# ── Linux clipboard (v1.2.153) ───────────────────────────────────────────────
+# pywebview's Linux window is Qt, and Qt's clipboard may only be touched on the thread that runs the
+# window. Callers are the pump and bridge threads, so the job hops over with a queued signal.
+_qt_hop: Any = None
+_qt_lock = threading.Lock()
+
+
+def _qt_clipboard(job: Callable[[Any], Any], wait: float = 3.0) -> Any:
+    """job(clipboard) run on Qt's thread. None without Qt, on an error or after `wait` seconds."""
+    global _qt_hop
+    try:
+        from qtpy.QtCore import QObject, Qt, QThread, Signal, Slot
+        from qtpy.QtWidgets import QApplication
+        qapp = QApplication.instance()
+        if qapp is None:
+            return None
+        if QThread.currentThread() == qapp.thread():
+            return job(qapp.clipboard())
+        with _qt_lock:
+            if _qt_hop is None:
+                class Hop(QObject):
+                    go = Signal(object)
+
+                    @Slot(object)
+                    def run(self, fn):
+                        fn()
+                hop = Hop()
+                hop.moveToThread(qapp.thread())
+                hop.go.connect(hop.run, Qt.ConnectionType.QueuedConnection)
+                _qt_hop = hop                    # kept for good: never destroyed on a wrong thread
+        box: Dict[str, Any] = {}
+        done = threading.Event()
+
+        def fn():
+            try:
+                box["r"] = job(QApplication.instance().clipboard())
+            except Exception as e:
+                _warn("clipboard: %s" % e)
+            finally:
+                done.set()
+        _qt_hop.go.emit(fn)
+        done.wait(wait)
+        return box.get("r")
+    except Exception as e:
+        _warn("clipboard: %s: %s" % (type(e).__name__, e))
+        return None
+
+
+def _wl_tool(name: str) -> Optional[str]:
+    """wl-copy / wl-paste when installed. Wayland lets a normal window use the clipboard only while it
+    has the focus, so the AI's clipboard tools need these when another window is in front."""
+    return shutil.which(name) if os.environ.get("WAYLAND_DISPLAY") else None
+
+
+def _linux_clipboard_set(text: str) -> bool:
+    if not text:
+        # v1.2.154: never emptied. A clipboard manager (KDE's Klipper) may answer an empty clipboard by
+        # putting the old text back, and every clear here is followed at once by the new text, which
+        # that could overwrite. Writing the new text replaces the old anyway.
+        return False
+    exe = _wl_tool("wl-copy")
+    if exe:
+        try:
+            # DEVNULL, not pipes: wl-copy stays in the background to serve the text
+            if subprocess.run([exe], input=text.encode("utf-8"),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=3).returncode == 0:
+                return True
+        except Exception as e:
+            _warn("wl-copy: %s" % e)
+
+    def put(cb):
+        cb.setText(text)
+        return True
+    return bool(_qt_clipboard(put))
+
+
+def _linux_clipboard_get() -> Optional[str]:
+    exe = _wl_tool("wl-paste")
+    if exe:
+        try:
+            r = subprocess.run([exe, "--no-newline", "--type", "text"], stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=3)
+            if r.returncode == 0:
+                return r.stdout.decode("utf-8", "replace")
+        except Exception as e:
+            _warn("wl-paste: %s" % e)
+    return _qt_clipboard(lambda cb: cb.text())
+
+
+def _open_clipboard() -> bool:
+    """One program at a time may have the Windows clipboard open, and clipboard history opens it
+    right after every change. So ask for up to 0.3 s (v1.2.153) instead of giving up at once."""
+    for _ in range(15):
+        if user32.OpenClipboard(None):
+            return True
+        time.sleep(0.02)
+    return False
+
+
 def _win_clipboard_set(text: str) -> bool:
     """Put UTF-16 text on the clipboard. Returns False rather than raising."""
     if not _IS_WINDOWS:
-        return False        # caller falls back to navigator.clipboard in the page
+        return _linux_clipboard_set(text)
     try:
         data = (text + "\0").encode("utf-16-le")
-        if not user32.OpenClipboard(None):
+        if not _open_clipboard():
             return False
         try:
             user32.EmptyClipboard()
@@ -102,9 +204,9 @@ def _win_clipboard_set(text: str) -> bool:
 
 def _win_clipboard_get() -> Optional[str]:
     if not _IS_WINDOWS:
-        return None         # caller falls back to navigator.clipboard in the page
+        return _linux_clipboard_get()
     try:
-        if not user32.OpenClipboard(None):
+        if not _open_clipboard():
             return None
         try:
             if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):

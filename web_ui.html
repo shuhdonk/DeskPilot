@@ -1770,6 +1770,16 @@ function groupKey(c) {
   return (c && c.project) ? String(c.project) : "";
 }
 
+/* v1.2.152: a turn pushes the page up to 20 times a second, and rebuilding a list that did not change
+   takes the button out from under the mouse: press and release land on different elements and the
+   click is lost (owner, CachyOS: the tool buttons did nothing while the AI worked). True = the box
+   already shows exactly this, leave it alone. */
+function unchanged(box, sig) {
+  if (box._sig === sig) return true;
+  box._sig = sig;
+  return false;
+}
+
 function renderChats() {
   if (S.chats_grouped) return renderChatsGrouped();
   return renderChatsFlat();
@@ -1841,6 +1851,7 @@ function renderChatsFlat() {
   const box = $("chats");
   const list = S.chats || [];
   pruneSelection(list);
+  if (unchanged(box, JSON.stringify([list, [...selSet], S.current, 0]))) return;
   box.innerHTML = "";
   for (const c of list) box.appendChild(chatRow(c));
   renderSelbar();
@@ -1850,6 +1861,7 @@ function renderChatsGrouped() {
   const box = $("chats");
   const list = S.chats || [];
   pruneSelection(list);
+  if (unchanged(box, JSON.stringify([list, [...selSet], S.current, groupClosed]))) return;
   box.innerHTML = "";
   /* Preserve the stored order WITHIN a group and order groups by first appearance, so turning
      grouping on never silently re-sorts a list the user arranged. */
@@ -1930,6 +1942,7 @@ function renderHits() {
 function renderAttachments() {
   const box = $("chips");
   const list = S.attachments || [];
+  if (unchanged(box, JSON.stringify(list))) return;
   box.innerHTML = "";
   box.classList.toggle("hidden", list.length === 0);
   for (const p of list) {
@@ -1961,8 +1974,9 @@ const CHIP_CLASS = { always: "allow", allow: "allow", ask: "ask", off: "off",
 function renderTools() {
   const box = $("tools");
   const list = S.tools || [];
-  box.innerHTML = "";
-  for (const t of list) {
+  const same = unchanged(box, JSON.stringify(list));
+  if (!same) box.innerHTML = "";
+  for (const t of same ? [] : list) {
     const b = document.createElement("button");
     if (t.group) {
       /* One header per MCP server, and TWO controls on it, because the owner wants both:
@@ -3852,8 +3866,33 @@ function call(name, ...args) {
   }).catch(e => { toast(String(e)); });
 }
 
+/* v1.2.152: and while the mouse button is down, pushes wait for the release, so a change that does
+   arrive mid-click cannot eat it either - anywhere on the page. At most PRESS_MAX ms: a release the
+   page never hears about (a scrollbar, outside the window) must not freeze it. */
+const PRESS_MAX = 600;
+let pressTimer = 0, pressHeld = null;
+function pressEnd() {
+  clearTimeout(pressTimer); pressTimer = 0;
+  const p = pressHeld; pressHeld = null;
+  if (p) window.dpUpdate(p);
+}
+addEventListener("pointerdown", () => {
+  clearTimeout(pressTimer); pressTimer = setTimeout(pressEnd, PRESS_MAX);
+}, true);
+for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => {
+  if (!pressTimer) return;
+  clearTimeout(pressTimer); pressTimer = setTimeout(pressEnd, 20);      // after the click
+}, true);
+
 window.dpUpdate = function (p) {
   if (!p) return;
+  if (pressTimer) {
+    const h = pressHeld = pressHeld || {};
+    if (p.chrome) h.chrome = Object.assign(h.chrome || {}, p.chrome);
+    if (typeof p.html === "string") h.html = p.html;
+    if (p.toasts) h.toasts = (h.toasts || []).concat(p.toasts);
+    return;
+  }
   /* CHROME FIRST. It carries the chat identity, and setTranscript()'s selection-hold has
      to learn the chat changed BEFORE it decides whether to paint - otherwise a switch
      holds the new chat's html behind the old chat's selection and has to be flushed a
@@ -4524,6 +4563,7 @@ $("selDel").onclick = () => {
     if (wasDrag) {
       swallowNextClick = true;
       $("chats").addEventListener("click", eatOneClick, {capture: true});
+      $("chats")._sig = "";                              // the rows were moved by hand
       drag.el.classList.remove("dragging");
       $("chats").classList.remove("dragging");
       const ids = [...$("chats").querySelectorAll(".chatrow")].map((r) => r.dataset.id);
@@ -4727,8 +4767,12 @@ initPanel();
   };
   function copyTo(text) {
     const a = api();
-    if (a) a.copy_text(text);
-    else navigator.clipboard && navigator.clipboard.writeText(text);
+    if (!a) {
+      return navigator.clipboard ? navigator.clipboard.writeText(text).then(() => true, () => false)
+                                 : Promise.resolve(false);
+    }
+    return Promise.resolve(a.copy_text(text)).then((r) => !(r && r.ok === false), () => false)
+      .then((ok) => { if (!ok) toast("could not copy to the clipboard"); return ok; });
   }
   // Paste goes through the bridge, NOT the async web Clipboard read API: that one needs a
   // permission the app never requests, and paste_text() already reads the Win32 clipboard
@@ -4750,10 +4794,15 @@ initPanel();
   function cutSel() {
     const t = ta();
     if (!t || t.selectionStart === t.selectionEnd) return;
-    copyTo(t.value.slice(t.selectionStart, t.selectionEnd));
-    t.setRangeText("", t.selectionStart, t.selectionEnd, "end");
-    t.dispatchEvent(new Event("input", { bubbles: true }));
-    t.focus();   // put the caret back where the user was typing
+    const from = t.selectionStart, to = t.selectionEnd, was = t.value;
+    /* v1.2.153: the text goes only once it IS on the clipboard; a failed copy used to lose it */
+    copyTo(was.slice(from, to)).then((ok) => {
+      if (ok && t.value === was) {
+        t.setRangeText("", from, to, "end");
+        t.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      t.focus();   // put the caret back where the user was typing
+    });
   }
   function copySel() {
     const t = ta();

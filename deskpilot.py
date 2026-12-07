@@ -1526,7 +1526,7 @@ class MCPClient:
 # ════════════════════════════════════════════════════════════════════════════
 
 APP_NAME   = "Deskpilot"
-VERSION    = "1.2.151"
+VERSION    = "1.2.155"
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
 # the wire as the HTTP User-Agent ("Deskpilot/1.2.26") and in the MCP handshake's
 # clientInfo.version, so overloading it to label a fork would corrupt both.
@@ -19893,7 +19893,7 @@ class DeskpilotApp:
             self.root.clipboard_append(text)
             self._set_status("📋 Copied to clipboard")
         except tk.TclError:
-            pass
+            self._set_status("\u26a0 Could not copy to the clipboard")
 
     def _build_ctx_menu(self, w, event=None):
         """Cut/Copy/Paste/Select All popup for a Text widget (right-click).
@@ -22450,14 +22450,13 @@ class DeskpilotApp:
                     # multi-call step. Emitting the stub replies is what the repair routine
                     # was doing anyway, just later and with a message the user had to read.
                     for _orphan in tool_calls[_tc_i:]:
-                        try:
-                            msgs.append({"role": "tool",
+                        # v1.2.153: this said `msgs`, which does not exist here, and an
+                        # `except: pass` hid the NameError, so nothing was ever answered.
+                        messages.append({"role": "tool",
                                          "tool_call_id": _orphan.get("id"),
                                          "name": (_orphan.get("function") or {}).get("name"),
                                          "content": "ERROR: not run - the turn was stopped "
                                                     "before this tool call."})
-                        except Exception:
-                            pass
                     break
                 name = tc["function"]["name"]
                 # Studio mode (v1.1.77): withholding the schemas is not a wall. A local
@@ -30353,7 +30352,8 @@ class DeskpilotApp:
                 if sec and ("\n## " + sec) not in ("\n" + cur) and ("\n# " + sec) not in ("\n" + cur):
                     add += "## " + sec + "\n\n"
                 add += body.rstrip() + "\n"
-                sib.write_bytes((add.replace("\n", "\r\n") if eol == "\r\n" else add).encode("utf-8"))
+                # v1.2.155: atomic, like the index below - a crash mid-write cut the notes short
+                _atomic_write_bytes(sib, (add.replace("\n", "\r\n") if eol == "\r\n" else add).encode("utf-8"))
                 action = "appended"
             else:
                 # Undated on purpose: the corpus already separates dated = point-in-time
@@ -30362,7 +30362,7 @@ class DeskpilotApp:
                         "Durable reference for this project, appended by memory_note. For a "
                         "point-in-time event log, use a dated file in this folder instead.\n\n"
                         + body.rstrip() + "\n")
-                sib.write_bytes(head.encode("utf-8"))
+                _atomic_write_bytes(sib, head.encode("utf-8"))
                 action = "created"
         except Exception as e:
             return (f"ERROR: could not write {rel}: {e!r}. The fact was NOT recorded and "

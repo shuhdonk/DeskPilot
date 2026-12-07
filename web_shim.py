@@ -763,7 +763,8 @@ class RootShim:
         # NOT a no-op. _tool_set_clipboard calls root.clipboard_clear +
         # root.clipboard_append and then reports success; if the shim discarded those,
         # the model would be told the text was copied when nothing reached the
-        # clipboard. That is the worst kind of silent failure, so this talks to Win32.
+        # clipboard. That is the worst kind of silent failure, so this talks to the system
+        # clipboard, and (v1.2.153) clipboard_append raises TclError like Tk when that fails.
         self._clip = ""
         try:
             from web_dialogs import _win_clipboard_set
@@ -773,11 +774,10 @@ class RootShim:
 
     def clipboard_append(self, text: str = "", *a: Any) -> None:
         self._clip = (self._clip or "") + str(text)
-        try:
-            from web_dialogs import _win_clipboard_set
-            _win_clipboard_set(self._clip)
-        except Exception:
-            pass
+        from web_dialogs import _win_clipboard_set
+        if not _win_clipboard_set(self._clip):
+            from tkinter import TclError
+            raise TclError("the system clipboard could not be written")
 
     def clipboard_get(self) -> str:
         try:
