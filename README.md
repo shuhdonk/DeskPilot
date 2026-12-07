@@ -8,9 +8,7 @@
 
 **A local AI assistant.**
 
-DeskPilot is a desktop app in a single Python file. Point it at any OpenAI-compatible server, Ollama, vLLM, LM Studio, or a hosted API. It reads and writes files, runs commands, browses the web, looks at your screen, talks out loud, dictates from your microphone, generates images, and plugs into MCP servers. Run it against a model on your own network and nothing ever leaves the house.
-
-There is no package to install, no build step, no web browser, no telemetry, no account. One file — read it, edit it, run it.
+DeskPilot is a desktop AI client app. Point it at any OpenAI-compatible server, Ollama, vLLM, LM Studio, or a hosted API. It reads and writes files, runs shell commands, browses the web, looks at your screen, voice dictation, generates images, plugs into MCP servers, and is capable of running agents controlled by your AI model, it delegates work, the agents report in, dedicated review agents check all agents code for bugs etc.
 
 ## ✨ Key Features
 
@@ -22,19 +20,19 @@ There is no package to install, no build step, no web browser, no telemetry, no 
 
 - **Durable memory:** three layers, all local. A **SQLite FTS5 full-text index** over every message of every chat (`search_chats`, including archived turns); an **append-only ledger** per chat plus a shared global one (`remember` / `read_ledger`) that survives compaction, handoff and even chat deletion; and a **project memory index** — the workspace's `MEMORY.md` plus each project's own `MEMORY.md`, injected bounded into every system prompt.
 
-- **Context handoff & compaction:** automatic session write-ups when the context window reaches a threshold you set, plus in-place **context compaction** that folds older turns into a summary while keeping the originals on disk and searchable. A live **context-usage gauge** and ⚡ **tokens/sec + TTFT** readout sit in the top bar.
+- **Context compaction:** automatic session write-ups when the context window reaches a threshold you set, plus in-place **context compaction** that folds older turns into a summary while keeping the originals on disk and searchable. A live **context-usage gauge** and ⚡ **tokens/sec + TTFT** readout sit in the top bar.
 
 - **Reversible file edits:** each turn snapshots the original bytes of every file it touches (`write_local_file` / `edit_local_file`), so ↺ **Revert turn** undoes the whole turn at once — no more one-`.bak`-deep roulette when the agent edits real code.
 
-- **Mid-run steering:** send a message while a turn is still working, type your message and hit enter and it lands at the next step boundary instead of waiting for the turn to finish.
+- **Mid-run steering:** send a message while a turn is still working, type your message and hit enter and it lands at the next step instead of waiting for the turn to finish.
 
 - **Agent Skills:** reusable procedures in the open [Agent Skills](https://agentskills.io) format — a folder with a `SKILL.md`. Only each skill's name and description cost context; the instructions load on demand via `load_skill`. Point Settings at an existing skill collection to use it as-is.
 
-- **Second-opinion expert:** `ask_expert` consults a *separate* OpenAI-compatible model (its own URL, key and model in Settings) for a narrow review, debug or design opinion. The local model stays primary and in charge; the permission modal always shows the exact payload before it leaves the machine.
+- **Second-opinion expert:** `ask_expert` consults a *separate* OpenAI-compatible model (its own URL, key and model in Settings) for a narrow review, debug or design opinion. The local model stays primary and in charge; the permission modal always shows the exact payload before it leaves the machine.  You can also run Agents from this 2nd AI model.
 
 - **Local voice & audio:** continuous microphone dictation (powered by local `faster-whisper`, on the GPU with `large-v3-turbo` when cuBLAS is available, `base.en` otherwise) and local text-to-speech (powered by `kokoro-onnx`) — no cloud round-trips.
 
-- **Dark mode UI:** asynchronous Markdown streaming, fenced code blocks with 📋 Copy buttons, collapsible ▶/▼ accordions for **Tool Calls**, **Model Reasoning** and **Tool Output**, resizable split-pane layout, collapsible sidebar (☰), adjustable UI font size, and a custom Windows dark title bar.
+- **Dark mode:** asynchronous Markdown streaming, fenced code blocks with 📋 Copy buttons, collapsible ▶/▼ accordions for **Tool Calls**, **Model Reasoning** and **Tool Output**, resizable split-pane layout, collapsible sidebar (☰), adjustable UI font size, and a custom Windows dark title bar.
 
 - **Advanced workspace management:** drag-and-drop sidebar thread reordering, live title filtering plus deferred full-text body search with click-to-jump highlighting, Markdown chat export, per-chat rename/delete, and a per-prompt turn time limit.
 
@@ -50,7 +48,7 @@ There is no package to install, no build step, no web browser, no telemetry, no 
 
 - **Interrupt.** Stop aborts the turn at the next checkpoint — between stream chunks, between tool calls and between model steps — and tools poll it too, so a long command is terminated rather than run to completion. Whatever was generated so far is kept as a normal message instead of being thrown away.
 
-## 🪟 The Window
+## 🪟 Main UI
 
 - **Conversations** — every chat, newest first. Double-click to rename, 🗑️ to delete, 📥 to export. `Ctrl+F` searches across all of them; right-click the transcript for a context menu.
 - **Transcript** — replies rendered as Markdown with syntax-highlighted code and a *Copy Code* button. Only the most recent messages are drawn — *Load earlier messages* brings back the rest.
@@ -68,6 +66,22 @@ There is no package to install, no build step, no web browser, no telemetry, no 
 - **➤ Send / ⏹ Stop** — Send becomes Stop while it's working; pressing it interrupts generation and kills running commands.
 
 `Enter` sends, `Shift+Enter` makes a newline. `Ctrl+click` (or middle-click) a link in the transcript opens it. `Ctrl+N` starts a new chat, `Ctrl+F` searches every chat. Dialogs take `Enter` for yes and `Esc` for no.
+
+## 🤖 The Agent Team
+
+DeskPilot can hire subagents that work **in the background while you keep chatting**. They
+are not a tool you wait on — you give one a job, carry on, and it reports back.
+
+- **Each agent gets its own copy** of your source and its own workspace, so two agents can
+  never corrupt each other's work.
+- **You watch them work.** The Agents tab lists every agent with what it is doing right now;
+  click one to read its full transcript — every message and every tool result.
+- **Two-model review.** After an edit, two reviewers run automatically — one on your model,
+  one on your consultant endpoint — so you get two independent opinions, not one model
+  agreeing with itself.
+- **They can be stopped.** A hung agent shows as hung and can be killed; a running command
+  is abandoned rather than waited on.
+- **You apply the changes.** An agent never edits your real files. It reports back back to the 'main' AI model.
 
 ## 🧰 The Tools
 
@@ -91,7 +105,7 @@ All 28 are listed below. Which ones actually exist depends on your setup: the se
 ### ⚙️ Running Things
 
 - **`run_shell`** — runs **one** shell command line and returns stdout/stderr. `cmd.exe` on Windows, a POSIX shell elsewhere. Each call is a fresh process, so `cd` doesn't carry over. It runs with your full user privileges and no path jail — which is exactly why it ships set to *Ask*.
-- **`run_javascript`** — runs JavaScript through Node in a hidden subprocess, good for data munging, JSON and multi-step logic. Output is capped at 48,000 characters, so big results go to a file.
+- **`run_javascript`** — runs JavaScript through Node in a hidden subprocess, good for data munging, JSON and multi-step logic.
 
 ### 🖥️ Screen and Clipboard
 
@@ -155,28 +169,6 @@ Long work outgrows a context window. DeskPilot has several layers for that and t
 
 - **Turn time limit** optionally caps a turn (off by default, since a real job can legitimately run long). **Spell check** underlines misspellings in the input box as you type using a local dictionary, with right-click suggestions and an *add to dictionary* option.
 
-## 🤖 The Agent Team
-
-DeskPilot can hire subagents that work **in the background while you keep chatting**. They
-are not a tool you wait on — you give one a job, carry on, and it reports back.
-
-- **Each agent gets its own copy** of your source and its own workspace, so two agents can
-  never corrupt each other's work.
-- **Named team.** You choose the names in Settings → Team; each gets a stable folder, and a
-  name is busy while it is working on any chat, so two agents never share one.
-- **You watch them work.** The Agents tab lists every agent with what it is doing right now;
-  click one to read its full transcript — every message and every tool result.
-- **Two-model review.** After an edit, two reviewers run automatically — one on your model,
-  one on your consultant endpoint — so you get two independent opinions, not one model
-  agreeing with itself.
-- **They can be stopped.** A hung agent shows as hung and can be killed; a running command
-  is abandoned rather than waited on.
-- **You apply the changes.** An agent never edits your real files. It reports a diff and you
-  decide what lands.
-
-Give agents a copy of the code in **Settings → Agent team → DeskPilot source folder**. Without
-it they are read-only: they can read and report, but not change anything.
-
 ## 📁 Projects and Project Memory
 
 A **project** is a named folder in your workspace with its own memory file. It's how you stop re-explaining the same thing every session.
@@ -214,19 +206,6 @@ In both Studio states tools are withheld by default (their chips turn red) and y
 - **Prompt** toggles your custom system prompt without deleting it, so dropping a persona for one session and restoring it later costs no retyping.
 - **Think** sets the reasoning level per chat: *Default* sends nothing and lets the server decide, *Off* disables thinking outright, and Low / Medium / High / XHigh map onto the server's `reasoning_effort`.
 - **Temp** sets per-chat temperature.
-
-## 🔊 Voice and Media
-
-- **Dictation** is local-first: `faster-whisper` when it's installed (audio stays on the machine — GPU with `large-v3-turbo` when cuBLAS is available, `base.en` on CPU), with a cloud path as fallback. Use the 🎤 button for continuous dictation, or hand the assistant a recording with `transcribe_audio`.
-- **Read aloud** synthesizes locally with Kokoro via ONNX — no speech server, nothing sent anywhere.
-- **Image generation** runs on your GPU through the bundled FLUX / SDXL command-line tool.
-- **Vision** — attach an image or screenshot and any vision-capable model can reason about it.
-
-## 🧩 Extending It
-
-- **MCP servers.** Settings → *MCP Servers* → add a command and arguments (for example `npx` with `-y some-mcp-server`). Its tools, resources and prompts appear alongside the built-ins, each tool with its own permission chip. A server that asks a question mid-call gets a form built from its schema. The Windows installer bundles Node.js, so `npx` servers work immediately.
-- **Skills.** Drop a folder containing a `SKILL.md` into `<workspace>/skills`, or into the extra folder you name in Settings. Only the name and description sit in context; the full instructions load when a job matches — so a library of procedures costs almost nothing to maintain.
-- **An expert model.** Fill in the three *Expert* settings with any OpenAI-compatible endpoint — a hosted frontier model suits it — and `ask_expert` appears. It shares nothing with the main conversation by design.
 
 ## ⚙️ Settings
 
