@@ -1,197 +1,169 @@
 # DeskPilot — Windows install
 
+Installer. About two minutes.
+
+Windows 10 or 11.
+
 ---
 
-## Step 1 · Download and run the installer
+## Step 1 · Download the installer
 
-Grab the latest **`DeskPilot-Setup-{version}.exe`** from the
-[releases page](https://github.com/shuhdonk/DeskPilot/releases) (about **164 MB**).
+Get the latest **`DeskPilot-Setup-{version}.exe`** from the
+[releases page](https://github.com/shuhdonk/DeskPilot/releases) — about **164 MB**.
 
-Double-click it. Windows may show **"Windows protected your PC"** — click **More info**,
-then **Run anyway**. That warning appears for any unsigned installer.
+## Step 2 · Run it
 
-The wizard offers two optional extras:
+Double-click the file.
 
-- **Desktop shortcut**
-- **Start DeskPilot automatically when I sign in**
+Windows may warn **"Windows protected your PC"** — click **More info**, then **Run anyway**.
+That appears for any unsigned installer.
 
-Both are safe to skip. Click **Install**, then **Finish**.
+Click **Install**, then **Finish**. The wizard offers a desktop shortcut and an
+auto-start option; both are safe to skip.
 
-> **No admin rights?** The installer is per-user by default (`PrivilegesRequired=lowest`),
-> so it installs without an elevated account. Launch it as an administrator if you want it
-> installed for every user instead.
+No admin rights needed — it installs per-user.
 
-## Step 2 · First run
+## Step 3 · Open DeskPilot
+
+It opens on its own after installing. Otherwise, launch it from the Start menu.
 
 You'll see a chat list on the left and a box to type in at the bottom. It won't answer yet —
-it has no model — that's Step 5.
+it has no model. That's Step 4.
 
-## Step 3 · Point it at a model
+## Step 4 · Connect a model
 
-Click **⚙ Settings** (bottom-left), then **Connection**.
+Click **Settings → Connection**.
 
-| Field | What to put |
+| Field | Value |
 |---|---|
-| **Server URL** | where your model lives, e.g. `http://localhost:8080/v1` |
-| **API key** | blank for a local server; your key for a hosted one |
-| **Model** | click **Test Connection**, then pick from the list |
+| Server URL | `http://localhost:8080/v1` |
+| API key | blank for a local server |
 
-Click **Save**. The status bar turns green when it connects.
+Click **Test Connection**, pick a **Model**, then **Save**.
 
-> No server of your own? Any OpenAI-compatible endpoint works — OpenRouter, Together, a
-> llama.cpp or LM Studio box on your LAN. Put its URL in **Server URL** and its key in
-> **API key**.
+Model on another machine? Use its address, e.g. `http://192.168.1.30:8083/v1`.
 
-## Step 4 · Say hello
+No server of your own? Any OpenAI-compatible endpoint works — OpenRouter, Together, a
+llama.cpp or LM Studio box. Put its URL and key in the two fields.
 
-Type a message and press **Enter**. That's a working install.
+## Step 5 · Done
 
----
-
-## Optional · The agent team
-
-DeskPilot can run subagents that work in the background while you keep chatting. None of
-this is needed for the app to work, but it's the feature most people want next.
-
-Open **⚙ Settings → Agent team** and set two folders:
-
-| Setting | What to point it at | Why |
-|---|---|---|
-| **DeskPilot source folder** | your `deskpilot_web` folder, if you run from source | gives agents a copy of the code to read and edit |
-| **Agents folder** | any writable folder, e.g. `C:\DeskPilotAgents` | where each agent's own workspace lives |
-
-> **Running the installed build?** It keeps its Python source inside the executable, so
-> there is nothing on disk for an agent to edit. Point **DeskPilot source folder** at a
-> source checkout if you want agents that can change code. Agents that only *read and
-> report* work either way.
-
-Then just ask: _"Have two agents review this file for bugs."_ Each agent gets a name from
-your team list, its own workspace, and reports back. You can watch them work in the
-**Agents** tab and open any one of them to see its transcript.
-
-### Giving an agent a different model
-
-**⚙ Settings → Subagents** lists extra endpoints. Add one with a name, URL, key and model.
-Then say _"have the expert agent review this"_ and it runs on that endpoint instead of your
-primary model — useful for getting a second opinion from a different model.
-
-### Agent presets
-
-**⚙ Settings → Team** stores a reusable role: a name, an endpoint, and standing
-instructions. Hire one with _"have Rev review this"_ and the preset fills in the endpoint
-and injects its role and your instructions into the agent's brief.
+Type a message and press Enter.
 
 ---
 
-## Where your stuff lives
+## Subagents
+
+Optional. Lets DeskPilot run agents in the background while you keep chatting.
+
+**Settings → Agent team** — set two folders:
+
+| Setting | Value |
+|---|---|
+| DeskPilot source folder | your `deskpilot_web` folder |
+| Agents folder | any writable folder, e.g. `C:\DeskPilotAgents` |
+
+The installed build keeps its source inside the executable, so there is nothing on disk for
+an agent to edit. Point **DeskPilot source folder** at a source checkout if you want agents
+that change code. Read-and-report agents work either way.
+
+Then just ask: *"Have two agents review this file for bugs."*
+
+**Settings → Subagents** adds a second model endpoint, for a second opinion from a different
+model. **Settings → Team** saves reusable agent roles.
+
+---
+
+## Where your data lives
 
 | What | Where |
 |---|---|
-| **Everything (settings, history, models)** | `%LOCALAPPDATA%\DeskpilotWeb` |
-| **The program** | `%LOCALAPPDATA%\Programs\Deskpilot` |
+| Settings, history, models | `%LOCALAPPDATA%\DeskpilotWeb` |
+| The program | `%LOCALAPPDATA%\Programs\Deskpilot` |
 
-Inside `%LOCALAPPDATA%\DeskpilotWeb`:
+Inside `DeskpilotWeb`:
 
-| File / folder | What it is |
+| File | Contents |
 |---|---|
-| `deskpilot_chats.json` | your conversations |
-| `deskpilot_settings.json` | your settings — **includes your API keys** |
-| `SYSTEMPROMPT.md` | the persona / instructions sent with every request |
-| `generated_images/` | images the app made for you |
-| `whisper_models/` | voice-input models (downloaded automatically) |
-| `kokoro_models/` | voice-output models (you add these) |
-| `backups/` | automatic versioned backups of the two `.json` files |
+| `deskpilot_chats.json` | conversations |
+| `deskpilot_settings.json` | settings, including API keys |
+| `SYSTEMPROMPT.md` | instructions sent with every request |
+| `generated_images/` | images the app created |
+| `backups/` | automatic backups of the two JSON files |
 
-> **Ran an older DeskPilot before?** It kept its data in `%LOCALAPPDATA%\Deskpilot`. On its
-> first run the web build copies anything it needs out of that folder into `DeskpilotWeb`,
-> so your history is there when the window opens. It happens once, only for anything
-> `DeskpilotWeb` doesn't already have — after that the two are independent. You can delete
-> `%LOCALAPPDATA%\Deskpilot` whenever you're sure you won't go back.
+Upgrading from an older DeskPilot? It kept data in `%LOCALAPPDATA%\Deskpilot`. On first run
+the web build copies what it needs into `DeskpilotWeb`, once. The old folder can be deleted
+afterwards.
 
-### If your settings or history file is damaged
+Uninstalling leaves `DeskpilotWeb` in place, so your history survives a reinstall. Delete it
+by hand for a clean slate.
 
-DeskPilot keeps the **three most recent copies** of both `.json` files in `backups/`,
-named with a timestamp. It never overwrites them silently, and it refuses to write a
-blank file over one that still has content — so a crash mid-save can't wipe your history.
+### Restoring a damaged settings or history file
 
-**If the app starts and everything looks reset**, or it says a file was unreadable:
+DeskPilot keeps the three most recent copies of both JSON files in `backups/`.
 
 1. Close DeskPilot.
-2. Open `%LOCALAPPDATA%\DeskpilotWeb` in File Explorer.
-3. Look for a file ending in `.corrupt-` followed by a date. That is the unreadable
-   original, kept so nothing is lost — do **not** delete it.
-4. Open the `backups` folder and find the newest copy of the file you lost, for example
-   `deskpilot_settings.json.20261204-120000Z`.
-5. Copy it up one level into `%LOCALAPPDATA%\DeskpilotWeb` and rename it to exactly
-   `deskpilot_settings.json` (or `deskpilot_chats.json`), replacing the damaged one.
-6. Start DeskPilot. Your settings and history come back.
+2. Open `%LOCALAPPDATA%\DeskpilotWeb`.
+3. Find the newest copy in `backups/`, e.g. `deskpilot_settings.json.20261204-120000Z`.
+4. Copy it up one level and rename it to exactly `deskpilot_settings.json`.
+5. Start DeskPilot.
 
-> The app never deletes a `.corrupt-` file for you. Keep it until you're sure you don't
-> need it, then delete it by hand.
-
-Uninstalling from **Settings → Apps** leaves `%LOCALAPPDATA%\DeskpilotWeb` alone, so your
-history survives a reinstall. Delete that folder by hand for a clean slate.
+A file ending in `.corrupt-` is the unreadable original, kept so nothing is lost. Do not
+delete it until you're sure you don't need it.
 
 ---
 
 ## Optional extras
 
-None of these are needed to use the app. Each unlocks one feature; the app tells you
-what's missing when you try to use it.
+Not needed. Each unlocks one feature.
 
-### Node.js — only for MCP servers launched with `npx`
+### Voice output
 
-The installer bundles Node, so nothing to do. If you installed from source, grab it from
-[nodejs.org](https://nodejs.org/) (LTS). Without it, everything else works — only
-`npx`-launched MCP servers are unavailable.
+About 115 MB of models. Run these three lines:
 
-### Voice output 🔊 — local text-to-speech (~115 MB)
-
-Not downloaded automatically. Two files, into `%LOCALAPPDATA%\DeskpilotWeb\kokoro_models`:
-
-```
-mkdir "%LOCALAPPDATA%\DeskpilotWeb\kokoro_models"
+```cmd
+mkdir "%LOCALAPPDATA%\DeskPilotWeb\kokoro_models"
 ```
 
-```
-curl -L -o "%LOCALAPPDATA%\DeskpilotWeb\kokoro_models\kokoro-v1.0.int8.onnx" https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx
-```
-
-```
-curl -L -o "%LOCALAPPDATA%\DeskpilotWeb\kokoro_models\voices-v1.0.bin" https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+```cmd
+curl -L -o "%LOCALAPPDATA%\DeskPilotWeb\kokoro_models\kokoro-v1.0.int8.onnx" https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx
 ```
 
-You want **88 MB** and **27 MB**. Until both are there, the speaker button says the model is
-missing.
-
-### Voice input 🎤 — dictation
-
-**On CPU** — works out of the box. The first press downloads `base.en` (~140 MB) and runs
-it on the CPU.
-
-**On an NVIDIA GPU** — much more accurate and faster, using `large-v3-turbo` (~1.5 GB):
-
+```cmd
+curl -L -o "%LOCALAPPDATA%\DeskPilotWeb\kokoro_models\voices-v1.0.bin" https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
 ```
+
+You want files of 88 MB and 27 MB.
+
+### Voice input on an NVIDIA GPU
+
+CPU dictation works out of the box. A GPU is faster and more accurate:
+
+```cmd
 pip install nvidia-cublas-cu12
 ```
 
-That's all on Windows — `ctranslate2` bundles cuDNN itself.
+That's all on Windows — cuDNN ships inside `ctranslate2`.
+
+### Node.js
+
+Only needed for MCP servers launched with `npx`. The installer bundles it, so nothing to do
+unless you installed from source — then get the LTS from [nodejs.org](https://nodejs.org/).
 
 ---
 
-## If something fails
+## Troubleshooting
 
-| Message | What it means | Fix |
-|---|---|---|
-| **Windows protected your PC** | Unsigned installer | **More info → Run anyway** |
-| `No models found` | Server not up, or URL missing `/v1` | Check the URL ends in `/v1` |
-| `Cannot connect to server` | Wrong IP, or a firewall | Open the URL in a browser; you should see JSON |
-| Settings opens a plain grey window | pywebview could not start | Update the **WebView2 Runtime** (it ships with Edge) |
-| Agents say **READ-ONLY** | No source folder set | **Settings → Agent team → DeskPilot source folder** |
-| Agents finish but do nothing | Same as above | Same fix |
-| Replies cut off mid-sentence | Model hit its output limit | Raise **Max tokens** in Settings |
-| Replies stop after "Here is the command:" | Model ended its turn without running the tool | Press **Send** and say "go ahead" |
-| Voice input sends audio to Google | cuDNN missing, silent fallback | `pip install nvidia-cublas-cu12` |
+| Problem | Fix |
+|---|---|
+| **Windows protected your PC** | **More info → Run anyway** |
+| `No models found` | URL must end in `/v1`, and the server must be running |
+| `Cannot connect to server` | Open the URL in a browser — you should see JSON |
+| Settings opens a plain grey window | Update the **WebView2 Runtime** (ships with Edge) |
+| Agents say `READ-ONLY` | Set **Settings → Agent team → DeskPilot source folder** |
+| Replies cut off | Raise **Max tokens** in Settings |
+| Replies stop after "Here is the command:" | Model ended its turn early — press Send and say "go ahead" |
+| Voice input sends audio to Google | cuDNN missing — `pip install nvidia-cublas-cu12` |
 
 ---
 
@@ -199,115 +171,78 @@ That's all on Windows — `ctranslate2` bundles cuDNN itself.
 
 **Settings → Apps → DeskPilot → Uninstall.**
 
-That removes the program. Your chats and settings in `%LOCALAPPDATA%\DeskpilotWeb` are left
-in place — delete that folder too if you want a completely clean removal.
+Removes the program. `%LOCALAPPDATA%\DeskpilotWeb` stays — delete it too for a clean removal.
 
 ---
 
-## For developers
+# Developers
 
-**Run from source:**
+## Run from source
 
-```
+```cmd
 git clone https://github.com/shuhdonk/DeskPilot.git
-```
-
-```
 cd DeskPilot
 ```
 
-### Step 2 · Install Python 3.12
+## Step 1 · Install Python
 
-**3.12 specifically.** 3.13 and 3.14 have no wheels yet for some dependencies.
+Python 3.12 is the safe choice. Newer versions work for the app but some dependencies may
+lack wheels.
 
-```
+```cmd
 winget install -e --id Python.Python.3.12
 ```
 
-Close and reopen the terminal, then confirm:
+Close and reopen the terminal, then check:
 
-```
-py -3.12 -c "import sys; print(sys.version)"
+```cmd
+py -3.12 --version
 ```
 
-### Step 3 · Create a virtual environment
+## Step 2 · Create the virtual environment
 
-```
+```cmd
 py -3.12 -m venv .venv
-```
-
-```
 .venv\Scripts\activate
 ```
 
-You should now see `(.venv)` at the start of the prompt.
+Your prompt now starts with `(.venv)`.
 
-### Step 4 · Install the dependencies
+## Step 3 · Install dependencies
 
-```
+```cmd
 python -m pip install --upgrade pip
-```
-
-```
 pip install -r requirements.txt
 ```
 
-That's everything, including the web interface. **The app starts with none of them** — each
-missing package only removes one feature — but this line gets you the full thing.
+## Step 4 · Start it
 
-> `requirements.txt` must sit beside `web_main.py`. If your checkout is missing it, copy it
-> from the repo root — without it `pip install -r requirements.txt` fails with
-> "No such file or directory".
-
-### Step 5 · Run it
-
-```
+```cmd
 python web_main.py
 ```
 
-**Other ways to run it:**
+Other entry points:
 
 | Command | What you get |
 |---|---|
-| `python web_main.py` | the current interface |
-| `python web_main.py --tk` | the older Tk interface, from the same files |
-| `python web_main.py --live` | run against the live profile instead of the isolated dev profile |
-| `python deskpilot.py` | the older Tk interface directly |
+| `python web_main.py` | the current web interface |
+| `python web_main.py --tk` | the older Tk interface |
+| `python web_main.py --live` | use the live profile instead of the isolated dev one |
+| `python deskpilot.py` | the Tk interface directly |
 
-> Running from source uses the **same** data folder as the installed app
-> (`%LOCALAPPDATA%\DeskpilotWeb`), so only one can be open at a time.
+Running from source uses the same data folder as the installed app, so only one can be open
+at a time.
 
-### Files the app needs
-
-If you'd rather copy files by hand than clone, these are all of them:
-
-```
-deskpilot.py            web_main.py           web_ui.html
-transcript_html.py      transcript_buffer.py  web_shim.py      web_dialogs.py
-next/settings_schema.py next/settings_window.py next/settings_ui.html
-requirements.txt
-```
-
-`tkinter` is still required even though the main window is web-based — the app builds on
-the original code. The official Python installer includes it; check **tcl/tk** if you use a
-stripped-down Python.
-
-### Building the installer
+## Building the installer
 
 Needs [Inno Setup 6](https://jrsoftware.org/isdl.php) and Python 3.12.
 
-```
+```cmd
 cd installer
-```
-
-```
 py -3.12 build_installer.py --web
 ```
 
-It reads the version from `deskpilot.py`, builds with PyInstaller, then wraps it with Inno
-Setup. The result lands in `installer\output\DeskPilot-Setup-{version}.exe` beside a
-`.sha256` file recording the source hash — check them against each other if you need to
-prove a build came from a given source.
+Output lands in `installer\output\` with a `.sha256` file recording the source hash.
 
-`pywebview` is **not** auto-discovered by PyInstaller; the build script passes the
+`pywebview` is not auto-discovered by PyInstaller — the build script passes the
 `--collect-all` flags it needs. If you add a dependency, check whether it needs the same.
