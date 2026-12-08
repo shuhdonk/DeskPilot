@@ -122,7 +122,7 @@ Both are step-by-step with copy-paste commands.
 | `generated_images/` | images the app created |
 | `backups/` | automatic backups of the two JSON files |
 
-Both JSON files are plain text and yours. Nothing is uploaded anywhere.
+Both JSON files are plain text and never leave your PC.
 
 ---
 
