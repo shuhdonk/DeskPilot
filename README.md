@@ -222,7 +222,7 @@ level per chat. **Temp** sets temperature per chat.
 
 ---
 
-## ⚖️ Licence
+## ⚖️ License
 
 MIT. Use it, change it, ship it, sell it — just keep the copyright notice. See
 [LICENSE](LICENSE).
