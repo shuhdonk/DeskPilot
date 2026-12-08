@@ -14,12 +14,20 @@ Verified on CachyOS with Python 3.14.10.
 sudo apt install -y git python3 python3-venv python3-tk
 ```
 
-## Step 2 · Clone the repo
+## Step 2 · Get the files
+
+Download the archive and unzip it:
 
 ```bash
-git clone https://github.com/shuhdonk/DeskPilot.git ~/deskpilot
-cd ~/deskpilot
+cd ~
+curl -L -o deskpilot.zip https://github.com/shuhdonk/DeskPilot/archive/refs/heads/main.zip
+unzip deskpilot.zip
+mv DeskPilot-main deskpilot
+cd deskpilot
 ```
+
+Prefer git? `git clone https://github.com/shuhdonk/DeskPilot.git ~/deskpilot && cd ~/deskpilot`
+does the same thing.
 
 ## Step 3 · Create the virtual environment
 
@@ -72,12 +80,20 @@ Type a message and press Enter.
 sudo dnf install -y git python3 python3-tkinter
 ```
 
-## Step 2 · Clone the repo
+## Step 2 · Get the files
+
+Download the archive and unzip it:
 
 ```bash
-git clone https://github.com/shuhdonk/DeskPilot.git ~/deskpilot
-cd ~/deskpilot
+cd ~
+curl -L -o deskpilot.zip https://github.com/shuhdonk/DeskPilot/archive/refs/heads/main.zip
+unzip deskpilot.zip
+mv DeskPilot-main deskpilot
+cd deskpilot
 ```
+
+Prefer git? `git clone https://github.com/shuhdonk/DeskPilot.git ~/deskpilot && cd ~/deskpilot`
+does the same thing.
 
 ## Step 3 · Create the virtual environment
 
@@ -121,12 +137,20 @@ Two differences from the distros above: the venv is **required** (Arch blocks sy
 sudo pacman -S --needed git python tk
 ```
 
-## Step 2 · Clone the repo
+## Step 2 · Get the files
+
+Download the archive and unzip it:
 
 ```bash
-git clone https://github.com/shuhdonk/DeskPilot.git ~/deskpilot
-cd ~/deskpilot
+cd ~
+curl -L -o deskpilot.zip https://github.com/shuhdonk/DeskPilot/archive/refs/heads/main.zip
+unzip deskpilot.zip
+mv DeskPilot-main deskpilot
+cd deskpilot
 ```
+
+Prefer git? `git clone https://github.com/shuhdonk/DeskPilot.git ~/deskpilot && cd ~/deskpilot`
+does the same thing.
 
 ## Step 3 · Create the virtual environment
 

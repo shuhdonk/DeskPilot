@@ -93,7 +93,12 @@ needs no admin rights, and leaves your settings and history alone when uninstall
 **[Download the latest installer](https://github.com/shuhdonk/DeskPilot/releases/latest)** —
 pick the `.exe` under Assets.
 
-**Linux, or Windows from source:**
+**Linux — download and unzip.** No installer; you run it from the folder.
+
+**[Download the source archive](https://github.com/shuhdonk/DeskPilot/archive/refs/heads/main.zip)**
+(1.4 MB) and unzip it, then follow the Linux steps below.
+
+**From source on either platform:**
 
 - [INSTALL_WINDOWS.md](INSTALL_WINDOWS.md)
 - [INSTALL_LINUX.md](INSTALL_LINUX.md)
