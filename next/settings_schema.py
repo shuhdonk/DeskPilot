@@ -30,7 +30,8 @@ Field record:
     default  - value used when the key is absent
     unit     - optional suffix
     min/max  - numeric bounds; validated INLINE, never with a modal
-    advanced - hidden behind "Show advanced"
+    more     - optional longer help, behind the row's "?"
+    panel    - edited by that panel, not drawn as a form row (see SECTIONS)
 
 Deliberately EXCLUDED (own panels / pure view state):
     window_geometry, sidebar_width, sidebar_collapsed, model_history,
@@ -43,7 +44,7 @@ Deliberately EXCLUDED (own panels / pure view state):
     skills_enabled and mcp_servers are LISTS, not scalar fields: they are edited
     by the Skills / MCP panels (`kind` sections) and written by the bridge, so
     they never appear as form fields. The same goes for `endpoints` and `agent_team`
-    (the Team panel).
+    (the Agents page).
 """
 
 from __future__ import annotations
@@ -57,291 +58,284 @@ def _s(key, label, help_text, default="", lo=None, hi=None, is_int=False):
                 store="sampling")
 
 
+# v1.2.156: seven pages. A page is a list of GROUPS, drawn top to bottom. A group holds fields, or
+# a `kind` the web page draws itself (connections, skills, ...), or both. `advanced` groups start
+# folded. `help` is the one line always on screen; `more` is the long version behind the "?".
+# A field with `panel` is edited by that panel through its own bridge calls: it stays a FIELD (same
+# validation, same key) but is never drawn as a form row and never sent by the form's Save.
 SECTIONS = [
     {
-        "id": "connection",
-        "title": "Connection",
-        "subtitle": "Where DeskPilot talks to the model server.",
-        # A custom panel: the saved-profile dropdown, the OpenRouter checkbox and its
-        # paste box live here, drawn by renderConnectionPanel() around these fields.
-        "kind": "connection",
-        "fields": [
-            dict(key="server_url", label="Server URL", type="text",
-                 default="http://localhost:11434/v1",
-                 help="OpenAI-compatible base URL, ending in /v1."),
-            dict(key="api_key", label="API Key", type="password",
-                 default="gemma-local",
-                 help="Sent as the bearer token. Local servers usually accept any value."),
-            dict(key="model_name", label="Model Name", type="text",
-                 default="gemma3", refresh="models", suggest="model_history",
-                 help="Exact model id the server advertises."),
-            dict(key="provider_routing", label="Provider routing", type="text",
-                 default="",
-                 help="Routers only (OpenRouter). Blank = let the router choose, which "
-                      "weighs price, speed and reliability. Or: order=deepseek,fireworks "
-                      "· only=deepseek · ignore=azure · quant=fp8,fp16 · "
-                      "sort=price|throughput|latency · nofallback · zdr. "
-                      "One model id can be served by many providers at different "
-                      "quantizations and prices."),
-            dict(key="context_window_override", label="Context window", type="int",
-                 default=0, min=0,
-                 help="0 = auto-detect from the server. Set it only if detection is wrong."),
-            dict(key="max_tokens", label="Max tokens per reply", type="int",
-                 default=0, min=0,
-                 help="0 = server default."),
-            dict(key="turn_time_limit", label="Turn time limit", type="int",
-                 default=0, min=0, unit="s",
-                 help="0 = no limit; otherwise the turn is cancelled when it runs over."),
+        "id": "models", "title": "Models", "icon": "plug",
+        "subtitle": "The model DeskPilot talks to, and your other choices.",
+        "groups": [
+            {"id": "connections", "title": "", "kind": "connections",
+             "words": "connection server url api key model name openrouter provider routing profile "
+                      "saved switch context window max tokens per reply test",
+             "label": "Connections",
+             "fields": [
+                 dict(key="server_url", label="Server URL", type="text", panel="connections",
+                      default="http://localhost:11434/v1", help="Ends in /v1."),
+                 dict(key="api_key", label="API key", type="password", panel="connections",
+                      default="gemma-local", help="Local servers usually accept any value."),
+                 dict(key="model_name", label="Model", type="text", panel="connections",
+                      default="gemma3", refresh="models", suggest="model_history",
+                      help="The exact model ID the server lists."),
+                 dict(key="provider_routing", label="Provider routing", type="text",
+                      panel="connections", default="",
+                      help="OpenRouter only. Blank lets the router choose.",
+                      more="For example: order=deepseek,fireworks · only=deepseek · ignore=azure · "
+                           "quant=fp8,fp16 · sort=price|throughput|latency · nofallback · zdr. "
+                           "One model ID can be served by many providers at different "
+                           "quantizations and prices."),
+                 dict(key="context_window_override", label="Context window", type="int",
+                      panel="connections", default=0, min=0, unit="tokens",
+                      help="0 = ask the server. Set it only if that is wrong."),
+                 dict(key="max_tokens", label="Max tokens per reply", type="int",
+                      panel="connections", default=0, min=0, unit="tokens",
+                      help="0 = the server's own limit."),
+             ]},
+            {"id": "consultant", "title": "Consultant", "kind": "consultant",
+             "help": "An optional second model the assistant can ask for an opinion.",
+             "words": "second opinion ask_expert expert", "label": "Consultant",
+             "fields": [
+                 dict(key="expert_server_url", label="Consultant URL", type="text", default="",
+                      panel="consultant", help="Any OpenAI-compatible server."),
+                 dict(key="expert_api_key", label="Consultant key", type="password", default="",
+                      panel="consultant", help="Kept separate from your connections."),
+                 dict(key="expert_model", label="Consultant model", type="text", default="",
+                      panel="consultant", refresh="expert_models", suggest="expert_model_history",
+                      help="Blank turns the consultant off."),
+             ]},
+            {"id": "subagents", "title": "Extra models for agents", "kind": "endpoints",
+             "help": "Optional. With none, agents use your main model or the consultant.",
+             "words": "subagents endpoint pin second model", "label": "Extra models for agents",
+             "fields": []},
+            {"id": "modeladv", "title": "Advanced", "advanced": True,
+             "note": "time limit, sampling, Studio",
+             "fields": [
+                 dict(key="turn_time_limit", label="Turn time limit", type="int",
+                      default=0, min=0, unit="seconds",
+                      help="Stops a turn that runs longer than this. 0 = no limit."),
+                 _s("top_p", "Top P", "Nucleus sampling, 0 to 1. Blank = server default.",
+                    "", 0.0, 1.0),
+                 _s("top_k", "Top K", "0 = off. Blank = server default.", "", 0, 400, True),
+                 _s("min_p", "Min P", "0 = off. Blank = server default.", "", 0.0, 1.0),
+                 _s("repetition_penalty", "Repetition penalty",
+                    "1.0 = off. Blank = server default.", "", 1.0, 2.0),
+                 _s("presence_penalty", "Presence penalty", "-2 to 2. 0 = off.", "", -2.0, 2.0),
+                 _s("frequency_penalty", "Frequency penalty", "-2 to 2. 0 = off.", "", -2.0, 2.0),
+                 _s("seed", "Seed", "Blank = random. Set it to make a run repeatable.",
+                    "", 0, 2147483647, True),
+                 # An action, not a setting: apply_values() skips it.
+                 dict(key="_verify_sampling", label="Verify parameters", type="probe", default="",
+                      help="Checks that the server accepts these sampling values.",
+                      more="Sends a few bounded probe requests and reports whether the server "
+                           "accepts each sampling key and whether the output looks like your "
+                           "settings are live. Evidence only - it changes nothing."),
+                 # These three are TOP-LEVEL settings, not entries in sampling_defaults.
+                 dict(key="show_sampling_note", label="Show what was sent", type="bool",
+                      default=True, store="top",
+                      help="One note per prompt with the sampling values sent."),
+                 dict(key="studio_tools_off", label="Studio withholds tools", type="bool",
+                      default=True, store="top",
+                      help="Studio chats get no tools unless you grant one."),
+                 dict(key="studio_sampling", label="Studio loosens sampling", type="bool",
+                      default=True, store="top",
+                      help="Studio chats use looser sampling for more varied text."),
+             ]},
         ],
     },
     {
-        "id": "sampling",
-        "title": "Sampling",
-        "subtitle": "Applied to every chat unless a chat overrides it. Blank = server default.",
-        "fields": [
-            _s("top_p", "Top P", "Nucleus sampling. Blank = server default.", "", 0.0, 1.0),
-            _s("top_k", "Top K", "0 = off. Blank = server default.", "", 0, 400, True),
-            _s("min_p", "Min P", "0 = off. Blank = server default.", "", 0.0, 1.0),
-            _s("repetition_penalty", "Repetition penalty", "1.0 = off.", "", 1.0, 2.0),
-            _s("presence_penalty", "Presence penalty", "-2 to 2. 0 = off.", "", -2.0, 2.0),
-            _s("frequency_penalty", "Frequency penalty", "-2 to 2. 0 = off.", "", -2.0, 2.0),
-            _s("seed", "Seed", "Blank = random. Set it to make a run repeatable.",
-               "", 0, 2147483647, True),
-            # ⚠ These three are TOP-LEVEL settings, NOT entries in sampling_defaults.
-            # The app reads them with settings.get("show_sampling_note", True) etc.
-            # Putting them in the sampling section must NOT route them into the
-            # sampler dict - that is why `store` is explicit per field.
-            dict(key="show_sampling_note", label="Show what was sent", type="bool", default=True,
-                 store="top",
-                 help="One note per prompt listing the sampling values actually sent."),
-            dict(key="studio_tools_off", label="Studio withholds tools", type="bool", default=True,
-                 store="top",
-                 help="Studio chats get no tool schemas; per-tool grants can re-admit one."),
-            dict(key="studio_sampling", label="Studio loosens sampling", type="bool", default=True,
-                 store="top",
-                 help="Studio chats use a looser top_k/temperature for more varied text."),
-            # An action, not a setting: type="probe" makes the UI render a button and
-            # apply_values() skip it entirely. It lives HERE because the classic dialog
-            # put "Verify parameters" under Sampling - it interrogates the values above
-            # it, and a user looking for it would look there.
-            dict(key="_verify_sampling", label="Verify parameters", type="probe",
-                 default="",
-                 help="Sends a few bounded probe requests and reports whether the "
-                      "server accepts each sampling key and whether the output looks "
-                      "like your settings are live. Evidence only - it changes nothing."),
+        "id": "agents", "title": "Agents", "icon": "users",
+        "subtitle": "Your nine agents, and how their work is checked.",
+        "groups": [
+            {"id": "team", "title": "The team", "kind": "team",
+             "help": "All optional. An agent with no role does whatever the assistant needs.",
+             "words": "team agent role instructions", "label": "The team", "fields": []},
+            {"id": "review", "title": "Reviews", "kind": "reviewers", "fields": [
+                 dict(key="agent_review", label="Review agent work", type="bool", default=True,
+                      help="Review agents report bugs before work is called ready.",
+                      more="When an agent finishes changing files, review agents read its changes "
+                           "and report bugs before the assistant is told the work is ready. They "
+                           "only report - they never change anything. Reviewer-<model> runs on "
+                           "the assistant's own model."),
+                 dict(key="agent_review_consultant", label="Use the consultant as second reviewer",
+                      type="bool", default=True,
+                      help="SENDS THE CHANGED CODE to the consultant's provider.",
+                      more="Adds a second reviewer on the consultant model, when one is set up. "
+                           "Off = only the assistant's own model reviews."),
+             ]},
+            {"id": "agentteam", "title": "Working together", "fields": [
+                 dict(key="agent_notify", label="Nudge me when an agent needs me", type="bool",
+                      default=True,
+                      help="Flashes DeskPilot on the taskbar.",
+                      more="Also plays the dialog chime, if that is on. Happens when an agent "
+                           "waits for your OK, looks stuck, or asks a question while auto-wake is "
+                           "off. Only while DeskPilot is not in front, at most once every 20 "
+                           "seconds."),
+                 dict(key="agent_team_notes", label="Shared team notes", type="bool",
+                      default=False,
+                      help="Gives every agent the project's TEAM_NOTES.md.",
+                      more="Lets the assistant keep a short notes file of shared conventions (one "
+                           "per project) that every agent is given with its task. Agents read "
+                           "it; only the assistant writes it."),
+             ]},
+            {"id": "agentadv", "title": "Advanced", "advanced": True,
+             "note": "reply limit, folders", "fields": [
+                 dict(key="agent_max_tokens", label="Agent reply limit", type="int",
+                      default=32768, min=0, unit="tokens",
+                      help="The most one agent reply may use. 0 = the model's own limit.",
+                      more="Thinking is included. Higher lets an agent think and write more, and "
+                           "can cost more. Anything from 1 to 1023 counts as 1024. The reviewers "
+                           "have no limit."),
+                 # SOW 2026-12-06 H6. `check` = a live check as you type; Save refuses a bad value.
+                 dict(key="agents_dir", label="Agents folder", type="path", default="",
+                      check="agent_folders",
+                      help="Where the agents work.",
+                      more="Each team member (Julie, Shawn, Sydney, ...) gets its own subfolder "
+                           "here and copies the files it works on into it. Pick a folder in your "
+                           "working directory, e.g. ...\\DeskPilot_Working_Directory\\Agents. "
+                           "Blank = a folder inside the app, which a reinstall wipes."),
+                 dict(key="deskpilot_source_dir", label="DeskPilot source folder", type="path",
+                      default="", check="agent_folders",
+                      help="Where DeskPilot's own source files are.",
+                      more="Holds deskpilot.py, web_main.py and web_ui.html. Agents working on "
+                           "DeskPilot copy from here - never from the running app - and their "
+                           "changes are applied back here. Blank = the running app's own folder."),
+             ]},
         ],
     },
     {
-        "id": "conversation",
-        "title": "Conversation",
-        "subtitle": "When context is summarised, handed off, or trimmed.",
-        "fields": [
-            dict(key="handoff_threshold_pct", label="Handoff threshold", type="int",
-                 default=75, min=0, max=100, unit="%",
-                 help="Summarise into a handoff note at this context usage. 0 = off."),
-            dict(key="handoff_rearm_pct", label="Handoff re-arm", type="int",
-                 default=10, min=0, max=100, unit="%",
-                 help="Gauge must grow this much again before another handoff. 0 = every step."),
-            dict(key="handoff_notes_dir", label="Handoff notes folder", type="path", default="",
-                 help="Blank = deskpilot_data/handoff_notes next to the app."),
-            dict(key="compaction_threshold", label="Compaction threshold", type="int",
-                 default=70, min=0, max=100, unit="%",
-                 help="Fold old turns into a summary at this usage. 0 = off."),
-            dict(key="compaction_keep_recent", label="Keep recent messages", type="int",
-                 default=30, min=0,
-                 help="Most-recent messages kept verbatim when compacting."),
-            dict(key="chat_render_window", label="Render window", type="int",
-                 default=120, min=0,
-                 help="Messages drawn per chat view. 0 = all (slow on long chats)."),
-            dict(key="tool_keep_verbatim", label="Tool results in full", type="int",
-                 default=12, min=0,
-                 help="Newest tool results sent in full; older ones are stubbed. 0 = off."),
-            dict(key="tool_nudge_every", label="Tool nudge interval", type="int",
-                 default=20, min=0,
-                 help="Advisory efficiency note every N tool steps. Never ends a turn. 0 = off."),
-            dict(key="project_memory_chars", label="Project memory budget", type="int",
-                 default=8000, min=0,
-                 help="Characters of the workspace MEMORY.md injected per request. 0 = off."),
-            dict(key="project_memory_file", label="Project memory file", type="path", default="",
-                 help="Blank = <workspace>/MEMORY.md."),
+        "id": "prompt", "title": "System prompt", "icon": "file",
+        "subtitle": "Your instructions to the model, and what it actually receives.",
+        # Owns custom_system_prompt and custom_system_prompt_enabled outright: one control each.
+        "groups": [{"id": "promptedit", "title": "", "kind": "prompt", "label": "System prompt",
+                    "words": "system prompt persona custom instructions systemprompt.md",
+                    "fields": []}],
+    },
+    {
+        "id": "chats", "title": "Chats and memory", "icon": "chat",
+        "subtitle": "What happens when a chat gets long, and what is remembered.",
+        "groups": [
+            {"id": "longchats", "title": "Long chats", "fields": [
+                 dict(key="handoff_threshold_pct", label="Handoff threshold", type="int",
+                      default=75, min=0, max=100, unit="%",
+                      help="Write a handoff note when the context is this full. 0 = off."),
+                 dict(key="compaction_threshold", label="Compaction threshold", type="int",
+                      default=70, min=0, max=100, unit="%",
+                      help="Fold old turns into a summary when this full. 0 = off."),
+             ]},
+            {"id": "memory", "title": "Project memory", "fields": [
+                 dict(key="project_memory_chars", label="Project memory budget", type="int",
+                      default=8000, min=0, unit="characters",
+                      help="How much of MEMORY.md is sent each time. 0 = off."),
+             ]},
+            {"id": "chatadv", "title": "Advanced", "advanced": True,
+             "note": "fine control and file locations", "fields": [
+                 dict(key="handoff_rearm_pct", label="Handoff re-arm", type="int",
+                      default=10, min=0, max=100, unit="%",
+                      help="Growth needed before another handoff. 0 = every step."),
+                 dict(key="handoff_notes_dir", label="Handoff notes folder", type="path",
+                      default="", help="Blank = deskpilot_data/handoff_notes next to the app."),
+                 dict(key="compaction_keep_recent", label="Keep recent messages", type="int",
+                      default=30, min=0, help="Newest messages kept word for word."),
+                 dict(key="chat_render_window", label="Render window", type="int",
+                      default=120, min=0,
+                      help="Messages drawn per chat. 0 = all (slow on long chats)."),
+                 dict(key="tool_keep_verbatim", label="Tool results in full", type="int",
+                      default=12, min=0,
+                      help="Newest tool results sent in full. 0 = off.",
+                      more="Older results are replaced by a short stub."),
+                 dict(key="tool_nudge_every", label="Tool nudge interval", type="int",
+                      default=20, min=0, unit="steps",
+                      help="How often to remind the model to be efficient. 0 = off.",
+                      more="Advice only. It never ends a turn."),
+                 dict(key="project_memory_file", label="Project memory file", type="path",
+                      default="", help="Blank = MEMORY.md in the workspace."),
+             ]},
         ],
     },
     {
-        "id": "workspace",
-        "title": "Workspace",
-        "subtitle": "Where files and skills are read from.",
-        "fields": [
-            dict(key="file_workspace", label="File workspace", type="path", default="",
-                 help="Confines read/write_local_file to this folder. Blank = unrestricted."),
-            dict(key="skills_dir", label="Skills folder", type="path", default="",
-                 help="Extra folder scanned for Agent Skills. Blank = defaults only."),
+        "id": "tools", "title": "Skills and tools", "icon": "tool",
+        "subtitle": "Extra abilities for the assistant.",
+        "groups": [
+            {"id": "skills", "title": "Skills", "kind": "skills", "label": "Skills",
+             "words": "skills agent skill install catalog", "fields": [
+                 dict(key="skills_dir", label="Skills folder", type="path", default="",
+                      help="An extra folder to scan. Blank = the usual ones."),
+             ]},
+            {"id": "mcp", "title": "MCP servers", "kind": "mcp", "label": "MCP servers",
+             "words": "mcp server stdio external tools", "fields": []},
+            {"id": "websearch", "title": "Web search", "fields": [
+                 dict(key="searxng_url", label="SearXNG URL", type="text", default="",
+                      help="Blank = port 8080 on your model server."),
+                 dict(key="exa_api_key", label="Exa API key", type="password", default="",
+                      help="Blank turns exa_search off."),
+                 dict(key="firecrawl_api_key", label="Firecrawl API key", type="password",
+                      default="", help="Blank turns firecrawl_scrape off."),
+             ]},
         ],
     },
     {
-        "id": "prompt",
-        "title": "System prompt",
-        "subtitle": "The editable SYSTEMPROMPT.md, and what the model actually receives",
-        "kind": "prompt",
-        # Not a form: a full editor, driven by the bridge's
-        # prompt_get/prompt_save/prompt_release/prompt_toggle, which delegate to the
-        # app's own save_prompt_text() contract. This section owns
-        # custom_system_prompt and custom_system_prompt_enabled outright - they are
-        # deliberately absent from Appearance so one setting has one control.
-        "fields": [],
-    },
-    {
-        "id": "skills",
-        "title": "Skills",
-        "subtitle": "Install Agent Skills and choose which ones the model may use.",
-        # `kind` sections carry NO fields. The web UI renders a custom panel and
-        # talks to the bridge; the same schema still drives the nav and the tests.
-        "kind": "skills",
-        "fields": [],
-    },
-    {
-        "id": "mcp",
-        "title": "MCP servers",
-        "subtitle": "External stdio servers whose tools join the permission bar.",
-        "kind": "mcp",
-        "fields": [],
-    },
-    {
-        "id": "tools",
-        "title": "Tools & keys",
-        "subtitle": "Search, scraping and the network guard.",
-        "fields": [
-            dict(key="searxng_url", label="SearXNG URL", type="text", default="",
-                 help="Blank = derive from the server host on port 8080."),
-            dict(key="exa_api_key", label="Exa API key", type="password", default="",
-                 help="Blank disables the exa_search tool."),
-            dict(key="firecrawl_api_key", label="Firecrawl API key", type="password", default="",
-                 help="Blank disables the firecrawl_scrape tool."),
-            dict(key="allow_local_network", label="Allow LAN addresses", type="bool", default=False,
-                 help="Lets fetch_url reach localhost/LAN. Off blocks SSRF-style targets."),
-            dict(key="spellcheck_enabled", label="Spellcheck input", type="bool", default=False,
-                 help="Underline suspected misspellings in the input box (needs pyspellchecker)."),
-            dict(key="shell_allowlist", label="Command allowlist", type="list",
-                         default=[], split_commas=False, sort_entries=False,
-                         help="Commands that skip the permission prompt, one per line as "
-                              "project::prefix - e.g. DeskPilot::git status. A prefix only "
-                              "ever approves a SINGLE command: anything with && | ; > or a "
-                              "line break still asks. An entry naming an interpreter "
-                              "(python, node, powershell) approves arbitrary code, so add "
-                              "those knowingly. Never overrides a tool set to Off."),
-            dict(key="spellcheck_words", label="Spell-check dictionary", type="list",
-                 default=[],
-                 help="Words you added so they stop being flagged - one per line. "
-                      "Right-clicking an underlined word in the message box adds to "
-                      "this same list."),
+        "id": "safety", "title": "Files and safety", "icon": "shield",
+        "subtitle": "What the assistant can reach.",
+        "groups": [
+            {"id": "workspace", "title": "", "fields": [
+                 dict(key="file_workspace", label="File workspace", type="path", default="",
+                      help="Keeps file tools inside this folder. Blank = unrestricted."),
+                 dict(key="allow_local_network", label="Allow LAN addresses", type="bool",
+                      default=False,
+                      help="Lets fetch_url open addresses on this PC and network.",
+                      more="Off blocks web pages from steering the assistant to your router, "
+                           "your other PCs or services on this one."),
+                 dict(key="shell_allowlist", label="Command allowlist", type="list",
+                      default=[], split_commas=False, sort_entries=False,
+                      help="Run without asking. One per line: DeskPilot::git status",
+                      more="Each line is project::prefix. A prefix only ever approves a "
+                           "SINGLE command: anything with && | ; > or a line break still asks. An entry "
+                           "naming an interpreter (python, node, powershell) approves "
+                           "arbitrary code, so add those knowingly. Never overrides a tool set "
+                           "to Off."),
+             ]},
         ],
     },
     {
-        "id": "subagents",
-        "title": "Subagents",
-        "subtitle": ("Extra models a subagent can be pinned to. With none, every "
-                     "child runs on the primary model."),
-        # `kind` sections carry NO fields; the web UI renders a custom panel and
-        # talks to the bridge (same pattern as skills / mcp).
-        "kind": "endpoints",
-        "fields": [],
-    },
-    # v1.2.147: the nine agents (it replaced Batch G's "Agent presets").
-    {
-        "id": "team",
-        "title": "Team",
-        "subtitle": ("Your nine agents. Everything here is optional: an agent with no role does "
-                     "whatever the assistant needs. Give one a role and the assistant picks it "
-                     "for jobs that fit."),
-        "kind": "team",
-        "fields": [],
-    },
-    {
-        "id": "agentteam",
-        "title": "Agent team",
-        "subtitle": "How background agents reach you, and what they share.",
-        "fields": [
-            dict(key="agent_notify", label="Nudge me when an agent needs me", type="bool",
-                 default=True,
-                 help="Flashes DeskPilot on the taskbar (and plays the dialog chime, if that is "
-                      "on) when an agent waits for your OK, looks stuck, or asks a question "
-                      "while auto-wake is off. Only while DeskPilot is not in front; at most "
-                      "once every 20 seconds."),
-            dict(key="agent_max_tokens", label="Agent reply limit", type="int",
-                 default=32768, min=0, unit="tokens",
-                 help="The most one agent reply may use, thinking included. Higher lets an agent "
-                      "think and write more, and can cost more. 0 = the model's own limit. "
-                      "Anything from 1 to 1023 counts as 1024. The reviewers have no limit."),
-            dict(key="agent_team_notes", label="Shared team notes (TEAM_NOTES.md)", type="bool",
-                 default=False,
-                 help="Lets the assistant keep a short notes file of shared conventions (one "
-                      "per project) that every agent is given with its task. Agents read it; "
-                      "only the assistant writes it."),
-            # SOW 2026-12-06 H6. `check` = a live check the window runs as you type (and Save
-            # refuses a value that fails it) - see settings_window.check_folders.
-            dict(key="agents_dir", label="Agents folder", type="path", default="",
-                 check="agent_folders",
-                 help="Where the agents work: each team member (Julie, Shawn, Sydney, ...) gets "
-                      "its own subfolder here and copies the files it works on into it. Pick a "
-                      "folder in your working directory, e.g. ...\\DeskPilot_Working_Directory\\"
-                      "Agents. Blank = a folder inside the app, which a reinstall wipes."),
-            dict(key="deskpilot_source_dir", label="DeskPilot source folder", type="path",
-                 default="", check="agent_folders",
-                 help="Where DeskPilot's own source files are (deskpilot.py, web_main.py, "
-                      "web_ui.html). Agents working on DeskPilot copy from here - never from "
-                      "the running app - and their changes are applied back here. Blank = the "
-                      "running app's own folder."),
-            dict(key="agent_review", label="Review agent work", type="bool", default=True,
-                 help="When an agent finishes changing files, review agents read its changes "
-                      "and report bugs before the assistant is told the work is ready. They "
-                      "only report - they never change anything. Reviewer-<model> runs on the "
-                      "assistant's own model."),
-            dict(key="agent_review_consultant", label="Use the consultant as second reviewer",
-                 type="bool", default=True,
-                 help="Adds a second reviewer on the Consultant model (when one is set up). "
-                      "This SENDS THE CHANGED CODE to the consultant's provider (for example "
-                      "Google or OpenRouter). Off = only the assistant's own model reviews."),
-        ],
-    },
-    {
-        "id": "consultant",
-        "title": "Consultant",
-        "subtitle": "The optional second-opinion model (ask_expert).",
-        "fields": [
-            dict(key="expert_server_url", label="Consultant URL", type="text", default="",
-                 help="Any OpenAI-compatible endpoint. Blank disables ask_expert."),
-            dict(key="expert_api_key", label="Consultant key", type="password", default="",
-                 help="Never reuses the primary API key."),
-            dict(key="expert_model", label="Consultant model", type="text", default="",
-                 refresh="expert_models", suggest="expert_model_history",
-                 help="Use the model list, do not guess. Blank disables ask_expert."),
-        ],
-    },
-    {
-        "id": "appearance",
-        "title": "Appearance",
-        "subtitle": "Font size and voice.",
-        "fields": [
-            dict(key="ui_font_size", label="UI font size", type="int",
-                 default=12, min=8, max=20, unit="px",
-                 help="Base size for the whole interface."),
-            dict(key="chat_font_size", label="Chat font size", type="int",
-                 default=13, min=8, max=24, unit="px",
-                 help="Size of the conversation text only. UI font size scales the rest."),
-            dict(key="notify_sound", label="Chime when a dialog needs you", type="bool",
-                 default=True, store="top",
-                 help="A faint beep if a question, plan approval or permission prompt opens "
-                      "while DeskPilot is minimized or behind another window. Silent when the "
-                      "window is already in front."),
-            # custom_system_prompt / _enabled are NOT fields here. They belong to the
-            # System prompt panel, which edits the real file and writes the persona
-            # back through save_prompt_text(). Leaving a checkbox and a raw textarea
-            # here put two controls on one setting in the same window - they can
-            # disagree on screen and nothing says which one wins.
-            dict(key="tts_enabled", label="Text-to-speech", type="bool", default=False,
-                 help="Speak replies aloud with the local Kokoro voice."),
+        "id": "general", "title": "General", "icon": "sliders",
+        "subtitle": "How DeskPilot looks and sounds.",
+        "groups": [
+            {"id": "text", "title": "Text size", "fields": [
+                 dict(key="ui_font_size", label="UI font size", type="int",
+                      default=12, min=8, max=20, unit="px", help="Everything except the chat."),
+                 dict(key="chat_font_size", label="Chat font size", type="int",
+                      default=13, min=8, max=24, unit="px", help="The conversation only."),
+             ]},
+            {"id": "sound", "title": "Sound", "fields": [
+                 dict(key="notify_sound", label="Chime when a dialog needs you", type="bool",
+                      default=True, store="top",
+                      help="Only while DeskPilot is minimized or behind another window."),
+                 dict(key="tts_enabled", label="Text-to-speech", type="bool", default=False,
+                      help="Speaks replies aloud with the local Kokoro voice."),
+             ]},
+            {"id": "spelling", "title": "Spelling", "fields": [
+                 dict(key="spellcheck_enabled", label="Check spelling as I type", type="bool",
+                      default=False, help="Needs pyspellchecker."),
+                 dict(key="spellcheck_words", label="Your dictionary", type="list", default=[],
+                      help="Words to stop flagging, one per line.",
+                      more="Right-clicking an underlined word in the message box adds to this "
+                           "same list."),
+             ]},
         ],
     },
 ]
+
+# `fields` is the flat list every reader uses; the groups keep only their keys, in order.
+for _sec in SECTIONS:
+    _sec["fields"] = []
+    for _g in _sec["groups"]:
+        _g["keys"] = [_f["key"] for _f in _g["fields"]]
+        for _f in _g.pop("fields"):
+            _f["group"] = _g["id"]
+            _sec["fields"].append(_f)
 
 
 # ── flat lookup helpers ──────────────────────────────────────────────────────
@@ -470,6 +464,8 @@ def build_payload(settings):
                 # A list field is edited as one-entry-per-line text.
                 v = "\n".join(str(x) for x in v)
             values[k] = "" if v is None else v
+            if f.get("panel") and f["type"] == "password":
+                values[k] = ""      # v1.2.156: saved server keys never reach the page
     # Suggestion lists for refreshable fields (previously-used model names). These
     # are deliberately NOT form fields - the user never edits a history list - but the
     # UI needs them so the model dropdown still offers something when the server is

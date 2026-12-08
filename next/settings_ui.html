@@ -5,305 +5,211 @@
 <title>DeskPilot Settings</title>
 <style>
   :root {
+    color-scheme: dark;
     --bg: #16181d; --bg-nav: #1c1f26; --bg-card: #21252e; --bg-input: #2a2f3a;
     --border: #333947; --border-soft: #2b3038;
-    --text: #e6e9ef; --text-dim: #9aa3b2; --text-mute: #6b7484;
+    --text: #e6e9ef; --text-dim: #a3acba; --text-mute: #8f98a8;
     --accent: #3b82f6; --accent-dim: #2563eb;
-    --ok: #22c55e; --danger: #ef4444; --warn: #f59e0b;
+    --ok: #22c55e; --danger: #f87171; --warn: #f59e0b;
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; scrollbar-color: #444b5a transparent; }
   html, body { margin: 0; height: 100%; }
-  body {
-    background: var(--bg); color: var(--text);
-    font: 13px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif;
-    overflow: hidden;
-  }
+  body { background: var(--bg); color: var(--text); overflow: hidden;
+         font: 13px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .hidden { display: none !important; }
+  .grow { flex: 1; }
   #app { display: flex; height: 100vh; }
 
-  /* ── nav ───────────────────────────────────────────────────── */
-  nav {
-    width: 220px; flex: 0 0 220px; display: flex; flex-direction: column;
-    background: var(--bg-nav); border-right: 1px solid var(--border);
-  }
-  .nav-title {
-    padding: 16px 18px 10px; font-size: 12px; font-weight: 600;
-    letter-spacing: .08em; text-transform: uppercase; color: var(--text-mute);
-  }
-  #search {
-    margin: 0 14px 12px; padding: 7px 10px; border-radius: 6px;
-    background: var(--bg-input); border: 1px solid var(--border);
-    color: var(--text); font-size: 12px; outline: none;
-  }
-  #search:focus { border-color: var(--accent); }
-  #navlist { flex: 1; overflow-y: auto; padding: 0 10px 10px; }
-  .nav-item {
-    display: flex; align-items: center; justify-content: space-between;
-    width: 100%; padding: 8px 10px; margin-bottom: 3px; border-radius: 6px;
-    background: none; border: none; color: var(--text-dim);
-    font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
-  }
+  /* side list */
+  nav { width: 196px; flex: 0 0 196px; display: flex; flex-direction: column;
+        background: var(--bg-nav); border-right: 1px solid var(--border-soft); padding: 14px 10px; }
+  #search { margin: 0 0 12px; }
+  #navlist { flex: 1; overflow-y: auto; }
+  .nav-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px;
+              margin-bottom: 2px; border-radius: 7px; background: none; border: none;
+              color: var(--text-dim); text-align: left; cursor: pointer; }
+  .nav-item svg { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor;
+                  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
   .nav-item:hover { background: #262a33; color: var(--text); }
-  .nav-item.active { background: var(--accent-dim); color: #fff; }
-  .nav-item .dot { width: 6px; height: 6px; border-radius: 50%; background: transparent; }
+  .nav-item.active { background: #24334f; color: #fff; }
+  .nav-item .dot { width: 7px; height: 7px; border-radius: 50%; margin-left: auto; }
+  .nav-item.unsaved .dot { background: var(--warn); }
   .nav-item.has-error .dot { background: var(--danger); }
-  .navfoot {
-    padding: 10px 18px 14px; font-size: 11px; color: var(--text-mute);
-    border-top: 1px solid var(--border-soft);
-  }
 
-  /* ── main ──────────────────────────────────────────────────── */
-  main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  #content { flex: 1; overflow-y: auto; padding: 24px 30px 30px; }
-  .sec-head { margin-bottom: 20px; }
-  .sec-head h1 { margin: 0 0 4px; font-size: 19px; font-weight: 600; }
-  .sec-head p { margin: 0; font-size: 12.5px; color: var(--text-dim); }
+  /* page */
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+  #content { flex: 1; overflow-y: auto; padding: 22px 28px 40px; }
+  #content > * { max-width: 760px; }
+  .sec-head { margin-bottom: 18px; }
+  .sec-head h1 { margin: 0 0 3px; font-size: 20px; font-weight: 600; }
+  .sec-head p { margin: 0; color: var(--text-dim); }
+  .group { margin-bottom: 24px; scroll-margin-top: 14px; }
+  .group-head { display: flex; align-items: center; gap: 10px; margin: 0 2px 8px; }
+  .group-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .group-head p { margin: 1px 0 0; font-size: 12px; color: var(--text-mute); }
+  .card { background: var(--bg-card); border: 1px solid var(--border-soft); border-radius: 10px; }
+  details.group > summary { cursor: pointer; padding: 9px 2px; font-weight: 600; font-size: 14px; }
+  details.group > summary span { font-weight: 400; font-size: 12px; color: var(--text-mute); margin-left: 6px; }
 
-  .field {
-    max-width: 620px; margin-bottom: 16px; padding: 12px 14px;
-    background: var(--bg-card); border: 1px solid var(--border-soft);
-    border-radius: 8px;
-  }
-  .field label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 6px; }
-  .field label .unit { font-weight: 400; color: var(--text-mute); margin-left: 6px; }
-  .field input[type=text], .field input[type=password], .field textarea {
-    width: 100%; padding: 8px 10px; border-radius: 6px;
-    background: var(--bg-input); border: 1px solid var(--border);
-    color: var(--text); font: inherit; font-size: 13px; outline: none;
-  }
-  .field textarea { min-height: 90px; resize: vertical; }
-  .field input:focus, .field textarea:focus { border-color: var(--accent); }
-  .field input.err, .field textarea.err { border-color: var(--danger); }
-  .field .help { margin-top: 6px; font-size: 11.5px; color: var(--text-mute); }
-  .field-error { margin-top: 6px; font-size: 11.5px; color: var(--danger); }
-  /* Server feedback under a refreshable name field (which models are loaded, etc).
-     Dimmer than .help because it is transient server state, not a permanent hint. */
-  .model-note { margin-top: 6px; font-size: 11.5px; color: var(--text-dim); }
-  /* SOW H6: the live check under an agent folder field */
-  .folder-check { margin-top: 6px; font-size: 11.5px; color: var(--text-dim); }
+  /* one setting = one row */
+  .field { padding: 11px 14px; }
+  .field + .field, .line + .line, .line + .field, .field + .line, .form { border-top: 1px solid var(--border-soft); }
+  .form + .line { border-top: 1px solid var(--border-soft); }
+  .fr { display: flex; align-items: center; gap: 16px; }
+  .ft { flex: 1; min-width: 0; }
+  .fl { font-weight: 500; }
+  .help { font-size: 12px; color: var(--text-mute); }
+  .q { width: 17px; height: 17px; margin-left: 6px; padding: 0; border-radius: 50%; font-size: 11px;
+       line-height: 15px; background: none; border: 1px solid var(--border); color: var(--text-mute); cursor: pointer; }
+  .q:hover, .q[aria-expanded=true] { color: #fff; border-color: var(--accent); }
+  .more { margin-top: 8px; padding: 8px 10px; font-size: 12px; color: var(--text-dim);
+          background: var(--bg); border-radius: 7px; }
+  .fc { display: flex; align-items: center; gap: 8px; justify-content: flex-end; flex: 0 1 auto; max-width: 60%; }
+  .fc .unit { font-size: 12px; color: var(--text-mute); }
+  .fc input.num { width: 92px; text-align: right; }
+  .fc input.txt { width: 240px; }
+  .wide { margin-top: 8px; }
+  input[type=text], input[type=password], select, textarea {
+    min-width: 0; padding: 7px 10px; border-radius: 7px; background: var(--bg-input);
+    border: 1px solid var(--border); color: var(--text); }
+  input[type=text], input[type=password], textarea { width: 100%; }
+  ::placeholder { color: var(--text-mute); }
+  textarea { min-height: 84px; resize: vertical; display: block; }
+  input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+  input.err, textarea.err { border-color: var(--danger) !important; }
+  input[type=checkbox] { accent-color: var(--accent); }
+  .field-error { margin-top: 5px; font-size: 12px; color: var(--danger); }
+  .field-error:empty { display: none; }
+  .folder-check { margin-top: 5px; font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
   .folder-check.good { color: var(--ok); }
   .folder-check.bad { color: var(--danger); }
-  /* Probe evidence: monospace and scrollable, because alignment in the report is
-     meaningful and it is routinely 40+ lines long. */
-  .probe-out { margin-top: 8px; padding: 10px 12px; max-height: 320px; overflow: auto;
-               font-family: Consolas, "Courier New", monospace; font-size: 11.5px;
-               white-space: pre; color: var(--text-dim);
-               background: var(--bg-input); border: 1px solid var(--border-soft);
-               border-radius: 6px; }
-
-  .toggle-row { display: flex; align-items: center; }
-  .switch { position: relative; display: inline-block; width: 40px; height: 22px; }
-  .switch input { opacity: 0; width: 0; height: 0; }
-  .slider {
-    position: absolute; inset: 0; background: #3a404c; border-radius: 11px;
-    transition: background .15s; cursor: pointer;
-  }
-  .slider::before {
-    content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px;
-    background: #e6e9ef; border-radius: 50%; transition: transform .15s;
-  }
+  .flash { font-size: 12px; color: var(--ok); }
+  .probe-out { margin: 8px 0 0; padding: 10px 12px; max-height: 320px; overflow: auto;
+               font: 12px/1.5 Consolas, "Courier New", monospace; white-space: pre;
+               color: var(--text-dim); background: var(--bg); border-radius: 7px; }
+  .switch { position: relative; display: inline-block; width: 38px; height: 22px; flex: none; }
+  .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; z-index: 1; }
+  .slider { position: absolute; inset: 0; background: #434a58; border-radius: 11px; transition: background .15s; }
+  .slider::before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px;
+                    background: #fff; border-radius: 50%; transition: transform .15s; }
   .switch input:checked + .slider { background: var(--accent); }
-  .switch input:checked + .slider::before { transform: translateX(18px); }
-
+  .switch input:checked + .slider::before { transform: translateX(16px); }
+  .switch input:focus-visible + .slider { outline: 2px solid var(--accent); outline-offset: 2px; }
   .path-row { display: flex; gap: 8px; }
-  .path-row input { flex: 1; }
-  .btn {
-    padding: 7px 12px; border-radius: 6px; border: 1px solid var(--border);
-    background: var(--bg-input); color: var(--text); font: inherit;
-    font-size: 12px; cursor: pointer; white-space: nowrap;
-  }
-  .btn:hover { background: #333947; }
+  .btn { padding: 6px 12px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-input);
+         cursor: pointer; white-space: nowrap; font-size: 12.5px; }
+  .btn:hover { background: #363d4b; }
   .btn.primary { background: var(--accent-dim); border-color: var(--accent-dim); color: #fff; }
-  .btn.primary:hover { background: var(--accent); }
-  .btn.danger { color: var(--danger); border-color: #4a2b2b; }
+  .btn.primary:hover { background: #1d4ed8; }
+  .btn.danger { color: var(--danger); }
   .btn:disabled { opacity: .45; cursor: default; }
 
-  .reveal {
-    background: none; border: none; color: var(--text-mute);
-    cursor: pointer; font-size: 11.5px; padding: 0; margin-top: 5px;
-  }
-  .reveal:hover { color: var(--accent); }
+  /* list lines: connections, agents, extra models, servers, skills */
+  .line, .row { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
+  .row + .row { border-top: 1px solid var(--border-soft); }
+  .line .body, .row .body { flex: 1; min-width: 0; }
+  .name { font-weight: 500; overflow-wrap: anywhere; }
+  .desc, .meta { font-size: 12px; color: var(--text-mute); overflow-wrap: anywhere; }
+  .inuse { color: var(--ok); font-size: 12.5px; white-space: nowrap; }
+  .now { display: flex; align-items: center; gap: 14px; padding: 14px 16px; margin-bottom: 20px;
+         background: #1b2a26; border: 1px solid #28493b; border-radius: 10px; }
+  .now .name { font-size: 15px; }
+  .state { font-size: 12px; margin-top: 3px; color: var(--text-dim); }
+  .state.ok { color: var(--ok); }
+  .state.bad { color: var(--warn); }
+  .menu { position: relative; }
+  .menu > summary { list-style: none; cursor: pointer; padding: 4px 9px; border-radius: 7px; color: var(--text-dim); }
+  .menu > summary::-webkit-details-marker { display: none; }
+  .menu > summary:hover { background: var(--bg-input); }
+  .menu > div { position: absolute; right: 0; top: 30px; z-index: 5; display: grid; padding: 5px;
+                background: var(--bg-nav); border: 1px solid var(--border); border-radius: 8px; }
+  .menu > div button { background: none; border: 0; padding: 7px 16px; text-align: left; border-radius: 5px; cursor: pointer; }
+  .menu > div button:hover { background: var(--bg-input); }
+  .form { padding: 14px; display: grid; gap: 10px; background: #1d2129; }
+  .form:last-child { border-radius: 0 0 10px 10px; }
+  .form .f { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 4px 12px; align-items: center; }
+  .form .f > .help, .form .f > .field-error, .form .f > .under { grid-column: 2; margin: 0; }
+  .form .under:empty { display: none; }
+  .form-actions { display: flex; gap: 8px; align-items: center; }
+  .form summary { cursor: pointer; color: var(--text-dim); }
+  .form details[open] > summary { margin-bottom: 10px; }
+  .form details > .f { margin-bottom: 8px; }
+  .team-member + .team-member { border-top: 1px solid var(--border-soft); }
+  .team-line { display: grid; grid-template-columns: 70px minmax(0, 1fr) 160px auto; }
+  .team-line select { width: 100%; }
+  .team-line .role { color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  /* ── footer ───────────────────────────────────────────────── */
-  footer {
-    display: flex; align-items: center; gap: 10px;
-    padding: 12px 28px; border-top: 1px solid var(--border);
-    background: var(--bg-nav);
-  }
-  #status { flex: 1; font-size: 12px; color: var(--text-dim); min-height: 16px; }
-  #status.ok { color: var(--ok); }
-  #status.bad { color: var(--danger); }
+  /* save bar and messages */
+  footer { display: flex; align-items: center; gap: 10px; padding: 11px 28px;
+           border-top: 1px solid var(--border); background: var(--bg-nav); }
+  #unsaved-text { flex: 1; color: var(--warn); }
+  #status { position: absolute; right: 24px; top: 16px; z-index: 60; max-width: 420px; padding: 9px 14px;
+            background: #2b313d; border: 1px solid var(--border); border-radius: 8px; }
+  #status:empty, #status.gone { display: none; }
+  #status.ok { border-color: #2c6b47; }
+  #status.bad { border-color: #8a4040; }
 
-  /* search results mode */
-  .hidden { display: none; }
-  .search-hit { margin-bottom: 16px; max-width: 620px; }
-  .search-hit .where {
-    font-size: 11px; color: var(--text-mute);
-    text-transform: uppercase; letter-spacing: .06em; margin-bottom: 3px;
-  }
-
-  /* ── panels (skills / mcp) ────────────────────────────────── */
-  .panel { max-width: 760px; }
-  .panel-toolbar {
-    display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
-    flex-wrap: wrap;
-  }
-  .panel-toolbar .grow { flex: 1; }
-  .panel-toolbar input[type=text] {
-    flex: 1; min-width: 140px; padding: 7px 10px; border-radius: 6px;
-    background: var(--bg-input); border: 1px solid var(--border);
-    color: var(--text); font: inherit; font-size: 12.5px; outline: none;
-  }
-  .panel-toolbar input[type=text]:focus { border-color: var(--accent); }
-  .hint { font-size: 11.5px; color: var(--text-mute); margin-bottom: 12px; }
+  /* prompt editor, skills catalog, model browser */
+  .panel-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .panel-toolbar input[type=text] { flex: 1; min-width: 120px; }
+  .hint { font-size: 12px; color: var(--text-mute); margin-bottom: 10px; overflow-wrap: anywhere; }
   .hint.warn { color: var(--warn); }
-
-  /* system prompt editor */
-  .prompt-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
-  .prompt-tabs button {
-    background: var(--bg-card); color: var(--text-dim); border: 1px solid var(--border);
-    border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer;
-  }
-  /* The old .on state was --bg-input on --bg-card: a 9-level grey step that read as
-     "nothing happened". Fill it with the accent instead - the active view is now obvious
-     at a glance, and aria-pressed carries the same fact for assistive tech. */
-  .prompt-tabs button.on { background: var(--accent-dim); color: #fff;
-                           border-color: var(--accent); font-weight: 600; }
-  .prompt-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  textarea.prompt-body {
-    width: 100%; min-height: 380px; resize: vertical;
-    background: var(--bg-input); color: var(--text); border: 1px solid var(--border);
-    border-radius: 8px; padding: 10px 12px; font: 12px/1.5 Consolas, monospace;
-    /* pre-wrap, not pre: this is markdown prose, not code. With `pre` every long
-       line (the workspace path, the memory index rows) ran off the right edge
-       behind a horizontal scrollbar. `anywhere` so an unbroken path still breaks
-       rather than forcing the box wide. */
-    white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto;
-  }
-  textarea.prompt-body:focus { outline: none; border-color: var(--accent); }
-  textarea.prompt-body[readonly] { color: var(--text-dim); background: var(--bg-card); }
-
-  /* "As sent" as read-only DIVs, one per region. A textarea cannot be styled per span, which
-     is why every section used to run together into one wall of identical text. */
-  .prompt-sent { width: 100%; min-height: 380px; max-height: 62vh; overflow-y: auto;
-    background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px;
-    font: 12px/1.5 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .sp-seg { padding: 10px 12px; border-left: 3px solid transparent; }
-  .sp-seg + .sp-seg { border-top: 1px solid var(--border); }
-  .sp-app  { background: var(--bg-card); border-left-color: var(--accent-dim); }
-  .sp-yours { background: transparent; border-left-color: var(--ok); }
-  .sp-tag { display: block; font-size: 10.5px; letter-spacing: .4px; text-transform: uppercase;
-    color: var(--text-mute); margin-bottom: 6px; }
-  .sp-tag b { color: var(--text-dim); font-weight: 600; }
-
-  /* the custom prompt box */
-  .persona-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px;
-    margin: 0 0 12px 0; background: var(--bg-card); }
-  .persona-box h4 { margin: 0 0 4px 0; font-size: 13px; }
-  textarea.persona-body { width: 100%; min-height: 150px; resize: vertical; margin-top: 8px;
-    background: var(--bg-input); color: var(--text); border: 1px solid var(--border);
-    border-radius: 8px; padding: 10px 12px; font: 12px/1.5 Consolas, monospace;
-    white-space: pre-wrap; overflow-wrap: anywhere; }
-  textarea.persona-body:focus { outline: none; border-color: var(--accent); }
-  .persona-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
-  .send-toggle { display: inline-flex; align-items: center; gap: 7px; font-size: 12px;
-    color: var(--text); cursor: pointer; user-select: none; }
-  .send-toggle input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
-  .persona-box.off textarea.persona-body { opacity: .55; }
-  /* modal overlay - used by the Add skills catalog picker */
-  .modal-scrim {
-    position: fixed; inset: 0; z-index: 50;
-    background: rgba(8, 9, 12, .62);
-    display: flex; align-items: center; justify-content: center;
-    padding: 24px;
-  }
-  .modal {
-    background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
-    width: min(880px, 100%); max-height: 100%; overflow-y: auto;
-    padding: 18px 20px; box-shadow: 0 18px 48px rgba(0, 0, 0, .5);
-  }
-  .prompt-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px;
-                 font-size: 11.5px; color: var(--text-mute); }
-  .prompt-msg { margin-top: 10px; font-size: 12px; white-space: pre-wrap;
-                border-left: 3px solid var(--border); padding: 6px 10px; }
-  .prompt-msg.ok  { border-left-color: var(--ok); color: var(--text-dim); }
-  .prompt-msg.bad { border-left-color: var(--danger); color: var(--warn); }
-
-  .row {
-    display: flex; align-items: flex-start; gap: 10px;
-    padding: 10px 12px; margin-bottom: 8px;
-    background: var(--bg-card); border: 1px solid var(--border-soft);
-    border-radius: 8px;
-  }
-  .row .body { flex: 1; min-width: 0; }
-  .row .name { font-size: 12.5px; font-weight: 600; }
-  .row .desc { font-size: 11.5px; color: var(--text-dim); margin-top: 2px; }
-  .row .meta { font-size: 11px; color: var(--text-mute); margin-top: 4px;
-               font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
-  .row .actions { display: flex; gap: 6px; align-items: center; }
-  .tag {
-    font-size: 10.5px; padding: 2px 7px; border-radius: 10px;
-    background: #2b3038; color: var(--text-dim); white-space: nowrap;
-  }
+  .hint summary { cursor: pointer; }
+  .notice { padding: 10px 12px; margin-bottom: 14px; border: 1px solid #6b5320; border-radius: 8px;
+            background: rgba(184, 134, 11, .10); font-size: 12px; color: var(--text-dim); }
+  .notice strong { color: var(--text); display: block; }
+  .empty { padding: 16px; color: var(--text-mute); text-align: center; }
+  .scroll-list { max-height: 420px; overflow-y: auto; }
+  .tag { font-size: 11px; padding: 2px 7px; border-radius: 10px; background: #2b3038; color: var(--text-dim); white-space: nowrap; }
   .tag.ok { background: #1c3b2a; color: var(--ok); }
   .tag.off { background: #3a2b2b; color: var(--warn); }
-
-  .empty {
-    padding: 18px; border: 1px dashed var(--border); border-radius: 8px;
-    color: var(--text-mute); font-size: 12.5px; text-align: center;
-  }
-
-  /* add-server form */
-  .form-grid { display: grid; gap: 10px; margin-bottom: 12px; }
-  .form-grid .field { margin: 0; }
-  .form-actions { display: flex; gap: 8px; }
-
-  .scroll-list { max-height: 420px; overflow-y: auto; padding-right: 4px; }
-
-/* ── connection panel ────────────────────────────────────────────────
-   Compact rows, because the previous layout stacked seven full-width field
-   cards plus three separate bars and pushed its own controls below the fold -
-   the Save-as-profile button was never visible, which read as "profiles are
-   not saving". One row per decision, controls beside what they act on. */
-.conn-row { display: flex; gap: 8px; align-items: center; margin: 0 0 8px 0; }
-.conn-row select { flex: 1; min-width: 0; }
-.conn-row .btn { flex: 0 0 auto; }
-.conn-hint { color: var(--text-dim); font-size: calc(var(--fs) * 11.5 / 13);
-             margin: -2px 0 14px 2px; }
-.conn-check { display: flex; align-items: center; gap: 7px; flex: 0 0 auto;
-              cursor: pointer; user-select: none; }
-.conn-check span { white-space: nowrap; }
-.or-row { border-top: 1px solid var(--border); padding-top: 10px; }
-.conn-paste { margin: 0 0 10px 0; }
-.conn-paste textarea { width: 100%; resize: vertical;
-                       font-family: "Cascadia Mono", Consolas, monospace;
-                       font-size: calc(var(--fs) * 11.5 / 13); }
-.conn-save { display: flex; gap: 8px; align-items: center; margin-top: 6px;
-             padding-top: 12px; border-top: 1px solid var(--border); }
-.conn-save input { flex: 1; min-width: 0; }
-.conn-save .btn { flex: 0 0 auto; }
-/* Advisory warning row. Amber, not red: these are legal settings, not errors. */
-.conn-warn { margin: 0 0 14px 0; padding: 10px 12px; border-radius: 6px;
-             border: 1px solid var(--warning, #b8860b);
-             background: rgba(184, 134, 11, 0.10);
-             font-size: calc(var(--fs) * 11.5 / 13); line-height: 1.45; }
-.conn-warn strong { display: block; margin-bottom: 4px; }
-.conn-warn div { color: var(--text-dim); }
+  .actions { display: flex; gap: 8px; align-items: center; }
+  .prompt-tabs { display: flex; gap: 6px; margin-bottom: 10px; align-items: center; }
+  .prompt-tabs button { background: var(--bg-card); color: var(--text-dim); border: 1px solid var(--border);
+                        border-radius: 7px; padding: 5px 12px; cursor: pointer; }
+  .prompt-tabs button.on { background: var(--accent-dim); color: #fff; border-color: var(--accent); }
+  textarea.prompt-body, .prompt-sent { min-height: 340px; font: 12px/1.5 Consolas, monospace;
+    white-space: pre-wrap; overflow-wrap: anywhere; }
+  .prompt-sent { max-height: 62vh; overflow-y: auto; background: var(--bg-input);
+                 border: 1px solid var(--border); border-radius: 8px; }
+  .sp-seg { padding: 10px 12px; border-left: 3px solid transparent; }
+  .sp-seg + .sp-seg { border-top: 1px solid var(--border); }
+  .sp-app { background: var(--bg-card); border-left-color: var(--accent-dim); }
+  .sp-yours { border-left-color: var(--ok); }
+  .sp-tag { display: block; font-size: 11px; color: var(--text-mute); margin-bottom: 6px; }
+  .persona-box { padding: 14px; margin-bottom: 18px; background: var(--bg-card);
+                 border: 1px solid var(--border-soft); border-radius: 10px; }
+  .persona-box h4 { margin: 0 0 4px; font-size: 14px; }
+  textarea.persona-body { min-height: 130px; margin-top: 8px; font: 12px/1.5 Consolas, monospace; }
+  .persona-box.off textarea.persona-body { opacity: .6; }
+  .persona-foot, .prompt-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+  .send-toggle { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+  .prompt-msg { margin-top: 10px; white-space: pre-wrap; border-left: 3px solid var(--border); padding: 6px 10px; }
+  .prompt-msg.ok { border-left-color: var(--ok); }
+  .prompt-msg.bad { border-left-color: var(--danger); color: var(--warn); }
+  .modal-scrim { position: fixed; inset: 0; z-index: 50; background: rgba(8, 9, 12, .62);
+                 display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .modal { background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
+           width: min(820px, 100%); max-height: 100%; overflow-y: auto; padding: 18px 20px; }
+  .modal.ask { width: min(430px, 100%); }
+  .modal.ask h1 { margin: 0 0 6px; font-size: 16px; }
+  .modal.ask p { margin: 0 0 16px; color: var(--text-dim); }
 </style>
 </head>
 <body>
 <div id="app">
-  <nav>
-    <div class="nav-title">Settings</div>
-    <input id="search" type="text" placeholder="Filter settings…" autocomplete="off">
+  <nav aria-label="Settings pages">
+    <input id="search" type="text" placeholder="Search settings" aria-label="Search settings" autocomplete="off">
     <div id="navlist"></div>
-    <div class="navfoot" id="navfoot"></div>
   </nav>
   <main>
     <div id="content"></div>
-    <footer>
-      <span id="status"></span>
-      <button class="btn" id="btn-test">Test connection</button>
-      <button class="btn" id="btn-cancel">Cancel</button>
+    <div id="status" role="status"></div>
+    <footer id="savebar" class="hidden">
+      <span id="unsaved-text"></span>
+      <button class="btn" id="btn-discard">Discard</button>
       <button class="btn primary" id="btn-save">Save</button>
     </footer>
   </main>
@@ -312,315 +218,300 @@
 <script>
 const PAYLOAD = __PAYLOAD__;
 
+/* v1.2.156. How saving works, everywhere in this window:
+   - switches and dropdowns save at once, and only their own key;
+   - anything typed waits. Form rows live in state.values (saved copy in state.saved); every other
+     form is a DRAFT in state.drafts, so redrawing a page or changing pages never loses text;
+   - unsaved() lists what is waiting. It drives the Save bar, the dots and the close question. */
 const state = {
   sections: PAYLOAD.sections,
   values: { ...PAYLOAD.values },
+  saved: { ...PAYLOAD.values },
   errors: {},
-  /* Live /models results per refreshable field: {ids, loaded, note}. Populated by
-     refreshField(); the open-time silent pass fills model_name so a stale name is
-     auto-corrected to the single loaded model, as the Tk dialog did. */
-  models: {},
-  /* Verify parameters output, kept out of the DOM so re-rendering the section does
-     not discard evidence the user is still reading. */
-  probe: null,
-  /* The saved connection profile currently being EDITED: {name, kind} or null.
-     Held here rather than in the DOM because the panel re-renders on every change,
-     and losing it would silently turn "Update this profile" back into "save a new
-     one" - which is the duplicate-creating failure this exists to prevent. */
-  editing: null,
+  drafts: {},
+  open: {},                 // folded groups and long help the user opened
+  probe: null,              // Verify parameters output, kept across redraws
   active: PAYLOAD.sections[0].id,
   filter: "",
-  // panel caches, so switching nav tabs does not re-download anything
-  skills: null,
-  skillsFolders: [],
-  catalog: null,
-  catalogLive: false,
-  mcp: null,
-  mcpMax: 8,
-  // The prompt editor keeps its buffer in state, NOT in the DOM: switching nav
-  // tabs must not lose an edit in progress. `disk` is the baseline the app
-  // compares against on save (the lost-update guard), `buf` is what is typed.
-  prompt: null,
-  promptBuf: null,
-  promptDisk: "",
-  promptView: "file",
-  promptMsg: null,
+  conns: null, test: null, connModels: null, consultOpen: false,
+  team: null, endpoints: null,
+  skills: null, skillsFolders: [], catalog: null, catalogLive: false,
+  mcp: null, mcpMax: 8,
+  // The prompt editor: `disk` is the baseline the app compares against on save.
+  prompt: null, promptBuf: null, promptDisk: "", promptView: "file", promptMsg: null, promptPersona: null,
 };
 
 const el = (id) => document.getElementById(id);
 const content = el("content");
+const api = () => window.pywebview.api;
+const FIELD = {};
+for (const s of state.sections) for (const f of s.fields) FIELD[f.key] = Object.assign(f, { page: s.id });
 
-/* ── nav ──────────────────────────────────────────────────── */
+const ICONS = {
+  plug: "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4",
+  users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M3 20a6 6 0 0 1 12 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.5",
+  file: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+  chat: "M4 5h16v11H10l-5 4v-4H4z",
+  tool: "M20 7a5 5 0 0 1-6.5 5.5L7 19a2.1 2.1 0 0 1-3-3l6.500-6.500A5 5 0 0 1 16 3l-3 3 1 4 4-1z",
+  shield: "M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6zM9 12l2 2 4-4",
+  sliders: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
+};
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+let statusTimer = null;
+function setStatus(msg, kind) {
+  const s = el("status");
+  s.textContent = msg || "";
+  s.className = kind || "";
+  clearTimeout(statusTimer);
+  if (msg) statusTimer = setTimeout(() => s.classList.add("gone"), kind === "bad" ? 12000 : 4000);
+}
+
+/* A question with buttons. Resolves to the clicked button's id, or "" for Esc / a click outside. */
+function ask(title, text, buttons) {
+  return new Promise((done) => {
+    const scrim = document.createElement("div");
+    scrim.className = "modal-scrim";
+    scrim.innerHTML = `<div class="modal ask" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+      <h1>${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p><div class="form-actions">
+      ${buttons.map(b => `<button class="btn ${b.kind || ""}" data-ask="${b.id}">${escapeHtml(b.label)}</button>`).join("")}</div></div>`;
+    const end = (v) => { scrim.remove(); document.removeEventListener("keydown", key, true); done(v); };
+    const key = (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); end(""); }
+      if (e.key === "Tab") {                       /* stay inside the question */
+        const b = [...scrim.querySelectorAll("button")], i = b.indexOf(document.activeElement);
+        e.preventDefault();
+        b[(i + (e.shiftKey ? b.length - 1 : 1)) % b.length].focus();
+      }
+    };
+    document.addEventListener("keydown", key, true);
+    scrim.onclick = (e) => {
+      if (e.target === scrim) end("");
+      else if (e.target.dataset.ask !== undefined) end(e.target.dataset.ask);
+    };
+    document.body.appendChild(scrim);
+    scrim.querySelector("button").focus();
+  });
+}
+
+/* ── what is waiting to be saved ──────────────────────────── */
+function dirtyKeys() {
+  return Object.keys(FIELD).filter(k => !FIELD[k].panel && FIELD[k].type !== "probe"
+    && String(state.values[k] ?? "") !== String(state.saved[k] ?? ""));
+}
+const draftDirty = (d) => JSON.stringify(d.v) !== JSON.stringify(d.orig);
+const promptDirty = () => state.promptBuf !== null && state.promptBuf !== state.promptDisk;
+const personaDirty = () => !!state.prompt && state.promptPersona !== null
+  && state.promptPersona !== (state.prompt.persona || "");
+
+function unsaved() {
+  const pages = new Set(dirtyKeys().map(k => FIELD[k].page));
+  for (const d of Object.values(state.drafts)) if (draftDirty(d)) pages.add(d.page);
+  if (promptDirty() || personaDirty()) pages.add("prompt");
+  return state.sections.filter(s => pages.has(s.id));
+}
+
+let toldUnsaved = false;
+function touch() {
+  const list = unsaved(), any = list.length > 0;
+  el("savebar").classList.toggle("hidden", !any);
+  el("unsaved-text").textContent = any ? "Unsaved changes: " + list.map(s => s.title).join(", ") : "";
+  document.querySelectorAll(".nav-item").forEach(b =>
+    b.classList.toggle("unsaved", list.some(s => s.id === b.dataset.page)));
+  if (any !== toldUnsaved) {
+    toldUnsaved = any;
+    try { Promise.resolve(api().set_unsaved(any)).catch(() => {}); } catch (e) { toldUnsaved = !any; }
+  }
+}
+
+/* drafts */
+function openDraft(id, page, v, meta) {
+  state.drafts[id] = { page, v: { ...v }, orig: { ...v }, meta: meta || {}, errors: {} };
+  return state.drafts[id];
+}
+function bindDraft(host, id) {
+  const d = state.drafts[id];
+  host.querySelectorAll("[data-d]").forEach((inp) => {
+    const k = inp.dataset.d, box = inp.type === "checkbox";
+    if (box) inp.checked = !!d.v[k]; else inp.value = d.v[k] ?? "";
+    inp.classList.toggle("err", !!d.errors[k]);
+    inp.addEventListener("input", () => {
+      d.v[k] = box ? inp.checked : inp.value;
+      delete d.errors[k];
+      inp.classList.remove("err");
+      const e = host.querySelector(`[data-err="${k}"]`);
+      if (e) e.textContent = "";
+      touch();
+    });
+  });
+  host.querySelectorAll("[data-err]").forEach(e => { e.textContent = d.errors[e.dataset.err] || ""; });
+}
+const errLine = (k) => `<div class="field-error" data-err="${k}"></div>`;
+
+const SAVERS = {
+  conn: (d) => api().connection_save(d.meta.old, d.v, !!d.v.clear_key, !!d.meta.current),
+  consult: (d) => api().consultant_set("custom", d.v, !!d.v.clear_key),
+  ep: (d) => d.meta.old
+    ? api().endpoint_update(d.meta.old, d.v.name, d.v.server_url, d.v.api_key, d.v.model, d.v.context_window, !!d.v.clear_key)
+    : api().endpoint_add(d.v.name, d.v.server_url, d.v.api_key, d.v.model, d.v.context_window),
+  mcp: (d) => api().mcp_add(d.v.name, d.v.command, d.v.args, d.v.env),
+  team: (d) => api().team_save(d.meta.name, d.v.role, d.meta.row.endpoint, d.v.instructions),
+};
+
+async function saveDraft(id) {
+  const d = state.drafts[id], kind = id.split(":")[0];
+  if (!d || d.busy) return false;
+  d.busy = true;
+  let res;
+  try { res = await SAVERS[kind](d); }
+  catch (e) { res = { ok: false, message: "Could not reach the app: " + e }; }
+  d.busy = false;
+  if (!res || !res.ok) {
+    d.errors = (res && res.errors) || { _: (res && (res.error || res.message)) || "Could not save" };
+    state.active = d.page;
+    state.filter = ""; el("search").value = "";
+    render();
+    setStatus("Not saved: " + Object.values(d.errors)[0], "bad");
+    return false;
+  }
+  if (state.drafts[id] === d) delete state.drafts[id];
+  if (kind === "conn" || kind === "consult") {
+    state.conns = res; state.team = null;
+    if (kind === "consult") state.consultOpen = false; else state.connModels = null;
+  }
+  if (kind === "ep") { state.endpoints = res; state.team = null; }
+  if (kind === "mcp") state.mcp = res.servers || [];
+  if (kind === "team") Object.assign(d.meta.row, { role: d.v.role.trim(), instructions: d.v.instructions.trim() });
+  render();
+  if (kind === "conn" && (d.meta.current || d.meta.active)) testNow();
+  setStatus(res.message || "Saved", "ok");
+  return true;
+}
+
+async function saveFields() {
+  const keys = dirtyKeys();
+  if (!keys.length) return true;
+  const sent = {};
+  for (const k of keys) sent[k] = state.values[k];
+  let res;
+  try { res = await api().save(sent); }
+  catch (e) { res = { ok: false, errors: { _: "Could not reach the app: " + e } }; }
+  if (!res || !res.ok) {
+    state.errors = (res && res.errors) || {};
+    const first = Object.keys(state.errors).find(k => FIELD[k]);
+    if (first) {
+      state.active = FIELD[first].page;
+      state.open["g-" + FIELD[first].group] = true;
+      state.filter = ""; el("search").value = "";
+    }
+    render();
+    const wrap = first && content.querySelector(`[data-key="${first}"]`);
+    if (wrap) wrap.scrollIntoView({ block: "center" });
+    setStatus(first ? "Not saved. Fix the field marked in red." : (state.errors._ || "Could not save"), "bad");
+    return false;
+  }
+  state.errors = {};
+  const got = res.values || {};
+  for (const k of keys) {
+    const now = k in got ? got[k] : sent[k];
+    if (state.values[k] === sent[k]) state.values[k] = now;   /* not typed over meanwhile */
+    state.saved[k] = now;
+  }
+  afterFieldSave(keys);
+  return true;
+}
+function afterFieldSave(keys) {
+  if (keys.some(k => k === "skills_dir" || k === "file_workspace")) state.skills = null;
+  if (keys.some(k => k.startsWith("agent_review"))) state.team = null;
+  if (keys.some(k => FIELD[k].type === "sampler")) state.conns = null;
+}
+
+let savingAll = false;
+async function saveAll() {
+  if (savingAll) return false;
+  savingAll = true;
+  try {
+    if (!(await saveFields())) return false;
+    for (const id of Object.keys(state.drafts))
+      if (state.drafts[id] && draftDirty(state.drafts[id]) && !(await saveDraft(id))) return false;
+    if (promptDirty() && !(await savePromptFile())) return false;
+    if (personaDirty() && !(await savePersona())) return false;
+    render();
+    setStatus("Saved", "ok");
+    return true;
+  } finally { savingAll = false; }
+}
+function discardAll() {
+  state.values = { ...state.saved };
+  state.errors = {};
+  state.drafts = {};
+  state.consultOpen = false;
+  state.connModels = null;
+  state.promptPersona = null;
+  state.folderCheck = null;
+  if (state.promptBuf !== null) state.promptBuf = state.promptDisk;
+  render();
+}
+el("btn-save").onclick = saveAll;
+el("btn-discard").onclick = discardAll;
+
+/* Called by the window's X when something is unsaved. */
+let askingClose = false;
+async function askClose() {
+  api().close_seen();
+  if (askingClose) return;
+  if (!unsaved().length) { api().close_now(); return; }
+  askingClose = true;
+  const a = await ask("Save your changes?", "Not saved yet: " + unsaved().map(s => s.title).join(", ") + ".", [
+    { id: "save", label: "Save", kind: "primary" }, { id: "discard", label: "Discard" },
+    { id: "keep", label: "Keep editing" }]);
+  askingClose = false;
+  if (a === "discard") api().close_now();
+  if (a === "save" && await saveAll()) api().close_now();
+}
+
+/* ── side list ────────────────────────────────────────────── */
 function renderNav() {
   const nav = el("navlist");
   nav.innerHTML = "";
   for (const sec of state.sections) {
     const b = document.createElement("button");
-    b.className = "nav-item" + (sec.id === state.active ? " active" : "")
-                + (hasSectionError(sec) ? " has-error" : "");
-    b.innerHTML = `<span>${escapeHtml(sec.title)}</span><span class="dot"></span>`;
-    b.onclick = () => { state.active = sec.id; state.filter = ""; el("search").value = ""; render(); };
+    const on = sec.id === state.active && !state.filter;
+    b.className = "nav-item" + (on ? " active" : "") + (sec.fields.some(f => state.errors[f.key]) ? " has-error" : "");
+    b.dataset.page = sec.id;
+    if (on) b.setAttribute("aria-current", "page");
+    b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[sec.icon] || ""}"/></svg><span>${escapeHtml(sec.title)}</span><span class="dot"></span>`;
+    b.onclick = () => goTo(sec.id);
     nav.appendChild(b);
   }
-  el("navfoot").textContent = state.sections.length + " sections";
+}
+function goTo(page, group) {
+  state.active = page;
+  state.filter = ""; el("search").value = "";
+  if (group) state.open["g-" + group] = true;
+  render();
+  content.scrollTop = 0;
+  const show = () => { const g = group && el("g-" + group); if (g) g.scrollIntoView(); };
+  show();
+  if (group) setTimeout(show, 350);          /* the panels above it may still be loading */
 }
 
-function hasSectionError(sec) {
-  return (sec.fields || []).some(f => state.errors[f.key]);
-}
-
-/* ── field rendering ──────────────────────────────────────── */
-function fieldEl(f) {
-  const wrap = document.createElement("div");
-  wrap.className = "field";
-  wrap.dataset.key = f.key;
-
-  const isBool = f.type === "bool";
-
-  const label = document.createElement("label");
-  label.textContent = f.label;
-  if (f.unit) {
-    const u = document.createElement("span");
-    u.className = "unit";
-    u.textContent = "(" + f.unit + ")";
-    label.appendChild(u);
-  }
-  wrap.appendChild(label);
-
-  if (isBool) {
-    const row = document.createElement("div");
-    row.className = "toggle-row";
-    const sw = document.createElement("label");
-    sw.className = "switch";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = truthy(state.values[f.key]);
-    cb.onchange = () => { state.values[f.key] = cb.checked; clearError(f.key); };
-    const sl = document.createElement("span");
-    sl.className = "slider";
-    sw.appendChild(cb); sw.appendChild(sl);
-    row.appendChild(sw);
-    wrap.appendChild(row);
-  } else if (f.type === "path") {
-    const row = document.createElement("div");
-    row.className = "path-row";
-    const inp = document.createElement("input");
-    inp.type = "text";
-    inp.value = state.values[f.key] ?? "";
-    inp.oninput = () => { state.values[f.key] = inp.value; clearError(f.key);
-                          if (f.check) scheduleFolderCheck(); };
-    const b = document.createElement("button");
-    b.className = "btn";
-    b.textContent = "Browse…";
-    b.onclick = async () => {
-      const picked = await window.pywebview.api.pick_folder(f.label, inp.value || "");
-      if (picked) { inp.value = picked; state.values[f.key] = picked; clearError(f.key);
-                    if (f.check) scheduleFolderCheck(); }
-    };
-    row.appendChild(inp); row.appendChild(b);
-    wrap.appendChild(row);
-    inp.classList.toggle("err", !!state.errors[f.key]);
-    if (f.check) {
-      /* SOW H6: a live check line - green when the folder will work (and what it will do),
-         red with the reason when Save would refuse it. Filled by runFolderCheck(). */
-      const ck = document.createElement("div");
-      ck.className = "folder-check";
-      ck.dataset.check = f.key;
-      const c = state.folderCheck && state.folderCheck[f.key];
-      if (c) paintFolderCheck(ck, c);
-      wrap.appendChild(ck);
-      if (!state.folderCheck) scheduleFolderCheck();
-    }
-  } else if (f.multiline) {
-    const ta = document.createElement("textarea");
-    ta.value = state.values[f.key] ?? "";
-    ta.oninput = () => { state.values[f.key] = ta.value; clearError(f.key); };
-    ta.classList.toggle("err", !!state.errors[f.key]);
-    wrap.appendChild(ta);
-  } else if (f.type === "list") {
-    /* A persisted list, edited one entry per line (the spell-check dictionary).
-       coerce() splits on newlines AND commas, de-dupes case-insensitively and sorts,
-       so pasting a comma-separated list works and re-saving cannot grow duplicates. */
-    const ta = document.createElement("textarea");
-    ta.rows = 6;
-    ta.value = state.values[f.key] ?? "";
-    ta.oninput = () => { state.values[f.key] = ta.value; clearError(f.key); };
-    ta.classList.toggle("err", !!state.errors[f.key]);
-    wrap.appendChild(ta);
-  } else if (f.type === "probe") {
-    /* An ACTION, not a value: apply_values() skips it so it never reaches the store.
-       Results live in state.probe so a re-render (Save, section switch) does not wipe
-       the evidence the user is still reading. */
-    const b = document.createElement("button");
-    b.className = "btn";
-    b.textContent = "Verify parameters";
-    b.onclick = async () => {
-      b.disabled = true;
-      b.textContent = "Verifying\u2026 (several requests, up to a minute)";
-      setStatus("Verifying sampling parameters\u2026");
-      let res;
-      try {
-        /* state.values is the LIVE form, exactly what Save sends. Passing nothing made the
-           child probe the settings loaded when the window opened, so editing a parameter and
-           clicking Verify tested the old value and reported it as if it were on screen. */
-        res = await window.pywebview.api.verify_sampling(state.values);
-      } catch (e) {
-        res = { ok: false, lines: ["Verification failed: " + e], status: "" };
-      }
-      state.probe = { lines: res.lines || [], status: res.status || "" };
-      b.disabled = false;
-      b.textContent = "Verify parameters";
-      render();
-      setStatus(res.status || (res.ok ? "Verification finished" : "Verification failed"),
-                res.ok ? "ok" : "bad");
-    };
-    wrap.appendChild(b);
-    const p = state.probe;
-    if (p && p.lines && p.lines.length) {
-      const box = document.createElement("pre");
-      box.className = "probe-out";
-      box.textContent = p.lines.join("\n");
-      wrap.appendChild(box);
-    }
-  } else if (f.refresh) {
-    /* Server-backed name field: editable text (free typing still works, exactly like
-       the Tk editable combobox) plus a datalist of live ids merged with saved
-       history, a Refresh button, and the "loaded on server" note. The exact ID
-       matters - a display name or a missing namespace prefix saves fine and then
-       404s at chat time. */
-    const m = state.models[f.key] || { ids: [], loaded: [], note: "" };
-    const hist = (PAYLOAD.suggest && PAYLOAD.suggest[f.key]) || [];
-    const opts = m.ids.concat(hist.filter(h => m.ids.indexOf(h) < 0));
-
-    const row = document.createElement("div");
-    row.className = "path-row";
-    const inp = document.createElement("input");
-    inp.type = "text";
-    inp.value = state.values[f.key] ?? "";
-    inp.setAttribute("list", "dl-" + f.key);
-    inp.oninput = () => { state.values[f.key] = inp.value; clearError(f.key); };
-    inp.classList.toggle("err", !!state.errors[f.key]);
-
-    const dl = document.createElement("datalist");
-    dl.id = "dl-" + f.key;
-    opts.forEach(o => {
-      const op = document.createElement("option");
-      op.value = o;
-      dl.appendChild(op);
-    });
-
-    const b = document.createElement("button");
-    b.className = "btn";
-    b.textContent = f.refresh === "expert_models" ? "List models" : "Refresh models";
-    b.onclick = () => refreshField(f, inp, false);
-    row.appendChild(inp); row.appendChild(b);
-
-    // "Use loaded model": the reliable fix when you do not know the exact ID.
-    // v1.2.131: this used to be gated to f.refresh === "models", so the CONSULTANT field
-    // never got it - even though its endpoint reports status:{value:"loaded"} and the
-    // whole point is not having to know the ID. Any server-backed field gets it now.
-    if (m.loaded && m.loaded.length === 1) {
-      const ub = document.createElement("button");
-      ub.className = "btn";
-      ub.textContent = "Use loaded model";
-      ub.onclick = () => {
-        inp.value = m.loaded[0];
-        state.values[f.key] = m.loaded[0];
-        clearError(f.key);
-        setStatus("Set to the model the server has loaded: " + m.loaded[0], "ok");
-      };
-      row.appendChild(ub);
-    }
-    // "Browse": pick from the server's own list. "Use loaded model" cannot help on
-    // a proxy-style server (OpenRouter and friends), which reports nothing as loaded
-    // because it routes to models it does not host - yet the ID still has to be exact,
-    // and those IDs are long and namespaced. Typing one is where people get a 404 at
-    // chat time. v1.2.131: shown for ANY server-backed field, not just f.refresh ===
-    // "models", which is what left the CONSULTANT field with no way to pick a name.
-    const bb = document.createElement("button");
-    bb.className = "btn";
-    bb.textContent = "Browse";
-    bb.disabled = !(m.rows && m.rows.length);
-    bb.onclick = () => openModelBrowser(f, inp, m.rows);
-    row.appendChild(bb);
-    wrap.appendChild(row);
-    wrap.appendChild(dl);
-
-    if (m.note) {
-      const n = document.createElement("div");
-      n.className = "model-note";
-      n.textContent = m.note;
-      wrap.appendChild(n);
-    }
-  } else {
-    const inp = document.createElement("input");
-    inp.type = f.type === "password" ? "password" : "text";
-    inp.value = state.values[f.key] ?? "";
-    inp.oninput = () => { state.values[f.key] = inp.value; clearError(f.key); };
-    inp.classList.toggle("err", !!state.errors[f.key]);
-    wrap.appendChild(inp);
-
-    if (f.type === "password") {
-      const r = document.createElement("button");
-      r.className = "reveal";
-      r.textContent = "show";
-      r.onclick = () => {
-        if (inp.type === "password") { inp.type = "text"; r.textContent = "hide"; }
-        else { inp.type = "password"; r.textContent = "show"; }
-      };
-      wrap.appendChild(r);
-    }
-  }
-
-  const h = document.createElement("div");
-  h.className = "help";
-  h.textContent = f.help || "";
-  wrap.appendChild(h);
-
-  if (state.errors[f.key]) {
-    const e = document.createElement("div");
-    e.className = "field-error";
-    e.textContent = state.errors[f.key];
-    wrap.appendChild(e);
-  }
-  return wrap;
-}
-
-/* ── SOW H6: live folder checks (Agents folder, DeskPilot source folder) ── */
-let folderCheckTimer = null;
-function scheduleFolderCheck() {
-  if (folderCheckTimer) clearTimeout(folderCheckTimer);
-  folderCheckTimer = setTimeout(runFolderCheck, 350);
-}
-async function runFolderCheck() {
-  folderCheckTimer = null;
-  let res = null;
-  try {
-    res = await window.pywebview.api.check_folders(state.values);
-  } catch (e) {
-    res = null;
-  }
-  state.folderCheck = res || {};
-  content.querySelectorAll(".folder-check").forEach((ck) => {
-    paintFolderCheck(ck, state.folderCheck[ck.dataset.check]);
-  });
-}
-function paintFolderCheck(ck, c) {
-  c = c || {};
-  ck.classList.toggle("bad", !!c.error);
-  ck.classList.toggle("good", !c.error && !!c.ok);
-  ck.textContent = c.error ? "✖ " + c.error : (c.ok ? "✔ " + c.ok : "");
-}
-
+/* ── one setting ──────────────────────────────────────────── */
 function truthy(v) {
   if (typeof v === "boolean") return v;
   return ["1", "true", "yes", "on"].includes(String(v).toLowerCase());
 }
-
 function clearError(key) {
+  touch();
   if (!state.errors[key]) return;
   delete state.errors[key];
   renderNav();
+  touch();
   const wrap = content.querySelector(`[data-key="${key}"]`);
   if (wrap) {
     wrap.querySelectorAll(".err").forEach(n => n.classList.remove("err"));
@@ -629,309 +520,669 @@ function clearError(key) {
   }
 }
 
-/* ── main render ──────────────────────────────────────────── */
+function fieldEl(f) {
+  const wrap = document.createElement("div");
+  wrap.className = "field";
+  wrap.dataset.key = f.key;
+  const id = "in-" + f.key, long = "m-" + f.key;
+  wrap.innerHTML = `<div class="fr"><div class="ft"><label class="fl" for="${id}">${escapeHtml(f.label)}</label>${f.more
+      ? `<button type="button" class="q" aria-label="More about ${escapeHtml(f.label)}" aria-expanded="${!!state.open[long]}">?</button>` : ""}
+    <div class="help">${escapeHtml(f.help || "")}</div></div><div class="fc"></div></div>`;
+  const fc = wrap.querySelector(".fc");
+  const wide = document.createElement("div");
+  wide.className = "wide";
+  const bad = !!state.errors[f.key];
+  const typed = (inp) => {
+    inp.id = id;
+    inp.value = state.values[f.key] ?? "";
+    inp.classList.toggle("err", bad);
+    inp.oninput = () => { state.values[f.key] = inp.value; clearError(f.key);
+                          if (f.check) scheduleFolderCheck(); };
+    return inp;
+  };
+
+  if (f.type === "bool") {
+    fc.innerHTML = `<span class="flash" role="status"></span><span class="switch"><input type="checkbox" role="switch" id="${id}"><span class="slider"></span></span>`;
+    const cb = fc.querySelector("input"), flash = fc.querySelector(".flash");
+    cb.checked = truthy(state.values[f.key]);
+    cb.onchange = async () => {
+      const want = cb.checked;
+      cb.disabled = true;
+      let res;
+      try { res = await api().save({ [f.key]: want }); } catch (e) { res = null; }
+      cb.disabled = false;
+      if (res && res.ok) {
+        state.values[f.key] = state.saved[f.key] = want;
+        flash.textContent = "Saved";
+        setTimeout(() => { flash.textContent = ""; }, 1500);
+        afterFieldSave([f.key]);
+        if (f.key.startsWith("agent_review")) render();
+        return;
+      }
+      cb.checked = !want;
+      setStatus("Not saved: " + (Object.values((res && res.errors) || {})[0] || "could not reach the app"), "bad");
+    };
+  } else if (f.type === "path") {
+    const row = document.createElement("div");
+    row.className = "path-row";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    typed(inp);
+    const b = document.createElement("button");
+    b.className = "btn";
+    b.textContent = "Browse…";
+    b.onclick = async () => {
+      const picked = await api().pick_folder(f.label, inp.value || "");
+      if (picked) { inp.value = picked; state.values[f.key] = picked; clearError(f.key);
+                    if (f.check) scheduleFolderCheck(); }
+    };
+    row.append(inp, b);
+    wide.appendChild(row);
+    if (f.check) {
+      const ck = document.createElement("div");
+      ck.className = "folder-check";
+      ck.dataset.check = f.key;
+      const c = state.folderCheck && state.folderCheck[f.key];
+      if (c) paintFolderCheck(ck, c);
+      wide.appendChild(ck);
+      if (!state.folderCheck) scheduleFolderCheck();
+    }
+  } else if (f.type === "list") {
+    const ta = typed(document.createElement("textarea"));
+    ta.spellcheck = false;
+    wide.appendChild(ta);
+  } else if (f.type === "probe") {
+    const b = document.createElement("button");
+    b.className = "btn";
+    b.id = id;
+    b.textContent = "Verify";
+    b.onclick = async () => {
+      b.disabled = true;
+      b.textContent = "Verifying… (up to a minute)";
+      let res;
+      const vals = {};
+      for (const k of dirtyKeys()) vals[k] = state.values[k];      /* test what is on screen */
+      try { res = await api().verify_sampling(vals); }
+      catch (e) { res = { ok: false, lines: ["Verification failed: " + e], status: "" }; }
+      state.probe = { lines: res.lines || [] };
+      render();
+      setStatus(res.status || (res.ok ? "Verification finished" : "Verification failed"), res.ok ? "ok" : "bad");
+    };
+    fc.appendChild(b);
+    if (state.probe && state.probe.lines.length) {
+      const box = document.createElement("pre");
+      box.className = "probe-out";
+      box.textContent = state.probe.lines.join("\n");
+      wide.appendChild(box);
+    }
+  } else {
+    const num = f.type === "int" || f.type === "float" || f.type === "sampler";
+    const inp = document.createElement("input");
+    inp.type = f.type === "password" ? "password" : "text";
+    inp.className = num ? "num" : "txt";
+    if (num) inp.inputMode = "decimal";
+    if (f.type === "sampler") inp.placeholder = "default";
+    if (f.type === "password") inp.autocomplete = "off";
+    fc.appendChild(typed(inp));
+    if (f.unit) fc.insertAdjacentHTML("beforeend", `<span class="unit">${escapeHtml(f.unit)}</span>`);
+    if (f.type === "password") {
+      const r = document.createElement("button");
+      r.className = "btn";
+      r.textContent = "Show";
+      r.onclick = () => { const h = inp.type === "password"; inp.type = h ? "text" : "password"; r.textContent = h ? "Hide" : "Show"; };
+      fc.appendChild(r);
+    }
+  }
+  if (!fc.childNodes.length) fc.remove();
+  if (wide.childNodes.length) wrap.appendChild(wide);
+  if (f.more) {
+    const m = document.createElement("div");
+    m.className = "more" + (state.open[long] ? "" : " hidden");
+    m.textContent = f.more;
+    wrap.querySelector(".fr").after(m);
+    const q = wrap.querySelector(".q");
+    q.onclick = () => {
+      const on = state.open[long] = !state.open[long];
+      m.classList.toggle("hidden", !on);
+      q.setAttribute("aria-expanded", on);
+    };
+  }
+  if (bad) {
+    const e = document.createElement("div");
+    e.className = "field-error";
+    e.textContent = state.errors[f.key];
+    wrap.appendChild(e);
+  }
+  return wrap;
+}
+
+/* live folder checks (Agents folder, DeskPilot source folder) */
+let folderCheckTimer = null;
+function scheduleFolderCheck() {
+  if (folderCheckTimer) clearTimeout(folderCheckTimer);
+  folderCheckTimer = setTimeout(runFolderCheck, 350);
+}
+async function runFolderCheck() {
+  folderCheckTimer = null;
+  const v = {};
+  for (const k of ["agents_dir", "deskpilot_source_dir", "file_workspace"]) v[k] = state.values[k];
+  let res = null;
+  try { res = await api().check_folders(v); } catch (e) { res = null; }
+  state.folderCheck = res || {};
+  content.querySelectorAll(".folder-check").forEach(ck => paintFolderCheck(ck, state.folderCheck[ck.dataset.check]));
+}
+function paintFolderCheck(ck, c) {
+  c = c || {};
+  ck.classList.toggle("bad", !!c.error);
+  ck.classList.toggle("good", !c.error && !!c.ok);
+  ck.textContent = c.error ? "✖ " + c.error : (c.ok ? "✔ " + c.ok : "");
+}
+
+/* ── pages ────────────────────────────────────────────────── */
+const PANELS = {
+  "connections": (h) => renderConnectionsPanel(h),
+  "consultant": (h) => renderConsultantPanel(h),
+  "endpoints": (h) => renderEndpointsPanel(h),
+  "team": (h) => renderTeamPanel(h),
+  "reviewers": (h) => renderReviewersPanel(h),
+  "prompt": (h) => renderPromptPanel(h),
+  "skills": (h) => renderSkillsPanel(h),
+  "mcp": (h) => renderMcpPanel(h),
+};
+
+let drawn = "";
 function render() {
+  const now = state.filter ? "?" + state.filter : state.active, top = drawn === now ? content.scrollTop : 0;
+  drawn = now;
   renderNav();
   content.innerHTML = "";
+  if (state.filter) renderSearch();
+  else renderPage(state.sections.find(s => s.id === state.active));
+  content.scrollTop = top;
+  touch();
+}
 
-  if (state.filter) {
-    const q = state.filter.toLowerCase();
-    let hits = 0;
-    for (const sec of state.sections) {
-      const matched = (sec.fields || []).filter(f =>
-        (f.label + " " + (f.help || "") + " " + f.key).toLowerCase().includes(q));
-      if (!matched.length) continue;
-      const head = document.createElement("div");
-      head.className = "sec-head";
-      head.innerHTML = `<h1>${escapeHtml(sec.title)}</h1>
-        <p>${escapeHtml(sec.subtitle || "")}</p>`;
-      content.appendChild(head);
-      for (const f of matched) {
-        const h = document.createElement("div");
-        h.className = "search-hit";
-        h.appendChild(fieldEl(f));
-        content.appendChild(h);
-        hits++;
-      }
+function renderPage(sec) {
+  content.insertAdjacentHTML("beforeend", `<div class="sec-head"><h1>${escapeHtml(sec.title)}</h1><p>${escapeHtml(sec.subtitle)}</p></div>`);
+  for (const g of sec.groups) {
+    const id = "g-" + g.id;
+    const box = document.createElement(g.advanced ? "details" : "section");
+    box.className = "group";
+    box.id = id;
+    if (g.advanced) {
+      box.innerHTML = `<summary>${escapeHtml(g.title)}<span>${escapeHtml(g.note || "")}</span></summary>`;
+      box.open = !!state.open[id];
+      box.addEventListener("toggle", () => { state.open[id] = box.open; });
+    } else if (g.title) {
+      box.innerHTML = `<div class="group-head"><div class="grow"><h2>${escapeHtml(g.title)}</h2>${g.help ? `<p>${escapeHtml(g.help)}</p>` : ""}</div></div>`;
     }
-    if (!hits) {
-      content.innerHTML = `<div class="sec-head"><h1>No matches</h1>
-        <p>Nothing matches “${escapeHtml(state.filter)}”.</p></div>`;
+    content.appendChild(box);
+    const rows = g.keys.map(k => FIELD[k]).filter(f => !f.panel);
+    const card = document.createElement("div");
+    card.className = "card";
+    rows.forEach(f => card.appendChild(fieldEl(f)));
+    if (g.kind && g.kind !== "reviewers") {
+      const host = document.createElement("div");
+      if (rows.length) host.style.marginBottom = "10px";
+      box.appendChild(host);
+      PANELS[g.kind](host);
     }
+    if (rows.length) box.appendChild(card);
+    if (g.kind === "reviewers") PANELS[g.kind](card);      /* its line sits inside the card */
+  }
+}
+
+/* ── search: settings, plus everything that lives in a panel ─ */
+let searchLoaded = false;
+async function loadSearchNames() {
+  if (searchLoaded) return;
+  searchLoaded = true;
+  const get = async (key, fn) => { if (!state[key]) try { await fn(); } catch (e) { /* not listed */ } };
+  await Promise.all([get("conns", loadConns), get("team", loadTeam), get("skills", loadSkills),
+                     get("mcp", loadMcp), get("endpoints", loadEndpoints)]);
+  if (state.filter) render();
+}
+function searchTopics() {
+  const out = [];
+  for (const s of state.sections) for (const g of s.groups) if (g.label) {
+    const own = g.keys.map(k => FIELD[k]).filter(f => f.panel);
+    out.push({ page: s, group: g.id, label: g.label,
+               words: [g.words, g.help, ...own.map(f => f.label + " " + f.help + " " + (f.more || "") + " " + f.key)].join(" ") });
+  }
+  const add = (page, group, rows, what) => (rows || []).forEach(r => out.push({
+    page: state.sections.find(s => s.id === page), group, label: r.name, what,
+    words: [r.role, r.model, r.model_name, r.server_url, r.description].join(" ") }));
+  add("models", "connections", state.conns && state.conns.connections, "Connection");
+  add("models", "subagents", state.endpoints && state.endpoints.endpoints, "Extra model");
+  add("agents", "team", state.team && state.team.members, "Agent");
+  add("tools", "skills", state.skills, "Skill");
+  add("tools", "mcp", state.mcp, "MCP server");
+  return out;
+}
+function renderSearch() {
+  const q = state.filter.toLowerCase();
+  const has = (s) => s.toLowerCase().includes(q);
+  content.insertAdjacentHTML("beforeend", `<div class="sec-head"><h1>Search</h1></div>`);
+  const topics = searchTopics().filter(t => has(t.label + " " + t.words + " " + t.page.title));
+  topics.sort((a, b) => has(b.label) - has(a.label));
+  let hits = 0;
+  if (topics.length) {
+    const card = document.createElement("div");
+    card.className = "card group";
+    for (const t of topics.slice(0, 12)) {
+      const line = document.createElement("div");
+      line.className = "line hit";
+      line.innerHTML = `<div class="body"><div class="name">${escapeHtml(t.label)}</div><div class="desc">${escapeHtml((t.what ? t.what + " · " : "") + t.page.title)}</div></div><button class="btn">Open</button>`;
+      line.querySelector("button").onclick = () => goTo(t.page.id, t.group);
+      card.appendChild(line);
+      hits++;
+    }
+    content.appendChild(card);
+  }
+  for (const sec of state.sections) {
+    const found = sec.fields.filter(f => !f.panel && has([f.label, f.help, f.more || "", f.key, sec.title].join(" ")));
+    if (!found.length) continue;
+    const box = document.createElement("section");
+    box.className = "group";
+    box.innerHTML = `<div class="group-head"><h2>${escapeHtml(sec.title)}</h2></div><div class="card"></div>`;
+    found.forEach(f => box.lastChild.appendChild(fieldEl(f)));
+    content.appendChild(box);
+    hits += found.length;
+  }
+  if (!hits) content.insertAdjacentHTML("beforeend", `<div class="empty">Nothing matches “${escapeHtml(state.filter)}”.</div>`);
+}
+el("search").addEventListener("input", (e) => {
+  state.filter = e.target.value.trim();
+  render();
+  if (state.filter) loadSearchNames();
+});
+
+/* ── loaders. Only a SUCCESSFUL reply is cached: a failed one must be retried. ── */
+async function loadConns() {
+  const r = await api().connections_list();
+  if (!r || !r.ok || !r.connections) throw new Error("no list");
+  return (state.conns = r);
+}
+async function loadTeam() {
+  const r = await api().team_list();
+  if (!r || !r.ok || !r.members) throw new Error((r && r.message) || "Could not load the team.");
+  return (state.team = r);
+}
+async function loadEndpoints() {
+  const r = await api().endpoints_list();
+  if (!r || !r.ok || !r.endpoints) throw new Error((r && r.message) || "Could not load the list.");
+  return (state.endpoints = r);
+}
+async function loadSkills() {
+  const r = await api().skills_list();
+  if (!r || !r.ok) throw new Error((r && r.message) || "Scan failed");
+  state.skillsFolders = r.folders || [];
+  return (state.skills = r.skills || []);
+}
+async function loadMcp() {
+  const r = await api().mcp_list();
+  if (!r || !r.ok) throw new Error((r && r.message) || "Failed");
+  state.mcpMax = r.max || 8;
+  return (state.mcp = r.servers || []);
+}
+
+/* ── connections ──────────────────────────────────────────── */
+const shortUrl = (u) => String(u || "").replace(/^https?:\/\//, "");
+const saveFirst = (what) => setStatus("Save or cancel the " + what + " you're editing first.", "bad");
+let testSeq = 0;
+async function testNow() {
+  const mine = ++testSeq;
+  state.test = null;
+  paintTest();
+  let r;
+  try { r = await api().connection_test(); } catch (e) { r = null; }
+  if (mine !== testSeq) return;                 /* switched meanwhile: not this one's answer */
+  state.test = r || { ok: false, message: "Could not check the server" };
+  paintTest();
+}
+function paintTest() {
+  const s = el("conn-state"), t = state.test;
+  if (!s) return;
+  s.className = "state " + (t ? (t.ok && t.known ? "ok" : "bad") : "");
+  s.textContent = t ? t.message : "Checking…";
+  if (t && t.loaded) {
+    const b = document.createElement("button");
+    b.className = "btn";
+    b.id = "conn-loaded";
+    b.style.marginLeft = "10px";
+    b.textContent = "Use loaded model: " + t.loaded;
+    b.onclick = () => connFormFree() && connAction(() => api().connection_set_model(t.loaded, t.server_url), true);
+    s.appendChild(b);
+  }
+}
+async function connAction(call, retest) {
+  let r;
+  try { r = await call(); } catch (e) { r = { ok: false, message: "Could not reach the app: " + e }; }
+  const ok = !!(r && r.ok);
+  if (ok) {
+    state.conns = r;
+    state.team = null;
+    if (retest) state.test = null;
+    render();
+    if (retest) testNow();
+  }
+  setStatus((r && (r.message || Object.values(r.errors || {})[0])) || (ok ? "Saved" : "Could not save"), ok ? "ok" : "bad");
+  return r || { ok: false };
+}
+function freeName(base) {
+  const taken = state.conns.connections.map(c => c.name.toLowerCase());
+  let n = 1, name = base;
+  while (taken.includes(name.toLowerCase())) name = base + " " + (++n);
+  return name;
+}
+/* Switching under an open form would save it onto the wrong connection. */
+function connFormFree() {
+  const d = state.drafts.conn;
+  if (d && draftDirty(d)) { saveFirst("connection"); return false; }
+  delete state.drafts.conn;
+  return true;
+}
+const currentName = () => freeName(shortUrl(state.conns.current.server_url).split("/")[0].slice(0, 50) || "My connection");
+
+async function useConnection(name) {
+  if (!connFormFree()) return;
+  const cur = state.conns.current;
+  if ((!cur.saved_as && !cur.untouched) || (cur.saved_as && !cur.exact)) {
+    const a = await ask("Keep the connection you're using now?", cur.saved_as
+      ? "Some details in use differ from the saved “" + cur.saved_as + "”."
+      : "It isn't in your list, so its details would be lost.", [
+      { id: "keep", label: "Save it, then switch", kind: "primary" }, { id: "drop", label: "Switch without saving" },
+      { id: "", label: "Cancel" }]);
+    if (!a) return;
+    if (a === "keep") {
+      const r = await connAction(() => api().connection_save(cur.saved_as, { ...cur, name: cur.saved_as || currentName() }, false, true));
+      if (!r.ok) return;
+    }
+  }
+  const r = await connAction(() => api().connection_use(name), true);
+  if (r.edit) editConnection(state.conns.connections.find(c => c.name === name));
+}
+function editConnection(c, extra) {
+  const d = state.drafts.conn;
+  if (d && draftDirty(d)) { saveFirst("connection"); return; }
+  state.connModels = null;
+  openDraft("conn", "models", {
+    name: c.name || "", server_url: c.server_url || "", api_key: "", clear_key: false,
+    model_name: c.model_name || "", provider_routing: c.provider_routing || "",
+    context_window_override: String(c.context_window_override || 0), max_tokens: String(c.max_tokens || 0),
+  }, Object.assign({ old: c.name || "", has_key: !!c.has_key, active: !!c.active }, extra));
+  render();
+  const form = el("conn-form");
+  if (form) { form.scrollIntoView({ block: "nearest" }); el("cf-name").focus(); }
+}
+
+const keyRow = (id, d) => `<div class="f"><label for="${id}">API key</label>
+  <input id="${id}" type="password" data-d="api_key" autocomplete="off" placeholder="${d.meta.has_key ? "Saved. Leave blank to keep it" : "Blank is fine for most local servers"}">
+  ${d.meta.has_key ? `<label class="under help"><input type="checkbox" data-d="clear_key"> Remove key</label>` : ""}${errLine("api_key")}</div>`;
+
+function connForm() {
+  const d = state.drafts.conn, m = state.connModels || {};
+  const form = document.createElement("div");
+  form.className = "form";
+  form.id = "conn-form";
+  const more = state.open.cfmore || d.v.provider_routing || Number(d.v.context_window_override) || Number(d.v.max_tokens)
+    || d.errors.context_window_override || d.errors.max_tokens;
+  const names = [...new Set([...(m.ids || []), ...((PAYLOAD.suggest || {}).model_name || [])])];
+  form.innerHTML = `
+    ${d.meta.old || d.meta.current ? "" : `<details id="or-paste"><summary>Paste an OpenRouter sample instead</summary>
+      <textarea aria-label="OpenRouter sample" placeholder="The Python (OpenAI) sample from the model's page"></textarea>
+      <button class="btn" id="or-parse" style="margin-top:8px">Fill in the form</button></details>`}
+    <div class="f"><label for="cf-name">Name</label><input id="cf-name" type="text" data-d="name" maxlength="60" placeholder="Local PC">${errLine("name")}</div>
+    <div class="f"><label for="cf-url">Server</label><input id="cf-url" type="text" data-d="server_url" placeholder="http://localhost:8080/v1" spellcheck="false">${errLine("server_url")}</div>
+    ${keyRow("cf-key", d)}
+    <div class="f"><label for="cf-model">Model</label><div class="path-row"><input id="cf-model" type="text" data-d="model_name" list="cf-models" spellcheck="false">
+      <button class="btn" id="cf-list">List models</button></div>
+      <datalist id="cf-models">${names.map(o => `<option value="${escapeHtml(o)}">`).join("")}</datalist>
+      <div class="under help" id="cf-note">${escapeHtml(m.note || "")}</div>${errLine("model_name")}</div>
+    <details id="cf-more" ${more ? "open" : ""}><summary>More options</summary>
+      <div class="f"><label for="cf-route">Provider routing</label><input id="cf-route" type="text" data-d="provider_routing" spellcheck="false"><div class="help">${escapeHtml(FIELD.provider_routing.help + " " + FIELD.provider_routing.more)}</div></div>
+      <div class="f"><label for="cf-ctx">Context window</label><input id="cf-ctx" type="text" inputmode="numeric" data-d="context_window_override"><div class="help">${escapeHtml(FIELD.context_window_override.help)}</div>${errLine("context_window_override")}</div>
+      <div class="f"><label for="cf-max">Max reply tokens</label><input id="cf-max" type="text" inputmode="numeric" data-d="max_tokens"><div class="help">${escapeHtml(FIELD.max_tokens.help)}</div>${errLine("max_tokens")}</div>
+    </details>
+    ${errLine("_")}
+    <div class="form-actions"><button class="btn primary" id="cf-save">Save</button><button class="btn" id="cf-cancel">Cancel</button></div>`;
+  bindDraft(form, "conn");
+  const $ = (s) => form.querySelector(s);
+  $("#cf-more").addEventListener("toggle", (e) => { state.open.cfmore = e.target.open; });
+  $("#cf-save").onclick = () => saveDraft("conn");
+  $("#cf-cancel").onclick = () => { delete state.drafts.conn; state.connModels = null; render(); };
+  $("#cf-list").onclick = async () => {
+    const r = await pickModel(() => api().connection_models(d.meta.old, d.v.server_url, d.v.api_key, !!d.meta.current),
+      $("#cf-note"), () => state.drafts.conn === d, (id) => { d.v.model_name = id; delete d.errors.model_name; render(); });
+    if (r && r.ids && r.ids.length) state.connModels = { ids: r.ids };
+  };
+  const parse = $("#or-parse");
+  if (parse) parse.onclick = async () => {
+    const r = await api().parse_snippet($("#or-paste textarea").value || "");
+    if (!r.ok) { setStatus(r.message, "bad"); return; }
+    for (const k in r.values) if (k in d.v) d.v[k] = String(r.values[k]);
+    if (!d.v.name) d.v.name = freeName(String(d.v.model_name || "OpenRouter").split("/").pop().slice(0, 50));
+    d.errors = {};
+    render();
+    setStatus(r.message, "ok");
+  };
+  return form;
+}
+
+async function renderConnectionsPanel(host) {
+  if (!state.conns) {
+    host.innerHTML = `<div class="empty">Loading your connections…</div>`;
+    /* The page can be ready before the app's bridge is. A failure is never kept as "none saved". */
+    try { await loadConns(); } catch (e) { setTimeout(() => { if (!state.conns) render(); }, 300); return; }
+    if (host.isConnected) render();             /* the consultant below needs the list too */
     return;
   }
-
-  const sec = state.sections.find(s => s.id === state.active);
-  if (!sec) return;
-  const head = document.createElement("div");
-  head.className = "sec-head";
-  head.innerHTML = `<h1>${escapeHtml(sec.title)}</h1>
-    <p>${escapeHtml(sec.subtitle || "")}</p>`;
-  content.appendChild(head);
-
-  if (sec.kind === "skills") { renderSkillsPanel(); return; }
-  if (sec.kind === "mcp")    { renderMcpPanel();    return; }
-  if (sec.kind === "endpoints") { renderEndpointsPanel(); return; }
-  if (sec.kind === "team") { renderTeamPanel(); return; }
-  if (sec.kind === "prompt") { renderPromptPanel(); return; }
-  if (sec.kind === "connection") { renderConnectionPanel(sec); return; }
-
-  for (const f of (sec.fields || [])) content.appendChild(fieldEl(f));
-}
-
-/* ── connection panel ─────────────────────────────────────────────────
-   Profiles, because switching between servers used to mean retyping a URL and a
-   key every time, and on OpenRouter it meant re-pasting a snippet. Two shapes:
-   a saved SERVER (url + key, picked from a dropdown) and a saved OPENROUTER
-   profile (the paste box fills everything, including the provider pin).
-   The api key is never rendered back to the page by profiles_list - it is only
-   handed over by profile_apply at the moment it has to fill the form. */
-async function renderConnectionPanel(sec) {
-  const panel = document.createElement("div");
-  panel.className = "panel";
-  content.appendChild(panel);
-
-  if (!state.profiles) {
-    // Never let a failed/slow profile fetch hide the connection fields. They are the
-    // reason this panel exists, and an awaited bridge call that rejects used to abort
-    // the whole render - the fields simply vanished.
-    //
-    // ⚠ And do NOT cache a failure. `state.profiles = []` looks like "loaded, none
-    // saved", and [] is TRUTHY in JS - so `if (!state.profiles)` never fires again and
-    // an empty first result sticks for the whole session. That was a reported bug: no
-    // profiles at open (the fetch ran before the pywebview bridge existed), then they
-    // appeared after a save. Only a SUCCESSFUL reply is cached; a failure leaves null
-    // so the next render retries.
-    let rows = null;
-    try {
-      if (window.pywebview && window.pywebview.api &&
-          window.pywebview.api.profiles_list) {
-        const r = await window.pywebview.api.profiles_list();
-        if (r && r.ok !== false) rows = r.profiles || [];
+  const { connections, current: cur, warnings, max } = state.conns;
+  const d = state.drafts.conn;
+  host.innerHTML = `
+    <div class="now"><div class="grow"><div class="help">In use now</div>
+      <div class="name" id="now-name">${escapeHtml(cur.saved_as || cur.model_name || "No model chosen")}</div>
+      <div class="desc" id="now-model">${escapeHtml(cur.saved_as ? cur.model_name + " · " : "")}${escapeHtml(shortUrl(cur.server_url))}</div>
+      <div class="state" id="conn-state" role="status"></div></div>
+      <button class="btn" id="conn-test">Test</button></div>
+    ${(warnings || []).length ? `<div class="notice"><strong>Sampling values that can scramble replies on OpenRouter</strong>${warnings.map(w => `<div>${escapeHtml(w)}</div>`).join("")}</div>` : ""}
+    <div class="group-head"><div class="grow"><h2>Your connections</h2></div>
+      ${connections.length > 8 ? `<div><input id="conn-filter" type="text" placeholder="Filter" aria-label="Filter connections"></div>` : ""}
+      <button class="btn" id="conn-add">Add connection</button></div>
+    <div class="card" id="conn-list"></div>`;
+  paintTest();
+  const list = host.querySelector("#conn-list");
+  if (!cur.saved_as) {
+    const line = document.createElement("div");
+    line.className = "line";
+    line.innerHTML = `<div class="body"><div class="name">Current connection</div><div class="desc">${escapeHtml(cur.model_name)} · ${escapeHtml(shortUrl(cur.server_url))} · not in your list yet</div></div>
+      <span class="inuse">✓ In use</span><button class="btn" id="conn-keep">Save to list</button>`;
+    line.querySelector("button").onclick = () => editConnection({ ...cur, name: "" }, { current: true });
+    list.appendChild(line);
+    if (d && d.meta.current) list.appendChild(connForm());
+  }
+  for (const c of connections) {
+    const line = document.createElement("div");
+    line.className = "line conn";
+    line.dataset.conn = c.name;
+    const editing = d && d.meta.old === c.name, differs = c.active && !cur.exact;
+    line.innerHTML = `<div class="body"><div class="name">${escapeHtml(c.name)}</div>
+        <div class="desc">${escapeHtml(c.model_name || "no model chosen")} · ${escapeHtml(shortUrl(c.server_url))}${differs ? " · details in use differ" : ""}</div></div>
+      ${differs ? `<button class="btn" data-act="keep">Keep current</button><button class="btn" data-act="apply">Use saved</button>` : ""}
+      ${c.active ? `<span class="inuse">✓ In use</span>` : `<button class="btn" data-act="use">Use</button>`}
+      <button class="btn" data-act="edit" ${editing ? "disabled" : ""}>Edit</button>
+      <details class="menu"><summary aria-label="More for ${escapeHtml(c.name)}">⋯</summary><div>
+        <button data-act="dup">Duplicate</button>${c.active ? "" : `<button data-act="del">Delete</button>`}</div></details>`;
+    line.onclick = async (e) => {
+      const act = e.target.dataset.act;
+      if (!act) return;
+      line.querySelector(".menu").open = false;
+      if (act === "use") useConnection(c.name);
+      if (act === "apply" && connFormFree()) connAction(() => api().connection_use(c.name), true);
+      if (act === "keep" && connFormFree()) connAction(() => api().connection_save(c.name, { ...cur, name: c.name }, false, true));
+      if (act === "edit") editConnection(c);
+      if (act === "dup") {
+        if (d && draftDirty(d)) { saveFirst("connection"); return; }
+        const r = await connAction(() => api().connection_duplicate(c.name));
+        if (r.ok) editConnection(state.conns.connections.find(x => x.name === r.name));
       }
-    } catch (e) {
-      rows = null;
-    }
-    if (rows === null) {
-      setTimeout(() => { if (!state.profiles) render(); }, 300);
-      state.profiles = null;
-      const note = document.createElement("div");
-      note.className = "conn-hint";
-      note.textContent = "Loading saved connections…";
-      panel.appendChild(note);
-      return;
-    }
-    state.profiles = rows;
+      if (act === "del" && await ask("Delete “" + c.name + "”?", "Its server, key and model are removed from DeskPilot.", [
+        { id: "del", label: "Delete", kind: "danger" }, { id: "", label: "Cancel" }]) === "del") {
+        const r = await connAction(() => api().connection_delete(c.name));
+        if (r.ok && state.drafts.conn && state.drafts.conn.meta.old === c.name) { delete state.drafts.conn; render(); }
+      }
+    };
+    list.appendChild(line);
+    if (editing) list.appendChild(connForm());
   }
-
-  const servers = state.profiles.filter(p => p.kind !== "openrouter");
-  const ors = state.profiles.filter(p => p.kind === "openrouter");
-  const isOR = /openrouter/i.test(state.values.server_url || "");
-  const editing = state.editing || null;
-
-  const optRows = (list, label) =>
-    `<option value="">${label}</option>` +
-    list.map(p => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)}` +
-      (p.server_url ? ` — ${escapeHtml(p.server_url.replace(/^https?:\/\//, ""))}` : "") +
-      `</option>`).join("");
-
-  // ── 1. saved connections ────────────────────────────────────────────────
-  const bar = document.createElement("div");
-  bar.className = "conn-row";
-  bar.innerHTML = `
-    <select id="prof-pick">${optRows(servers, "Saved connections…")}</select>
-    <button class="btn" id="prof-apply" disabled>Load</button>
-    <button class="btn" id="prof-del" disabled>Delete</button>`;
-  panel.appendChild(bar);
-
-  const hint = document.createElement("div");
-  hint.className = "conn-hint";
-  hint.textContent = servers.length
-    ? `${servers.length} saved connection(s). Load one to edit it.`
-    : `No saved connections yet — fill in the fields below, then name and save one.`;
-  panel.appendChild(hint);
-
-  // ── 2. save / update ────────────────────────────────────────────────────
-  const saveBar = document.createElement("div");
-  saveBar.className = "conn-save";
-  saveBar.innerHTML = `
-    <input type="text" id="prof-name" placeholder="Name this connection to save it as a profile"
-           value="${editing ? escapeHtml(editing.name) : ""}">
-    <button class="btn primary" id="prof-save">${editing
-      ? "Update “" + escapeHtml(editing.name) + "”" : "Save as profile"}</button>
-    <button class="btn" id="prof-new" ${editing ? "" : "disabled"}>New</button>`;
-  panel.appendChild(saveBar);
-
-  const saveHint = document.createElement("div");
-  saveHint.className = "conn-hint";
-  saveHint.textContent = editing
-    ? `Editing “${editing.name}”. Change anything below and press Update to save the `
-      + `changes to this profile. Press New to save a separate copy instead.`
-    : `Saves the Server URL, API key, Model Name and provider pin below. Saving an `
-      + `existing name replaces it.`;
-  panel.appendChild(saveHint);
-
-  // Sampler values carried over from a local server are legal on a router but can
-  // produce degenerate output there - measured: top_k=20 from a llama.cpp box produced
-  // token soup on a second PC. Advisory only; nothing changes automatically.
-  try {
-    const w = await window.pywebview.api.sampler_warnings(state.values);
-    if (w && w.is_router && (w.notes || []).length) {
-      const box = document.createElement("div");
-      box.className = "conn-warn";
-      box.innerHTML = `<strong>Sampler settings that can scramble output on a `
-        + `router</strong>` + w.notes.map(n => `<div>${escapeHtml(n)}</div>`).join("");
-      panel.appendChild(box);
-    }
-  } catch (e) { /* advisory only - never block the panel */ }
-
-  // ── 3. OpenRouter ──────────────────────────────────────────────────────
-  const orBox = document.createElement("div");
-  orBox.className = "conn-row or-row";
-  orBox.innerHTML = `
-    <label class="conn-check">
-      <input type="checkbox" id="or-box" ${isOR ? "checked" : ""}>
-      <span>OpenRouter</span>
-    </label>
-    <select id="or-pick">${optRows(ors, "OpenRouter profiles…")}</select>
-    <button class="btn" id="or-apply" disabled>Load</button>
-    <button class="btn" id="or-del" disabled>Delete</button>`;
-  panel.appendChild(orBox);
-
-  // ── 4. paste box (OpenRouter only) ─────────────────────────────────────
-  const paste = document.createElement("div");
-  paste.className = "conn-paste";
-  paste.id = "or-paste";
-  paste.style.display = isOR ? "" : "none";
-  paste.innerHTML = `
-    <textarea rows="4" placeholder='Paste the Python (OpenAI) sample from the model page, or {"base_url":"…","api_key":"…","model":"…"}'></textarea>
-    <div class="conn-row">
-      <button class="btn" id="or-parse">Extract into form</button>
-    </div>`;
-  panel.appendChild(paste);
-
-  // ── 5. the fields ──────────────────────────────────────────────────────
-  for (const f of (sec.fields || [])) panel.appendChild(fieldEl(f));
-
-  const setStatusSafe = (t, k) => { try { setStatus(t, k); } catch (e) {} };
-
-  const wirePick = (selId, btnId, delId, kind) => {
-    const sel = el(selId), btn = el(btnId), del = el(delId);
-    if (!sel || !btn || !del) return;
-    // Preselect the profile being edited, so the dropdown reflects reality.
-    if (editing && editing.kind === (kind === "OpenRouter" ? "openrouter" : "server")) {
-      sel.value = editing.name;
-    }
-    const sync = () => { btn.disabled = del.disabled = !sel.value; };
-    sel.onchange = sync; sync();
-    btn.onclick = async () => {
-      const r = await window.pywebview.api.profile_apply(sel.value);
-      if (!r.ok) { setStatusSafe(r.message, "err"); return; }
-      for (const [k, v] of Object.entries(r.values)) state.values[k] = v;
-      // Remember WHICH profile is loaded, so Update can write back to it.
-      state.editing = { name: r.name,
-                        kind: (kind === "OpenRouter" ? "openrouter" : "server") };
-      state.profiles = null; render();
-      setStatusSafe("Loaded " + kind + " profile: " + r.name + " — edit and Update to save changes.", "ok");
+  if (d && !d.meta.old && !d.meta.current) list.appendChild(connForm());
+  host.querySelector("#conn-test").onclick = testNow;
+  host.querySelector("#conn-add").onclick = () => connections.length >= max
+    ? setStatus("The list is full (" + max + "). Delete one first.", "bad") : editConnection({});
+  const fi = host.querySelector("#conn-filter");
+  if (fi) {
+    fi.value = state.connFilter || "";
+    fi.oninput = () => {
+      state.connFilter = fi.value;
+      list.querySelectorAll(".conn").forEach(l => l.classList.toggle("hidden", !l.textContent.toLowerCase().includes(fi.value.toLowerCase())));
     };
-    del.onclick = async () => {
-      if (!confirm("Delete profile '" + sel.value + "'?")) return;
-      const r = await window.pywebview.api.profile_delete(sel.value);
-      if (state.editing && state.editing.name === sel.value) state.editing = null;
-      state.profiles = r.profiles || []; render();
-      setStatusSafe("Deleted profile: " + sel.value, "ok");
-    };
-  };
-  wirePick("prof-pick", "prof-apply", "prof-del", "connection");
-  wirePick("or-pick", "or-apply", "or-del", "OpenRouter");
-
-  const box = el("or-box");
-  if (box) {
-    box.onchange = () => {
-      const p = el("or-paste");
-      if (p) p.style.display = box.checked ? "" : "none";
-    };
-  }
-
-  const parseBtn = el("or-parse");
-  if (parseBtn) {
-    parseBtn.onclick = async () => {
-      const ta = el("or-paste").querySelector("textarea");
-      const r = await window.pywebview.api.parse_snippet(ta.value || "");
-      if (!r.ok) { setStatusSafe(r.message, "err"); return; }
-      for (const [k, v] of Object.entries(r.values)) state.values[k] = v;
-      state.profiles = null; render();
-      setStatusSafe(r.message, "ok");
-    };
-  }
-
-  // "New": stop editing, so the next save creates a separate profile. Discoverable
-  // rather than a side effect of retyping the name box.
-  const newBtn = el("prof-new");
-  if (newBtn) {
-    newBtn.onclick = () => {
-      state.editing = null;
-      render();
-      const n = el("prof-name");
-      if (n) { n.value = ""; n.focus(); }
-      setStatusSafe("New profile — name it and press Save.", "ok");
-    };
-  }
-
-  const collect = () => {
-    const vals = {};
-    for (const k of ["server_url", "api_key", "model_name", "provider_routing",
-                     "context_window_override", "max_tokens"]) {
-      // The INPUT is the source of truth, not state.values: a re-render can re-seed
-      // state.values from the saved payload while the box on screen holds what the user
-      // actually typed. Measured: reading state alone dropped the api_key. data-key
-      // lives on the .field WRAPPER, which is where fieldEl puts it.
-      const wrap2 = document.querySelector(`#content .field[data-key="${k}"]`);
-      const inp2 = wrap2 ? wrap2.querySelector("input, select, textarea") : null;
-      if (inp2 && inp2.type === "checkbox") { vals[k] = inp2.checked; }
-      else if (inp2 && inp2.value !== undefined) { vals[k] = inp2.value; }
-      else if (state.values[k] !== undefined) { vals[k] = state.values[k]; }
-    }
-    return vals;
-  };
-
-  const saveBtn = el("prof-save");
-  if (saveBtn) {
-    saveBtn.onclick = async () => {
-      const typed = (el("prof-name").value || "").trim();
-      // While editing, the loaded profile's name wins unless the user deliberately
-      // typed a different one - so an accidental empty box cannot orphan the edit, and
-      // renaming still works as "save as new".
-      const name = typed || (editing ? editing.name : "");
-      if (!name) { setStatusSafe("Give the profile a name first.", "err"); return; }
-      const kind = (el("or-box") && el("or-box").checked) ? "openrouter" : "server";
-      const r = await window.pywebview.api.profile_save(name, collect(), kind);
-      state.profiles = r.profiles || [];
-      // The saved profile is now the one being edited, whichever path was taken.
-      state.editing = r.ok ? { name: name, kind: kind } : editing;
-      render();
-      setStatusSafe(r.message || (r.ok ? "Saved." : "Save failed."), r.ok ? "ok" : "err");
-    };
+    fi.oninput();
   }
 }
+document.addEventListener("click", (e) => {
+  document.querySelectorAll(".menu[open]").forEach(m => { if (!m.contains(e.target)) m.open = false; });
+});
 
-/* ── Team panel (v1.2.147) ──────────────────────────────────────────────────
-   The nine agents, each with an optional role, model and standing instructions, and the
-   reviewers for information. There is no form to submit: each card saves itself when a field
-   changes, so pressing the window's own Save (or leaving the tab) cannot lose an edit. */
-async function renderTeamPanel() {
-  const panel = document.createElement("div");
-  panel.className = "panel";
-  panel.id = "team-panel";
-  content.appendChild(panel);
-  panel.innerHTML = `<div class="empty">Loading the team…</div>`;
-  let data;
-  try { data = await window.pywebview.api.team_list(); }
-  catch (e) { panel.innerHTML = `<div class="empty">${escapeHtml(String(e))}</div>`; return; }
-  if (!data || !data.ok) { panel.innerHTML = `<div class="empty">Could not load the team.</div>`; return; }
-  const eps = data.endpoints || [];
-  const card = "border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px";
-  /* Auto, Main model and Consultant are always offered; models added under Subagents follow. */
+/* List a server's models: a single one is filled in, several open the browser. */
+async function pickModel(call, note, still, set) {
+  note.textContent = "Asking the server…";
+  let r;
+  try { r = await call(); } catch (e) { r = { message: String(e) }; }
+  if (!still()) return null;
+  const ids = (r && r.ids) || [], loaded = (r && r.loaded) || [];
+  if (!ids.length) { note.textContent = (r && (r.message || r.note)) || "The server returned no models."; return r; }
+  note.textContent = "";
+  const only = loaded.length === 1 ? loaded[0] : (ids.length === 1 ? ids[0] : "");
+  if (only) { set(only); setStatus("Filled in the model this server has ready: " + only, "ok"); }
+  else openModelBrowser(r.rows && r.rows.length ? r.rows : ids.map(id => ({ id })), set);
+  return r;
+}
+
+/* ── consultant ───────────────────────────────────────────── */
+function renderConsultantPanel(host) {
+  if (!state.conns) return;                     /* drawn again when the connections arrive */
+  const c = state.conns.consultant, d = state.consultOpen && state.drafts.consult;
+  const mode = d ? "custom" : c.mode;
+  const opt = (v, t) => `<option value="${escapeHtml(v)}"${v === mode ? " selected" : ""}>${escapeHtml(t)}</option>`;
+  host.innerHTML = `<div class="card"><div class="line"><div class="body"><div class="name">Ask this model</div>
+      <div class="desc">${escapeHtml(c.mode === "off" ? "Off" : c.model + " · " + shortUrl(c.server_url))}</div></div>
+      <select id="consult-pick" aria-label="Consultant model" style="max-width:240px">${opt("off", "Off")}
+        ${state.conns.connections.filter(x => x.model_name && x.server_url).map(x => opt("use:" + x.name, x.name)).join("")}${opt("custom", "Custom…")}</select>
+      ${c.mode === "custom" && !d ? `<button class="btn" id="consult-edit">Edit</button>` : ""}</div></div>`;
+  const openCustom = () => {
+    state.consultOpen = true;
+    openDraft("consult", "models", { server_url: c.server_url, api_key: "", clear_key: false, model: c.model }, { has_key: c.has_key });
+    render();
+  };
+  host.querySelector("#consult-pick").onchange = async (e) => {
+    const v = e.target.value;
+    if (v === "custom") { openCustom(); return; }
+    if (c.mode === "custom" && v !== "off" && await ask("Replace the custom consultant?",
+      "Its server, key and model are replaced by “" + v.slice(4) + "”.", [
+      { id: "yes", label: "Replace", kind: "primary" }, { id: "", label: "Cancel" }]) !== "yes") { render(); return; }
+    state.consultOpen = false;
+    delete state.drafts.consult;
+    if (!(await connAction(() => api().consultant_set(v))).ok) render();
+  };
+  const ed = host.querySelector("#consult-edit");
+  if (ed) ed.onclick = openCustom;
+  if (!d) return;
+  const form = document.createElement("div");
+  form.className = "form";
+  form.innerHTML = `
+    <div class="f"><label for="xf-url">Server</label><input id="xf-url" type="text" data-d="server_url" spellcheck="false">${errLine("server_url")}</div>
+    ${keyRow("xf-key", d)}
+    <div class="f"><label for="xf-model">Model</label><div class="path-row"><input id="xf-model" type="text" data-d="model" spellcheck="false"><button class="btn" id="xf-list">List models</button></div>
+      <div class="under help" id="xf-note"></div>${errLine("model")}</div>${errLine("_")}
+    <div class="form-actions"><button class="btn primary" id="xf-save">Save</button><button class="btn" id="xf-cancel">Cancel</button></div>`;
+  bindDraft(form, "consult");
+  form.querySelector("#xf-save").onclick = () => saveDraft("consult");
+  form.querySelector("#xf-cancel").onclick = () => { delete state.drafts.consult; state.consultOpen = false; render(); };
+  form.querySelector("#xf-list").onclick = () => pickModel(() => api().consultant_models(d.v.server_url, d.v.api_key),
+    form.querySelector("#xf-note"), () => state.drafts.consult === d,
+    (id) => { d.v.model = id; delete d.errors.model; render(); });
+  host.firstChild.appendChild(form);
+}
+
+/* ── extra models for agents ──────────────────────────────── */
+async function renderEndpointsPanel(host) {
+  if (!state.endpoints) {
+    host.innerHTML = `<div class="card"><div class="empty">Loading…</div></div>`;
+    try { await loadEndpoints(); } catch (e) { host.innerHTML = `<div class="card"><div class="empty">${escapeHtml(e.message || e)}</div></div>`; return; }
+  }
+  const rows = state.endpoints.endpoints, d = state.drafts.ep;
+  host.innerHTML = `<div class="card" id="ep-list"></div>`;
+  const card = host.firstChild;
+  const edit = (r) => {
+    if (state.drafts.ep && draftDirty(state.drafts.ep)) { saveFirst("extra model"); return; }
+    openDraft("ep", "models", { name: r.name || "", server_url: r.server_url || "", api_key: "", clear_key: false,
+                                model: r.model || "", context_window: r.context_window ? String(r.context_window) : "" },
+      { old: r.name || "", has_key: !!r.has_key });
+    render();
+    if (el("ep-name")) el("ep-name").focus();
+  };
+  for (const r of rows) {
+    const line = document.createElement("div");
+    line.className = "line";
+    line.innerHTML = `<div class="body"><div class="name">${escapeHtml(r.name)}${r.usable ? "" : ` <span class="tag off">incomplete: agents use the main model</span>`}</div>
+      <div class="desc">${escapeHtml(r.model)} · ${escapeHtml(shortUrl(r.server_url))}</div></div>
+      <button class="btn" data-ep-edit="${escapeHtml(r.name)}">Edit</button><button class="btn danger" data-ep-del="${escapeHtml(r.name)}">Remove</button>`;
+    line.querySelector("[data-ep-edit]").onclick = () => edit(r);
+    line.querySelector("[data-ep-del]").onclick = async () => {
+      if (await ask("Remove “" + r.name + "”?", "Agents set to it will use your main model.", [
+        { id: "del", label: "Remove", kind: "danger" }, { id: "", label: "Cancel" }]) !== "del") return;
+      const res = await api().endpoint_remove(r.name);
+      if (!res || !res.ok) { setStatus("Could not remove it.", "bad"); return; }
+      state.endpoints = res;
+      state.team = null;
+      if (state.drafts.ep && state.drafts.ep.meta.old === r.name) delete state.drafts.ep;
+      render();
+      setStatus("Removed " + r.name, "ok");
+    };
+    card.appendChild(line);
+  }
+  if (!d) {
+    card.insertAdjacentHTML("beforeend", `<div class="line"><div class="body desc">${rows.length ? "" : "None added"}</div><button class="btn" id="ep-new">Add a model</button></div>`);
+    card.querySelector("#ep-new").onclick = () => edit({});
+    return;
+  }
+  const form = document.createElement("div");
+  form.className = "form";
+  form.innerHTML = `
+    <div class="f"><label for="ep-name">Name</label><input id="ep-name" type="text" data-d="name" placeholder="local"><div class="help">One word. The assistant uses it to pick this model.</div>${errLine("name")}</div>
+    <div class="f"><label for="ep-url">Server</label><input id="ep-url" type="text" data-d="server_url" placeholder="http://127.0.0.1:11434/v1" spellcheck="false">${errLine("server_url")}</div>
+    ${keyRow("ep-key", d)}
+    <div class="f"><label for="ep-model">Model</label><div class="path-row"><input id="ep-model" type="text" data-d="model" spellcheck="false"><button class="btn" id="ep-models">List models</button></div>
+      <div class="under help" id="ep-note"></div>${errLine("model")}</div>
+    <div class="f"><label for="ep-ctx">Context length</label><input id="ep-ctx" type="text" inputmode="numeric" data-d="context_window" placeholder="Blank = ask the server">${errLine("context_window")}</div>${errLine("_")}
+    <div class="form-actions"><button class="btn primary" id="ep-add">Save</button><button class="btn" id="ep-cancel">Cancel</button></div>`;
+  bindDraft(form, "ep");
+  form.querySelector("#ep-add").onclick = () => saveDraft("ep");
+  form.querySelector("#ep-cancel").onclick = () => { delete state.drafts.ep; render(); };
+  form.querySelector("#ep-models").onclick = () => pickModel(() => api().endpoint_models(d.v.server_url, d.v.api_key, d.meta.old),
+    form.querySelector("#ep-note"), () => state.drafts.ep === d, (id) => { d.v.model = id; delete d.errors.model; render(); });
+  card.appendChild(form);
+}
+
+/* ── agents ───────────────────────────────────────────────── */
+async function renderTeamPanel(host) {
+  if (!state.team) {
+    host.innerHTML = `<div class="card"><div class="empty">Loading the team…</div></div>`;
+    try { await loadTeam(); } catch (e) { host.innerHTML = `<div class="card"><div class="empty">${escapeHtml(e.message || e)}</div></div>`; return; }
+    paintReviewers();
+  }
+  const data = state.team, eps = data.endpoints || [];
+  /* Auto, Main model and Consultant are always offered; extra models follow. */
   const opts = (m) => {
     const o = (v, label, off) => `<option value="${escapeHtml(v)}"${v === m.endpoint ? " selected" : ""}${off ? " disabled" : ""}>${escapeHtml(label)}</option>`;
     const has = (n) => eps.includes(n);
@@ -939,293 +1190,120 @@ async function renderTeamPanel() {
     if (!has("main")) h += o("main", "Main model");
     if (!has("consultant") && (data.consultant || m.endpoint !== "consultant"))
       h += o("consultant", data.consultant ? "Consultant" : "Consultant (not set up)", !data.consultant);
-    h += eps.map((n) => o(n, n + " (Subagents)")).join("");
+    h += eps.map((n) => o(n, n + " (extra)")).join("");
     return m.endpoint_ok ? h : h + o(m.endpoint, m.endpoint + " (not set up - uses the main model)");
   };
-  panel.innerHTML = `
-    <div class="hint">Changes on this page save by themselves. If an agent with a role is busy,
-      another one stands in with the same role and instructions.</div>
-    <div class="hint"><strong>Auto</strong>: the assistant picks the model for each job.
-      <strong>Main model</strong>${data.main_model ? " (" + escapeHtml(data.main_model) + ")" : ""} and
-      <strong>Consultant</strong>${data.consultant ? " (" + escapeHtml(data.consultant) + ")" : ""}: always that
-      model. If a model is offline, the agent carries on with the main model and tells the assistant.
-      An agent on the consultant sends its work to the consultant's server.</div>
-    ${(data.members || []).map((m) => `
-    <div class="field" data-member="${escapeHtml(m.name)}" style="${card}">
-      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
-        <strong>${escapeHtml(m.name)}</strong><span class="help" style="margin:0" data-msg role="status"></span>
-      </div>
-      <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,200px);gap:6px 8px">
-        <input type="text" data-f="role" aria-label="${escapeHtml(m.name)}: role" maxlength="${data.role_max}"
-          placeholder="Role (blank = the assistant decides)" value="${escapeHtml(m.role)}">
-        <select data-f="endpoint" aria-label="${escapeHtml(m.name)}: model" title="Which model this agent runs on"
-          style="min-width:0;width:100%;background:var(--bg-input);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 8px;font:inherit">${opts(m)}</select>
-        <textarea data-f="instructions" rows="2" aria-label="${escapeHtml(m.name)}: standing instructions"
-          style="grid-column:1 / -1;min-height:0;height:56px" maxlength="${data.instr_max}"
-          placeholder="Standing instructions (optional), e.g. Report only real bugs, with file and line."></textarea>
-      </div>
-    </div>`).join("")}
-    <div class="sec-head" style="margin:18px 0 10px"><h1 style="font-size:15px">Reviewers</h1>
-      <p>For information. They check the agents' work and only report. Their names come from their
-      models; switch them on or off under Agent team.</p></div>
-    <div id="team-reviewers" style="${card}">
-      ${data.reviews_on
-        ? (data.reviewers || []).map((r) => `<div><strong>${escapeHtml(r.name)}</strong>
-            <span class="help">${escapeHtml(r.where)}</span></div>`).join("")
-          + (data.review_note ? `<div class="help">${escapeHtml(data.review_note)}</div>` : "")
-        : `<div class="help">Reviews are switched off under Agent team.</div>`}
-    </div>`;
-  for (const m of (data.members || [])) {
-    const box = panel.querySelector(`[data-member="${m.name}"]`);
-    const f = (k) => box.querySelector(`[data-f="${k}"]`);
-    const msg = box.querySelector("[data-msg]");
-    f("instructions").value = m.instructions || "";   /* as a value: no HTML, newlines kept */
-    let n = 0;
-    box.addEventListener("change", async () => {
-      const mine = ++n;
-      msg.style.color = "";
-      msg.textContent = "Saving…";
-      let res;
-      try {
-        res = await window.pywebview.api.team_save(m.name, f("role").value,
-          f("endpoint").value, f("instructions").value);
-      } catch (e) { res = { ok: false, error: "Could not reach the app: " + String(e) }; }
-      if (mine !== n) return;                          /* a newer save owns the message */
-      const ok = !!(res && res.ok);
-      msg.textContent = ok ? "Saved" : ("Not saved: " + ((res && res.error) || "unknown error"));
-      msg.style.color = ok ? "var(--ok, #4caf50)" : "var(--err, #e06c6c)";
-    });
+  host.innerHTML = `<div class="card"></div><div class="hint" style="margin:8px 2px 0">Auto lets the assistant choose.
+    If a model is offline, the agent uses the main model. An agent on the consultant sends its work to the consultant's server.</div>`;
+  const card = host.firstChild;
+  for (const m of data.members) {
+    const id = "team:" + m.name, open = !!state.drafts[id];
+    const box = document.createElement("div");
+    box.className = "team-member";
+    box.dataset.member = m.name;
+    box.innerHTML = `<div class="line team-line"><div class="name">${escapeHtml(m.name)}</div>
+      <div class="role" title="${escapeHtml(m.role)}">${escapeHtml(m.role || "No role")}</div>
+      <select data-f="endpoint" aria-label="${escapeHtml(m.name)}: model">${opts(m)}</select>
+      <button class="btn" data-f="edit" aria-expanded="${open}">${open ? "Cancel" : "Edit"}</button></div>`;
+    const sel = box.querySelector("[data-f=endpoint]");
+    sel.onchange = async () => {
+      const was = m.endpoint, want = sel.value;
+      let r;
+      try { r = await api().team_save(m.name, m.role, want, m.instructions); } catch (e) { r = null; }
+      if (r && r.ok) { m.endpoint = want; m.endpoint_ok = true; setStatus(m.name + ": saved", "ok"); return; }
+      sel.value = was;
+      setStatus("Not saved: " + ((r && r.error) || "could not reach the app"), "bad");
+    };
+    box.querySelector("[data-f=edit]").onclick = () => {
+      if (open) delete state.drafts[id];
+      else openDraft(id, "agents", { role: m.role, instructions: m.instructions }, { name: m.name, row: m });
+      render();
+    };
+    if (open) {
+      state.drafts[id].meta.row = m;
+      const form = document.createElement("div");
+      form.className = "form";
+      form.innerHTML = `<div class="f"><span>Role</span><input type="text" data-d="role" aria-label="${escapeHtml(m.name)}: role" maxlength="${data.role_max}" placeholder="Code reviewer"><div class="help">The assistant picks this agent for jobs that fit.</div></div>
+        <div class="f"><span>Instructions</span><textarea data-d="instructions" aria-label="${escapeHtml(m.name)}: instructions" maxlength="${data.instr_max}" placeholder="Report only real bugs, with file and line."></textarea></div>
+        ${errLine("_")}<div class="form-actions"><button class="btn primary" data-f="save">Save</button></div>`;
+      bindDraft(form, id);
+      form.querySelector("[data-f=save]").onclick = () => saveDraft(id);
+      box.appendChild(form);
+    }
+    card.appendChild(box);
   }
 }
+function renderReviewersPanel(card) {
+  card.insertAdjacentHTML("beforeend", `<div class="line" id="team-reviewers"></div>`);
+  paintReviewers();
+}
+function paintReviewers() {
+  const box = el("team-reviewers"), t = state.team;
+  if (!box || !t) return;
+  box.innerHTML = `<div class="body">${t.reviews_on
+    ? (t.reviewers || []).map(r => `<div><span class="name">${escapeHtml(r.name)}</span> <span class="desc">${escapeHtml(r.where)}</span></div>`).join("")
+      + (t.review_note ? `<div class="desc">${escapeHtml(t.review_note)}</div>` : "")
+    : `<div class="desc">Reviews are off.</div>`}</div>`;
+}
 
-/* ── endpoints panel (Batch 6) ────────────────────────────────────────────
-   Extra models a subagent can be pinned to. With none configured every child runs on
-   the primary, so this panel is optional by design and says so. A row is only useful
-   if ALL of name/url/model are set - the resolver treats anything less as unconfigured
-   and falls back to the primary, so a half-filled row is marked rather than trusted. */
-async function renderEndpointsPanel() {
-  const panel = document.createElement("div");
-  panel.className = "panel";
-  content.appendChild(panel);
-  panel.innerHTML = `<div class="empty">Loading endpoints…</div>`;
-
-  let data;
-  try { data = await window.pywebview.api.endpoints_list(); }
-  catch (e) { panel.innerHTML = `<div class="empty">${escapeHtml(String(e))}</div>`; return; }
-  if (!data || !data.ok) {
-    panel.innerHTML = `<div class="empty">${escapeHtml((data && data.message) || "Failed")}</div>`;
+/* ── MCP servers ──────────────────────────────────────────── */
+async function renderMcpPanel(host) {
+  if (!state.mcp) {
+    host.innerHTML = `<div class="card"><div class="empty">Loading servers…</div></div>`;
+    try { await loadMcp(); } catch (e) { host.innerHTML = `<div class="card"><div class="empty">${escapeHtml(e.message || e)}</div></div>`; return; }
+  }
+  host.innerHTML = `<div class="card" id="mcp-list"></div><div class="hint" style="margin:8px 2px 0">Each server is a program that runs on this PC as you.
+    Its tools start on Ask Permission. ${state.mcp.length} of ${state.mcpMax} used.</div>`;
+  const card = host.firstChild, d = state.drafts.mcp;
+  for (const s of state.mcp) {
+    const env = Object.keys(s.env || {});
+    const line = document.createElement("div");
+    line.className = "line";
+    line.innerHTML = `<div class="body"><div class="name">${escapeHtml(s.name)}</div><div class="meta">${escapeHtml(s.command)} ${escapeHtml((s.args || []).join(" "))}</div>
+      ${env.length ? `<div class="meta">Env vars set: ${escapeHtml(env.join(", "))}</div>` : ""}</div><button class="btn danger" data-remove="${escapeHtml(s.name)}">Remove</button>`;
+    line.querySelector("button").onclick = async () => {
+      if (await ask("Remove “" + s.name + "”?", "Its command and env vars are removed from DeskPilot.", [
+        { id: "del", label: "Remove", kind: "danger" }, { id: "", label: "Cancel" }]) !== "del") return;
+      const res = await api().mcp_remove(s.name);
+      if (!res || !res.ok) { setStatus((res && res.message) || "Could not save", "bad"); return; }
+      state.mcp = res.servers || [];
+      render();
+      setStatus("Removed " + s.name, "ok");
+    };
+    card.appendChild(line);
+  }
+  if (!d) {
+    card.insertAdjacentHTML("beforeend", `<div class="line"><div class="body desc">${state.mcp.length ? "" : "None added"}</div><button class="btn" id="mcp-new">Add a server</button></div>`);
+    card.querySelector("#mcp-new").onclick = () => { openDraft("mcp", "tools", { name: "", command: "", args: "", env: "" }); render(); el("mcp-name").focus(); };
     return;
   }
-  const rows = data.endpoints || [];
-  state.endpoints = rows;
-
-  const primary = data.primary || "(primary model)";
-  const rowHtml = rows.map((r) => `
-    <div class="field" style="border:1px solid var(--line,#333);border-radius:8px;padding:10px;margin-bottom:8px">
-      <div style="display:flex;align-items:center;gap:8px">
-        <strong>${escapeHtml(r.name)}</strong>
-        ${r.usable ? "" : `<span class="hint" style="color:#d9a33a">incomplete - will fall back to the primary</span>`}
-        <span style="flex:1"></span>
-        <button class="btn small" data-ep-edit="${escapeHtml(r.name)}">Edit</button>
-        <button class="btn small" data-ep-del="${escapeHtml(r.name)}">Remove</button>
-      </div>
-      <div class="help">${escapeHtml(r.model)} via ${escapeHtml(r.server_url)}${r.api_key ? " (key set)" : " (no key)"}${r.context_window ? " · context " + Number(r.context_window).toLocaleString() + " tokens (manual)" : " · context detected from the server"}</div>
-    </div>`).join("");
-
-  panel.innerHTML = `
-    <div class="hint">
-      ${rows.length
-        ? `${rows.length} endpoint${rows.length === 1 ? "" : "s"} configured.`
-        : "No endpoints configured, so every subagent runs on the primary model."}
-      The primary is <strong>${escapeHtml(primary)}</strong>. Add one below to let the
-      assistant run a subagent on a different model - for example the same code review
-      on two models, so you can compare what each one finds.
-    </div>
-    <div id="ep-list">${rowHtml}</div>
-    <div class="sec-head" style="margin:18px 0 10px"><h1 style="font-size:15px">Add an endpoint</h1></div>
-    <div class="form-grid">
-      <div class="field">
-        <label>Name</label>
-        <input id="ep-name" type="text" placeholder="e.g. local">
-        <div class="help">One word. This is what the assistant passes as <code>endpoint</code>.</div>
-      </div>
-      <div class="field">
-        <label>Server URL</label>
-        <input id="ep-url" type="text" placeholder="http://127.0.0.1:11434/v1">
-        <div class="help">Any OpenAI-compatible endpoint, including /v1.</div>
-      </div>
-      <div class="field">
-        <label>API key</label>
-        <input id="ep-key" type="password" placeholder="blank for a local server">
-        <div class="help">Blank is fine for a local server that needs no auth.</div>
-      </div>
-      <div class="field">
-        <label>Model</label>
-        <input id="ep-model" type="text" placeholder="use List models">
-        <div class="help">Exact model ID. Guessing is how an endpoint ends up answering 400.</div>
-      </div>
-      <div class="field">
-        <label>Context length (optional)</label>
-        <input id="ep-ctx" type="text" inputmode="numeric" placeholder="blank = detect from the server">
-        <div class="help">Tokens this model can hold. Leave blank: it is read from the server, or learned the first time the server refuses an oversized request. Set it only if the server reports nothing or reports the wrong number.</div>
-      </div>
-    </div>
-    <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
-      <button class="btn small" id="ep-models">List models</button>
-      <button class="btn small primary" id="ep-add">${state.epEditing ? "Save changes" : "Add endpoint"}</button>
-      <span class="help" id="ep-msg"></span>
-    </div>
-    <div id="ep-model-list" class="help" style="margin-top:8px"></div>`;
-
-  const msg = panel.querySelector("#ep-msg");
-  panel.querySelectorAll("[data-ep-del]").forEach((b) => {
-    b.addEventListener("click", async () => {
-      const name = b.getAttribute("data-ep-del");
-      const res = await window.pywebview.api.endpoint_remove(name);
-      if (res && res.ok) { renderEndpointsPanel(); }
-      else { msg.textContent = "Could not remove that endpoint."; }
-    });
-  });
-
-  // v1.2.135: Edit loads the row back into the form. Without this the only way to fix a
-  // typo in a URL or model was to delete the endpoint and re-add it.
-  // NOTE: `editing` lives in module state (state.epEditing), not a closure local, because
-  // renderEndpointsPanel() rebuilds the whole panel - a closure variable would be reset by
-  // the re-render and the second click on "Save changes" would silently add a duplicate.
-  panel.querySelectorAll("[data-ep-edit]").forEach((b) => {
-    b.addEventListener("click", () => {
-      const name = b.getAttribute("data-ep-edit");
-      const row = (state.endpoints || []).find((e) => e.name === name);
-      if (!row) return;
-      state.epEditing = row.name;
-      panel.querySelector("#ep-name").value = row.name;
-      panel.querySelector("#ep-url").value = row.server_url || "";
-      panel.querySelector("#ep-key").value = "";   // never echo the stored key back
-      panel.querySelector("#ep-model").value = row.model || "";
-      panel.querySelector("#ep-ctx").value = row.context_window ? String(row.context_window) : "";
-      const btn = panel.querySelector("#ep-add");
-      btn.textContent = "Save changes";
-      msg.style.color = "";
-      msg.textContent = "Editing \u2018" + row.name + "\u2019. Leave the API key blank to keep "
-        + "the stored one.";
-      panel.querySelector("#ep-name").focus();
-    });
-  });
-
-  panel.querySelector("#ep-models").addEventListener("click", async () => {
-    const url = panel.querySelector("#ep-url").value.trim();
-    const key = panel.querySelector("#ep-key").value;
-    const list = panel.querySelector("#ep-model-list");
-    const modelInput = panel.querySelector("#ep-model");
-    if (!url) { list.textContent = "Enter a server URL first."; return; }
-    list.textContent = "Asking the server\u2026";
-    try {
-      const res = await window.pywebview.api.endpoint_models(url, key);
-      // v1.2.133: the bridge returns `ids` and `loaded`. This read `models` / `model_ids`,
-      // neither of which endpoint_models has ever returned, so `models` was always [] and
-      // the field never filled in - the click looked like it did nothing even though the
-      // call succeeded (the note even said "1 models from the expert endpoint").
-      const models = (res && (res.ids || res.models || res.model_ids)) || [];
-      if (!models.length) {
-        list.textContent = (res && (res.note || res.message)) || "The server returned no models.";
-        return;
-      }
-      // Exactly one model loaded: fill it in. Making the user click a one-item list is the
-      // same no-feedback trap in miniature, and it is the common case for a local server.
-      if (models.length === 1) {
-        modelInput.value = models[0];
-        list.textContent = "Filled in the only model this server serves: " + models[0];
-        return;
-      }
-      list.innerHTML = "Pick one (" + models.length + "): " + models.slice(0, 40).map((m) =>
-        `<a href="#" data-ep-pick="${escapeHtml(m)}" style="margin-right:8px">${escapeHtml(m)}</a>`
-      ).join(" ");
-      list.querySelectorAll("[data-ep-pick]").forEach((a) => {
-        a.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          modelInput.value = a.getAttribute("data-ep-pick");
-        });
-      });
-    } catch (e) { list.textContent = String(e); }
-  });
-
-  panel.querySelector("#ep-add").addEventListener("click", async () => {
-    const name = panel.querySelector("#ep-name").value.trim();
-    const url = panel.querySelector("#ep-url").value.trim();
-    const key = panel.querySelector("#ep-key").value;
-    const model = panel.querySelector("#ep-model").value.trim();
-    const ctx = panel.querySelector("#ep-ctx").value.trim();
-    const btn = panel.querySelector("#ep-add");
-    // v1.2.132: SAY SOMETHING EITHER WAY. This used to call renderEndpointsPanel() and
-    // return on success with no message at all, so a successful add looked identical to a
-    // click that did nothing - and errors only wrote into #ep-msg at the bottom of a long
-    // form, below the fold. Both outcomes now report next to the button that was pressed.
-    btn.disabled = true;
-    msg.textContent = state.epEditing ? "Saving\u2026" : "Adding\u2026";
-    let res;
-    try {
-      res = state.epEditing
-        ? await window.pywebview.api.endpoint_update(state.epEditing, name, url, key, model, ctx)
-        : await window.pywebview.api.endpoint_add(name, url, key, model, ctx);
-    } catch (e) {
-      btn.disabled = false;
-      msg.textContent = "Could not reach the app: " + String(e);
-      return;
-    }
-    btn.disabled = false;
-    if (res && res.ok) {
-      const wasEditing = state.epEditing;
-      state.epEditing = null;
-      state.endpoints = res.endpoints || [];
-      // Re-render so the new row appears, then restore a confirmation that survives it.
-      renderEndpointsPanel().then(() => {
-        const m2 = document.querySelector("#ep-msg");
-        if (m2) {
-          m2.textContent = wasEditing
-            ? "Saved changes to \u2018" + name + "\u2019."
-            : "Added \u2018" + name + "\u2019 (" + model + "). A subagent can now be "
-              + "pinned to it.";
-          m2.style.color = "var(--ok, #4caf50)";
-        }
-        setStatusSafe(wasEditing ? "Endpoint '" + name + "' updated."
-                                 : "Endpoint '" + name + "' added.", "ok");
-      });
-      return;
-    }
-    const errs = (res && res.errors) || {};
-    msg.textContent = errs._ || Object.values(errs)[0] || "Could not save that endpoint.";
-    msg.style.color = "var(--bad, #d9534f)";
-    setStatusSafe(msg.textContent, "bad");
-  });
+  const form = document.createElement("div");
+  form.className = "form";
+  form.innerHTML = `
+    <div class="f"><label for="mcp-name">Name</label><input id="mcp-name" type="text" data-d="name" placeholder="filesystem">${errLine("name")}</div>
+    <div class="f"><label for="mcp-command">Command</label><input id="mcp-command" type="text" data-d="command" placeholder="npx, or the full path to a program" spellcheck="false"></div>
+    <div class="f"><label for="mcp-args">Arguments</label><input id="mcp-args" type="text" data-d="args" spellcheck="false"><div class="help">Separated by spaces. Backslashes are kept as typed.</div></div>
+    <div class="f"><label for="mcp-env">Env vars</label><input id="mcp-env" type="text" data-d="env" spellcheck="false"><div class="help">KEY=VALUE, separated by spaces. Quote a value that contains spaces.</div></div>${errLine("_")}
+    <div class="form-actions"><button class="btn primary" id="mcp-add">Add and connect</button><button class="btn" id="mcp-cancel">Cancel</button></div>`;
+  bindDraft(form, "mcp");
+  form.querySelector("#mcp-add").onclick = () => saveDraft("mcp");
+  form.querySelector("#mcp-cancel").onclick = () => { delete state.drafts.mcp; render(); };
+  card.appendChild(form);
 }
 
 /* ── skills panel ─────────────────────────────────────────── */
-async function renderSkillsPanel() {
+async function renderSkillsPanel(host) {
   const panel = document.createElement("div");
   panel.className = "panel";
-  content.appendChild(panel);
+  host.appendChild(panel);
   panel.innerHTML = `<div class="empty">Scanning skill folders…</div>`;
 
   if (!state.skills) {
-    const res = await window.pywebview.api.skills_list();
-    if (!res.ok) { panel.innerHTML = `<div class="empty">${escapeHtml(res.message || "Scan failed")}</div>`; return; }
-    state.skills = res.skills;
-    state.skillsFolders = res.folders || [];
+    try { await loadSkills(); } catch (e) { panel.innerHTML = `<div class="empty">${escapeHtml(e.message || e)}</div>`; return; }
+    if (!panel.isConnected) return;
   }
 
   panel.innerHTML = "";
-  const folders = state.skillsFolders.map(f =>
-    `<div class="meta">${escapeHtml(f)}</div>`).join("");
-  panel.insertAdjacentHTML("beforeend", `
-    <div class="hint">
-      Scanned: ${state.skillsFolders.length} folder(s)
-      ${folders ? `<div>${folders}</div>` : ""}
-    </div>
-    <div class="hint warn">
-      Installing a skill does NOT enable it. Nothing is injected into the prompt
-      and no skill code runs until you tick it below.
-    </div>`);
-
   // installed list
   const bar = document.createElement("div");
   bar.className = "panel-toolbar";
@@ -1236,9 +1314,12 @@ async function renderSkillsPanel() {
   panel.appendChild(bar);
 
   const list = document.createElement("div");
-  list.className = "scroll-list";
+  list.className = "scroll-list card";
   list.id = "skill-list";
   panel.appendChild(list);
+  panel.insertAdjacentHTML("beforeend", `<div class="hint" style="margin:8px 2px 4px">A new skill stays off, and none of
+    its code runs, until you switch it on.</div>
+    <details class="hint" style="margin:0 2px"><summary>Folders scanned (${state.skillsFolders.length})</summary>${state.skillsFolders.map(f => `<div>${escapeHtml(f)}</div>`).join("")}</details>`);
 
   const drawList = () => {
     const q = (el("skill-filter").value || "").toLowerCase();
@@ -1253,7 +1334,6 @@ async function renderSkillsPanel() {
       const row = document.createElement("div");
       row.className = "row";
       const tags = [
-        s.enabled ? `<span class="tag ok">enabled</span>` : `<span class="tag off">disabled</span>`,
         s.supported ? "" : `<span class="tag">not on this OS</span>`,
         s.platforms ? `<span class="tag">${escapeHtml(s.platforms)}</span>` : "",
       ].join("");
@@ -1261,12 +1341,11 @@ async function renderSkillsPanel() {
         <div class="body">
           <div class="name">${escapeHtml(s.name)}</div>
           <div class="desc">${escapeHtml(s.description || "")}</div>
-          <div class="meta">${escapeHtml(s.dir || "")}</div>
         </div>
         <div class="actions">
           ${tags}
           <label class="switch">
-            <input type="checkbox" ${s.enabled ? "checked" : ""} ${s.supported ? "" : "disabled"}>
+            <input type="checkbox" role="switch" aria-label="${escapeHtml(s.name)}" ${s.enabled ? "checked" : ""} ${s.supported ? "" : "disabled"}>
             <span class="slider"></span>
           </label>
         </div>`;
@@ -1333,7 +1412,7 @@ async function renderCatalogPanel() {
       <button class="btn primary" id="cat-install">Install selected</button>
       <button class="btn" id="cat-close">Close</button>
     </div>
-    <div class="scroll-list" id="cat-list"></div>`;
+    <div class="scroll-list card" id="cat-list"></div>`;
 
   const list = el("cat-list");
   const drawCat = () => {
@@ -1346,7 +1425,7 @@ async function renderCatalogPanel() {
       const row = document.createElement("div");
       row.className = "row";
       row.innerHTML = `
-        <input type="checkbox" data-name="${escapeHtml(r.name)}">
+        <input type="checkbox" aria-label="${escapeHtml(r.name)}" data-name="${escapeHtml(r.name)}">
         <div class="body">
           <div class="name">${escapeHtml(r.name)}</div>
           <div class="desc">${escapeHtml(r.description || "")}</div>
@@ -1387,113 +1466,6 @@ async function renderCatalogPanel() {
   el("cat-close").onclick = close;
 }
 
-/* ── MCP panel ────────────────────────────────────────────── */
-async function renderMcpPanel() {
-  const panel = document.createElement("div");
-  panel.className = "panel";
-  content.appendChild(panel);
-  panel.innerHTML = `<div class="empty">Loading servers…</div>`;
-
-  if (!state.mcp) {
-    const res = await window.pywebview.api.mcp_list();
-    if (!res.ok) { panel.innerHTML = `<div class="empty">${escapeHtml(res.message || "Failed")}</div>`; return; }
-    state.mcp = res.servers || [];
-    state.mcpMax = res.max || 8;
-  }
-
-  panel.innerHTML = `
-    <div class="hint">
-      Stdio MCP servers only. Each server runs as a local subprocess with your
-      user privileges; its tools appear in the permission bar defaulting to
-      Ask Permission. ${state.mcp.length} of ${state.mcpMax} used.
-    </div>
-    <div id="mcp-list"></div>
-    <div class="sec-head" style="margin:18px 0 10px">
-      <h1 style="font-size:15px">Add a server</h1>
-    </div>
-    <div class="form-grid">
-      <div class="field">
-        <label>Name</label>
-        <input id="mcp-name" type="text" placeholder="e.g. filesystem">
-        <div class="help">Short identifier; becomes the mcp_&lt;name&gt;_&lt;tool&gt; prefix.</div>
-      </div>
-      <div class="field">
-        <label>Command</label>
-        <input id="mcp-command" type="text" placeholder="e.g. npx, or a full path to an executable">
-      </div>
-      <div class="field">
-        <label>Args</label>
-        <input id="mcp-args" type="text" placeholder="-m  mcp_server_fs  C:\\data">
-        <div class="help">Space-separated. Backslashes are preserved as typed.</div>
-      </div>
-      <div class="field">
-        <label>Env vars</label>
-        <input id="mcp-env" type="text" placeholder="PATH=&quot;C:\\Program Files\\bin&quot;">
-        <div class="help">Space-separated KEY=VALUE pairs; quote a value containing spaces.</div>
-      </div>
-    </div>
-    <div class="form-actions">
-      <button class="btn primary" id="mcp-add">Add &amp; connect</button>
-      <button class="btn" id="mcp-reset">Clear</button>
-    </div>
-    <div id="mcp-err" class="field-error"></div>`;
-
-  const drawServers = () => {
-    const list = el("mcp-list");
-    list.innerHTML = "";
-    if (!state.mcp.length) {
-      list.innerHTML = `<div class="empty">No MCP servers configured.</div>`;
-      return;
-    }
-    for (const s of state.mcp) {
-      const row = document.createElement("div");
-      row.className = "row";
-      row.innerHTML = `
-        <div class="body">
-          <div class="name">${escapeHtml(s.name)}</div>
-          <div class="meta">${escapeHtml(s.command)} ${escapeHtml((s.args || []).join(" "))}</div>
-          ${Object.keys(s.env || {}).length
-            ? `<div class="meta">env: ${escapeHtml(Object.entries(s.env).map(([k, v]) => k + "=" + v).join(" "))}</div>`
-            : ""}
-        </div>
-        <div class="actions">
-          <button class="btn danger" data-remove="${escapeHtml(s.name)}">Remove</button>
-        </div>`;
-      row.querySelector("button").onclick = async () => {
-        const res = await window.pywebview.api.mcp_remove(s.name);
-        if (!res.ok) { setStatus(res.message || "Could not save", "bad"); return; }
-        state.mcp = res.servers || [];
-        drawServers();
-        setStatus(`Removed ${s.name}`, "ok");
-      };
-      list.appendChild(row);
-    }
-  };
-  drawServers();
-
-  el("mcp-reset").onclick = () => {
-    for (const id of ["mcp-name", "mcp-command", "mcp-args", "mcp-env"]) el(id).value = "";
-    el("mcp-err").textContent = "";
-  };
-
-  el("mcp-add").onclick = async () => {
-    el("mcp-err").textContent = "";
-    const res = await window.pywebview.api.mcp_add(
-      el("mcp-name").value, el("mcp-command").value,
-      el("mcp-args").value, el("mcp-env").value);
-    if (!res.ok) {
-      const errs = res.errors || {};
-      el("mcp-err").textContent = errs.name || errs._ || "Could not add server.";
-      return;
-    }
-    state.mcp = res.servers || [];
-    drawServers();
-    el("mcp-reset").onclick();
-    setStatus("Server added — it connects when the app reloads settings.", "ok");
-  };
-}
-
-
 /* ── system prompt panel ──────────────────────────────────── */
 function renderSentView(meta) {
   /* Read-only by construction: a div, not a textarea, so nothing can be typed into the
@@ -1527,10 +1499,10 @@ function renderSentView(meta) {
   return wrap;
 }
 
-async function renderPromptPanel() {
+async function renderPromptPanel(host) {
   const panel = document.createElement("div");
   panel.className = "panel";
-  content.appendChild(panel);
+  host.appendChild(panel);
   panel.innerHTML = `<div class="empty">Reading ${escapeHtml("SYSTEMPROMPT.md")}…</div>`;
 
   if (state.promptBuf === null) {
@@ -1569,7 +1541,7 @@ async function renderPromptPanel() {
      persona block from this value on every save/startup/toggle, so editing that block in
      the file editor below is thrown away - which is what made the persona feel
      uneditable. This box is the control the schema's comment always claimed existed. */
-  if (state.promptPersona === undefined || state.promptPersona === null)
+  if (state.promptPersona === null)
     state.promptPersona = meta.persona || "";
   const pbox = document.createElement("div");
   pbox.className = "persona-box" + (meta.enabled ? "" : " off");
@@ -1604,33 +1576,9 @@ async function renderPromptPanel() {
     pCount.style.color = (meta.cap && n > meta.cap) ? "var(--danger)" : "var(--text-mute)";
     pSave.disabled = pta.value === (meta.persona || "");
   };
-  pta.addEventListener("input", () => { state.promptPersona = pta.value; paintPersona(); });
+  pta.addEventListener("input", () => { state.promptPersona = pta.value; paintPersona(); touch(); });
   paintPersona();
-  pSave.onclick = async () => {
-    if (dirty) {
-      // Saving the persona re-syncs the file; doing that with unsaved file edits in the
-      // buffer would silently discard them, so refuse instead of surprising the user.
-      state.promptMsg = { text: "Save or discard your SYSTEMPROMPT.md edits first - "
-                              + "saving the prompt rewrites the file.", warn: true };
-      render();
-      return;
-    }
-    setStatus("Saving prompt...");
-    const res = await window.pywebview.api.prompt_persona_save(pta.value);
-    if (!res.ok) {
-      state.promptMsg = { text: res.message, warn: true };
-      render();
-      setStatus("Not saved", "bad");
-      return;
-    }
-    state.prompt = res;
-    state.promptPersona = null;          // re-derive from the saved value
-    state.promptDisk = res.text;         // the file changed: the persona block was rewritten
-    state.promptBuf = res.text;
-    state.promptMsg = { text: "Custom prompt saved.", warn: false };
-    render();
-    setStatus("Saved", "ok");
-  };
+  pSave.onclick = savePersona;
 
   // tabs: the two views are different texts and must never be conflated
   const tabs = document.createElement("div");
@@ -1668,6 +1616,7 @@ async function renderPromptPanel() {
       foot.querySelector("#p-dirty").textContent =
         (state.promptBuf === state.promptDisk) ? "" : "unsaved changes";
       btnSave.disabled = state.promptBuf === state.promptDisk;
+      touch();
     });
   }
 
@@ -1719,11 +1668,17 @@ async function renderPromptPanel() {
     render();
   };
   pbox.querySelector("#prompt-enabled").onchange = async (e) => {
+    if (promptDirty()) {         /* the switch rewrites the file, which would drop these edits */
+      e.target.checked = !e.target.checked;
+      setStatus("Save or discard your SYSTEMPROMPT.md edits first.", "bad");
+      return;
+    }
+    const typed = personaDirty() ? state.promptPersona : null;
     const wasSize = meta.size, wasIn = meta.persona_in_file;
     const res = await window.pywebview.api.prompt_toggle(e.target.checked);
     if (!res.ok) { setStatus(res.message || "Could not save", "bad"); e.target.checked = !e.target.checked; return; }
     state.prompt = res;
-    state.promptPersona = null;
+    state.promptPersona = typed;
     // The file changed underneath the editor: the persona block was added or removed. Adopt
     // the real bytes, or the editor would show a file that no longer exists on disk.
     state.promptDisk = res.text;
@@ -1741,34 +1696,7 @@ async function renderPromptPanel() {
 
   foot.querySelector("#p-reload").onclick = reload;
 
-  btnSave.onclick = async () => {
-    setStatus("Saving…");
-    const res = await window.pywebview.api.prompt_save(state.promptBuf, state.promptDisk);
-    if (!res.ok) {
-      // Refused: the buffer is kept exactly as typed. A refusal must never cost
-      // the user the edit they just made.
-      state.promptMsg = { text: res.message, warn: true };
-      render();
-      setStatus("Not saved", "bad");
-      return;
-    }
-    // Adopt the TRUE post-sync bytes: sync regenerates managed blocks, so an edit
-    // inside one is already gone and showing it would keep lying.
-    state.promptDisk = res.text;
-    state.promptBuf = res.text;
-    state.promptMsg = { text: res.message, warn: !!res.warn };
-    // Re-read rather than re-derive. Which markers exist and which placeholders
-    // are unknown is the app's business (SP_MARK, _unknown_prompt_tokens); parsing
-    // the markers again here would be a second implementation free to drift.
-    const fresh = await window.pywebview.api.prompt_get();
-    if (fresh.ok) {
-      state.prompt = fresh;
-      state.promptDisk = res.text;      // ours: fresh.text == res.text post-sync
-      state.promptBuf = res.text;
-    }
-    render();
-    setStatus("Saved", "ok");
-  };
+  btnSave.onclick = savePromptFile;
 
   const rel = foot.querySelector("#p-release");
   if (rel) rel.onclick = async () => {
@@ -1782,121 +1710,47 @@ async function renderPromptPanel() {
   };
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-  }[c]));
-}
-
-/* ── actions ──────────────────────────────────────────────── */
-function setStatus(msg, kind) {
-  const s = el("status");
-  s.textContent = msg || "";
-  s.className = kind || "";
-}
-
-el("search").addEventListener("input", (e) => {
-  state.filter = e.target.value.trim();
+/* Both return true when saved. The page's own buttons and the Save bar use the same two. */
+function promptFailed(message) {
+  state.promptMsg = { text: message, warn: true };
+  state.active = "prompt";
+  state.filter = ""; el("search").value = "";
   render();
-});
-
-el("btn-save").onclick = async () => {
-  setStatus("Saving…");
-  const res = await window.pywebview.api.save(state.values);
-  if (res.ok) {
-    /* The bridge may have rewritten a typed model name into the exact server ID, and
-       it owns model_history. Adopt what it actually stored - otherwise the form keeps
-       showing the pre-normalisation text and lies about what is on disk. */
-    if (res.values) state.values = { ...state.values, ...res.values };
-    setStatus((res.notes && res.notes.length) ? res.notes.join(" · ") : "Saved",
-              (res.notes && res.notes.length) ? "" : "ok");
-    render();
-  } else {
-    state.errors = res.errors || {};
-    renderNav();
-    render();
-    setStatus("Fix the highlighted fields.", "bad");
-    const first = Object.keys(state.errors)[0];
-    const wrap = content.querySelector(`[data-key="${first}"]`);
-    if (wrap) wrap.scrollIntoView({ block: "center" });
-  }
-};
-
-el("btn-cancel").onclick = () => window.pywebview.api.cancel();
-
-el("btn-test").onclick = async () => {
-  setStatus("Testing…");
-  const res = await window.pywebview.api.test_connection(
-    state.values.server_url, state.values.api_key);
-  setStatus(res.message, res.ok ? "ok" : "bad");
-};
-
-/* Fetch a server-backed name list. `auto` marks the open-time silent pass: only it
-   may overwrite Model Name, and only when the current value is unknown to the server
-   AND exactly one model is loaded. A manual Refresh never clobbers what the user just
-   typed or picked - the Tk dialog carried that comment and it still applies. */
-async function refreshField(f, inp, auto) {
-  const api = window.pywebview.api;
-  const expert = f.refresh === "expert_models";
-  const url = expert ? state.values.expert_server_url : state.values.server_url;
-  const key = expert ? state.values.expert_api_key : state.values.api_key;
-  if (expert && !(url || "").trim()) {
-    setStatus("Set Consultant URL and key first.", "bad");
-    return;
-  }
-  setStatus("Loading models…");
+  setStatus("Not saved: " + message, "bad");
+  return false;
+}
+async function savePersona() {
+  // Saving the persona rewrites the file; with unsaved file edits that would drop them.
+  if (promptDirty()) return promptFailed("Save or discard your SYSTEMPROMPT.md edits first.");
   let res;
-  try {
-    res = expert ? await api.refresh_expert_models(url, key)
-                 : await api.refresh_models(url, key);
-  } catch (e) {
-    setStatus("Model list failed: " + e, "bad");
-    return;
-  }
-  state.models[f.key] = { ids: res.ids || [], loaded: res.loaded || [],
-                          rows: res.rows || [], note: res.note || "" };
-  if (!expert && auto) {
-    const loaded = res.loaded || [];
-    const cur = String(state.values[f.key] || "").trim();
-    const known = (res.ids || []).indexOf(cur) >= 0;
-    if (loaded.length === 1 && !known && cur !== loaded[0]) {
-      state.values[f.key] = loaded[0];
-      if (inp) inp.value = loaded[0];
-      render();
-      setStatus("Model Name auto-corrected to the loaded model: " + loaded[0], "ok");
-      return;
-    }
-    if (loaded.length > 1 && !known) {
-      render();
-      setStatus("Several models are loaded - pick one from the list", "");
-      return;
-    }
-  }
+  try { res = await window.pywebview.api.prompt_persona_save(state.promptPersona); }
+  catch (e) { res = { ok: false, message: "Could not reach the app: " + e }; }
+  if (!res.ok) return promptFailed(res.message);
+  state.prompt = res;
+  state.promptPersona = null;          // re-derive from the saved value
+  state.promptDisk = res.text;         // the file changed: the persona block was rewritten
+  state.promptBuf = res.text;
+  state.promptMsg = { text: "Custom prompt saved.", warn: false };
   render();
-  // v1.2.133: an AUTO refresh must not touch the page status line. It runs at window open
-  // against the PRIMARY endpoint, so writing its count there left "273 model(s) from
-  // server" sitting next to an endpoint's own "1 models from the expert endpoint" - two
-  // different servers' numbers on one line. A user-initiated refresh still reports.
-  if (!auto) {
-    setStatus(res.message || (res.ok ? "Model list updated" : "Model list unavailable"),
-              res.ok ? "ok" : "bad");
-  }
+  setStatus("Saved", "ok");
+  return true;
 }
-
-/* Open-time silent refresh of the primary model list, mirroring the Tk dialog's
-   `_refresh_models(True)` at build time. Best-effort: a server that is down must not
-   make the window look broken, so a failure settles into the field's own note.
-   v1.2.133: it also used to write its count into the PAGE status line ("273 model(s) from
-   server"). That line is shared, so opening Settings and then clicking "List models" on an
-   endpoint showed the PRIMARY's count next to the endpoint's result - which reads as if
-   the endpoint had 273 models. The count now goes into the field's own note only; the page
-   status is left to whatever the user actually did. */
-async function autoLoadModels() {
-  const f = PAYLOAD.sections.flatMap(s => s.fields).find(x => x.refresh === "models");
-  if (!f) return;
-  try {
-    await refreshField(f, null, true);
-  } catch (e) { /* no server / no bridge: leave the saved value alone */ }
+async function savePromptFile() {
+  const typed = personaDirty() ? state.promptPersona : null;
+  let res;
+  try { res = await window.pywebview.api.prompt_save(state.promptBuf, state.promptDisk); }
+  catch (e) { res = { ok: false, message: "Could not reach the app: " + e }; }
+  if (!res.ok) return promptFailed(res.message);      // the text stays exactly as typed
+  // Adopt the TRUE post-sync bytes: the app regenerates its own blocks on save.
+  state.promptDisk = res.text;
+  state.promptBuf = res.text;
+  state.promptMsg = { text: res.message, warn: !!res.warn };
+  const fresh = await window.pywebview.api.prompt_get();
+  if (fresh.ok) state.prompt = fresh;
+  state.promptPersona = typed;
+  render();
+  setStatus("Saved", "ok");
+  return true;
 }
 
 /* Model browser. A MODAL, reusing the catalog picker's scrim, because the
@@ -1906,7 +1760,7 @@ async function autoLoadModels() {
    request 404s. Rows arrive pre-sorted (tool-capable first) with the fields the
    backend could read; anything a server does not report renders as blank rather
    than as a guess. */
-async function openModelBrowser(f, inp, rows) {
+function openModelBrowser(rows, chosen) {
   const scrim = document.createElement("div");
   scrim.className = "modal-scrim";
   scrim.id = "model-scrim";
@@ -1924,27 +1778,18 @@ async function openModelBrowser(f, inp, rows) {
   wrap.id = "model-panel";
   scrim.appendChild(wrap);
 
-  const pick = (id) => {
-    inp.value = id;
-    state.values[f.key] = id;
-    clearError(f.key);
-    render();
-    close();
-    setStatus("Model Name set to: " + id, "ok");
-  };
+  const pick = (id) => { close(); chosen(id); setStatus("Model set to: " + id, "ok"); };
 
   wrap.innerHTML = `
     <div class="sec-head" style="margin-bottom:12px">
       <h1 style="font-size:15px">Models on this server</h1>
-      <p>${rows.length} model(s). Click one to use it as the Model Name. Models that
-         cannot do tool calls are marked - DeskPilot's tool loop needs them.
-         Prices are the server's published rate per 1M tokens.</p>
+      <p>${rows.length} models. DeskPilot needs one that can use tools. Prices are per 1M tokens.</p>
     </div>
     <div class="panel-toolbar">
       <input id="model-filter" type="text" placeholder="Filter models…" autocomplete="off">
       <button class="btn" id="model-close">Close</button>
     </div>
-    <div class="scroll-list" id="model-list"></div>`;
+    <div class="scroll-list card" id="model-list"></div>`;
 
   const list = el("model-list");
   const draw = () => {
@@ -1970,7 +1815,9 @@ async function openModelBrowser(f, inp, rows) {
           ${r.price ? `<div class="meta price">${escapeHtml(r.price)}</div>` : ""}
         </div>`;
       row.style.cursor = "pointer";
+      row.tabIndex = 0;
       row.onclick = () => pick(r.id);
+      row.onkeydown = (e) => { if (e.key === "Enter") pick(r.id); };
       list.appendChild(row);
     }
   };
@@ -1980,31 +1827,22 @@ async function openModelBrowser(f, inp, rows) {
   el("model-close").onclick = close;
 }
 
-// The page must not touch the bridge before it exists. pywebview injects
-// window.pywebview after the document loads, so calling render() immediately threw
-// on every bridge call and - because the profile fetch cached its failure as [] -
-// the Connection panel showed no saved profiles for the whole session. Measured:
-// no pywebviewready handler existed at all.
+/* The page must not touch the bridge before it exists: pywebview adds it after the page loads. */
 let dpBooted = false;
 function bootSettingsPage() {
   if (dpBooted) return;      // the event and the fallback can both fire
   dpBooted = true;
   render();
-  autoLoadModels();
+  testNow();
 }
 if (window.pywebview && window.pywebview.api) {
   bootSettingsPage();
 } else {
   window.addEventListener("pywebviewready", bootSettingsPage, { once: true });
-  // Belt and braces: some WebView2 builds fire the event before this script runs,
-  // and some never fire it at all. Poll briefly rather than hang on a blank window.
-  let tries = 0;
+  let tries = 0;             // some builds fire the event early, or never
   const iv = setInterval(() => {
     tries += 1;
-    if (window.pywebview && window.pywebview.api) {
-      clearInterval(iv);
-      bootSettingsPage();
-    } else if (tries > 25) {      // ~5s: give up polling, render what we can
+    if ((window.pywebview && window.pywebview.api) || tries > 25) {
       clearInterval(iv);
       bootSettingsPage();
     }

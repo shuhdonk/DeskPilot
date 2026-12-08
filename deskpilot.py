@@ -1526,7 +1526,7 @@ class MCPClient:
 # ════════════════════════════════════════════════════════════════════════════
 
 APP_NAME   = "Deskpilot"
-VERSION    = "1.2.155"
+VERSION    = "1.2.156"
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
 # the wire as the HTTP User-Agent ("Deskpilot/1.2.26") and in the MCP handshake's
 # clientInfo.version, so overloading it to label a fork would corrupt both.
@@ -3277,7 +3277,7 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                                  "description": ("Optional: which model runs this agent: "
                                                  "\"main\" (your own model), \"consultant\" "
                                                  "(when the user has set one up), or a name "
-                                                 "from Settings -> Subagents. You choose for "
+                                                 "from Settings -> Models. You choose for "
                                                  "agents the user left on Auto; omitted = "
                                                  "main. E.g. delegate the same review twice, "
                                                  "once per model, for two independent views. "
@@ -5626,12 +5626,12 @@ def _auth_failure_words(msg: str, settings: dict) -> str:
         return ("Model request failed:\n" + msg
                 + f"\n\nNo API key is set for {host}. DeskPilot sent the local-server "
                   "placeholder 'sk-local', which a hosted provider rejects.\n"
-                  "Settings \u2192 Connection \u2192 API Key: paste the key for this "
+                  "Settings \u2192 Models \u2192 Edit: paste the API key for this "
                   "provider, then Save.")
     return ("Model request failed:\n" + msg
             + f"\n\nThe API key for {host} was rejected. Check that it is complete "
               "(no stray space or newline), still valid, and has access to the "
-              "chosen model.\nSettings \u2192 Connection \u2192 API Key.")
+              "chosen model.\nSettings \u2192 Models \u2192 Edit.")
 
 
 def _model_not_found_words(msg: str, loaded: List[str],
@@ -5669,7 +5669,7 @@ def _model_not_found_words(msg: str, loaded: List[str],
 
     return (f"Model request failed:\n{msg}"
             "\n\nCould not read the model list from this server, so the model name "
-            "cannot be checked against it. Settings \u2192 Connection \u2192 Test connection "
+            "cannot be checked against it. Settings \u2192 Models \u2192 Test "
             "says why.")
 
 
@@ -7884,6 +7884,7 @@ CONNECTION_PROFILES_MAX = 40
 # to keep in step. `kind` is "openrouter" or "server" and only drives the UI.
 PROFILE_KEYS = ("server_url", "api_key", "model_name", "provider_routing",
                 "context_window_override", "max_tokens")
+PROFILE_BLANKS = {"context_window_override": 0, "max_tokens": 0}   # the rest blank to ""
 
 
 def _profiles(settings: dict) -> List[dict]:
@@ -7922,7 +7923,10 @@ def profile_apply(settings: dict, name: str) -> dict:
     want = str(name or "").strip().lower()
     for row in _profiles(settings):
         if row["name"].lower() == want:
-            return {k: row[k] for k in PROFILE_KEYS if row.get(k) not in (None, "")}
+            # v1.2.156: EVERY key, blanks included. Skipping blanks kept the previous connection's
+            # value, so one server's API key was sent to the next server.
+            return {k: (row[k] if row.get(k) not in (None, "") else PROFILE_BLANKS.get(k, ""))
+                    for k in PROFILE_KEYS}
     return {}
 
 
@@ -10257,7 +10261,7 @@ def agent_profile_readonly_reason() -> str:
     if n >= AGENT_MIN_SOURCE_FILES:
         return ""
     why = ("this installed build keeps its Python source inside the executable, so there is no "
-           "copy to give it - set Settings -> Agent team -> DeskPilot source folder to your "
+           "copy to give it - set Settings -> Agents -> DeskPilot source folder to your "
            "working copy of deskpilot_web")
     if _SELF_SOURCE_ERROR:
         why += " (the folder set there was refused: %s)" % _SELF_SOURCE_ERROR
@@ -10363,7 +10367,7 @@ def _make_profile_workspace(run_id: str, dirname: str = "") -> dict:
             _how = ("The DeskPilot source folder set in Settings (%s) is missing them." % sdir
                     if _SELF_SOURCE_OVERRIDE else
                     "This build keeps its Python source inside the executable, so a subagent "
-                    "would have no code to read or change. Set Settings -> Agent team -> "
+                    "would have no code to read or change. Set Settings -> Agents -> "
                     "DeskPilot source folder to your working copy of deskpilot_web, or run "
                     "DeskPilot from source, to use subagents for coding work.")
             return {"path": "", "files": 0, "mb": mb,
@@ -16481,7 +16485,7 @@ class DeskpilotApp:
                           (f"  Enabled now: {', '.join(grants)}" if grants
                            else "  Enabled now: none"), ""]
             else:
-                lines += ["Tools: available (Settings -> Sampling keeps tools on in Studio).", ""]
+                lines += ["Tools: available (Settings -> Models -> Studio keeps tools on in Studio).", ""]
         lines += [
             "Per-chat, saved with the chat. Switching off restores your prompt, skills,",
             "memory and ledger exactly as they were - nothing is deleted.",
@@ -21497,7 +21501,21 @@ class DeskpilotApp:
             self._post(self._finish_turn_ui)
             return
 
-        model = (self.settings.get("model_name") or "gpt-4o-mini").strip()
+        # v1.2.156: Settings can switch the connection in one click while a reply is running. The
+        # turn keeps its client and model, so everything else that belongs to the connection must
+        # stay with it too: routing, reply cap, request dialect and context window.
+        _conn = {k: self.settings.get(k) for k in PROFILE_KEYS}
+        _turn_win = [self._ctx_window()]
+
+        def _same_conn() -> bool:
+            return all(self.settings.get(k) == _conn[k] for k in ("server_url", "model_name"))
+
+        def _win() -> int:
+            if _same_conn():
+                _turn_win[0] = self._ctx_window()
+            return _turn_win[0]
+
+        model = (_conn["model_name"] or "gpt-4o-mini").strip()
         step = 0
         usage_opts_ok = True
         thinking_ok = True          # flipped off if the server rejects enable_thinking
@@ -21644,7 +21662,7 @@ class DeskpilotApp:
             if step == 0:
                 self._maybe_compact_context(
                     chat_id, max(_outgoing_prompt_tokens(messages, self.settings), self._ctx_used_last()),
-                    self._ctx_window(), messages)
+                    _win(), messages)
             # ── build request (only tools whose permission ≠ Off) ─────────
             # Studio mode (v1.1.77) withholds tool schemas for this chat; the global
             # setting is the escape hatch, and a per-tool grant (click a red chip while
@@ -21808,10 +21826,10 @@ class DeskpilotApp:
             if usage_opts_ok:
                 kwargs["stream_options"] = {"include_usage": True}
             try:
-                mt = int(self.settings.get("max_tokens", 0) or 0)
+                mt = int(_conn["max_tokens"] or 0)
             except (TypeError, ValueError):
                 mt = 0
-            _mt = chat_max_tokens(self.settings, uncapped=retry_uncapped)
+            _mt = chat_max_tokens(dict(self.settings, **_conn), uncapped=retry_uncapped)
             if _mt is not None:
                 kwargs["max_tokens"] = _mt     # per-reply cap; always set for Claude
             # One-shot: the uncapped retry must not silently disable the cap for every
@@ -21839,7 +21857,7 @@ class DeskpilotApp:
             _tb = None                # thinking extra_body for THIS step (None = server default)
             eb: Dict[str, Any] = {}
             if thinking_ok:
-                _surl = self.settings.get("server_url") or ""
+                _surl = _conn["server_url"] or ""
                 _tb = chat_thinking_extra_body(self.chats["chats"].get(chat_id), _surl)
                 # v1.2.23: a chat template decides which effort names are legal, and
                 # this chat may have been set under a different one. Clamp to the
@@ -21886,7 +21904,7 @@ class DeskpilotApp:
             # extra_body dict as thinking and sampling, so it must be merged here, not
             # assigned - an assignment would silently drop the other two.
             if provider_ok:
-                _pr = provider_routing_body(self.settings)
+                _pr = provider_routing_body(_conn)
                 if _pr:
                     eb["provider"] = _pr
             kwargs["extra_body"] = eb
@@ -21898,7 +21916,7 @@ class DeskpilotApp:
                 # note in the chat (not just the status bar), so a long aborted turn does
                 # not look like the app silently froze.
                 if self._begin_midturn_handoff(chat_id, int(self._ctx_used_run or 0),
-                                               self._ctx_window(),
+                                               _win(),
                                                "the " + str(turn_limit) + " s time limit was reached"):
                     return
                 _msg = ("\u23f1 Turn stopped after the " + str(turn_limit) +
@@ -21946,7 +21964,7 @@ class DeskpilotApp:
                     _tiers = parse_reasoning_tiers(msg)
                     if _tiers and thinking_clamp_retry_ok:
                         thinking_clamp_retry_ok = False
-                        remember_reasoning_tiers(self.settings.get("server_url") or "",
+                        remember_reasoning_tiers(_conn["server_url"] or "",
                                                  model, _tiers)
                         continue
                     # server rejects the extension -> retry: kwargs is rebuilt at the
@@ -21994,8 +22012,8 @@ class DeskpilotApp:
                                       or "is downloaded but not loaded" in low_msg
                                       or "model not found" in low_msg)):
                     model_fix_ok = False
-                    info = fetch_model_info((self.settings.get("server_url") or "").strip(),
-                                            (self.settings.get("api_key") or "").strip())
+                    info = fetch_model_info((_conn["server_url"] or "").strip(),
+                                            (_conn["api_key"] or "").strip())
                     loaded = loaded_model_ids(info)
                     canon, status = normalize_model_name(model, info) if info else ("", "unknown")
                     new_id = canon if status == "resolved" else ""
@@ -22004,12 +22022,14 @@ class DeskpilotApp:
                     if new_id and new_id != model:
                         model = new_id
                         kwargs["model"] = new_id
-                        self.settings["model_name"] = new_id
-                        hist = [h for h in (self.settings.get("model_history") or [])
-                                if isinstance(h, str) and h != new_id]
-                        hist.insert(0, new_id)
-                        self.settings["model_history"] = hist[:MODEL_HISTORY_MAX]
-                        save_settings(self.settings)
+                        if _same_conn():      # never rename the model of a newer connection
+                            self.settings["model_name"] = new_id
+                            hist = [h for h in (self.settings.get("model_history") or [])
+                                    if isinstance(h, str) and h != new_id]
+                            hist.insert(0, new_id)
+                            self.settings["model_history"] = hist[:MODEL_HISTORY_MAX]
+                            save_settings(self.settings)
+                        _conn["model_name"] = new_id
                         self._post(lambda n=new_id: (
                             self.render_note(f"🔧 Model Name corrected to the loaded model: {n}"),
                             self._set_actual_model(n), self._update_topbar_labels())[0])
@@ -22024,7 +22044,7 @@ class DeskpilotApp:
                 # bare error and nothing carried over.
                 # The server itself says the window is full, so trust that over the
                 # char-based estimate (which lags behind tool output it has not seen).
-                _ctx_win = self._ctx_window()
+                _ctx_win = _win()
                 # The refusal itself usually names the real window, and it is the
                 # most authoritative source available - free, and already in hand.
                 # Adopting it fixes the gauge for the rest of the session instead of
@@ -22046,7 +22066,7 @@ class DeskpilotApp:
                 # bug even though the app DID send one - the local-server placeholder
                 # 'sk-local'. Name the real cause instead of echoing that.
                 if is_auth_error(msg):
-                    self._post(lambda m=msg, s=dict(self.settings):
+                    self._post(lambda m=msg, s=dict(self.settings, **_conn):
                                self.render_error(_auth_failure_words(m, s)))
                     self._post(self._finish_turn_ui)
                     return
@@ -22492,8 +22512,8 @@ class DeskpilotApp:
                     err = (f"ERROR: Tool '{name}' was NOT executed - this chat is in Studio "
                            f"mode, where tools are withheld. Produce the artifact directly in "
                            f"your reply instead of calling tools. (The user can switch tools "
-                           f"back on: uncheck Studio, or Settings -> Sampling -> \"Studio mode: "
-                           f"withhold every tool schema\".)")
+                           f"back on: uncheck Studio, or Settings -> Models -> Advanced -> \"Studio "
+                           f"withholds tools\".)")
                     messages.append({"role": "tool", "tool_call_id": tc["id"],
                                      "name": name, "content": err})
                     self._post(lambda n=name, r=err: self._ui_tool_output_accordion(n, r))
@@ -22649,8 +22669,8 @@ class DeskpilotApp:
             # action. When _maybe_compact_context() declines (feature off / below threshold /
             # no measurable window / too few messages / per-chat cap reached) it returns False
             # with NO mutation, so the existing handoff gate below runs exactly as before.
-            if not self._maybe_compact_context(chat_id, _gate_used, self._ctx_window(), messages):
-                if self._begin_midturn_handoff(chat_id, _gate_used, self._ctx_window(),
+            if not self._maybe_compact_context(chat_id, _gate_used, _win(), messages):
+                if self._begin_midturn_handoff(chat_id, _gate_used, _win(),
                                                "the agentic loop is still running"):
                     return
 
@@ -25442,7 +25462,7 @@ class DeskpilotApp:
         """The lead reads or writes this team's TEAM_NOTES.md (Batch G). Agents cannot call it."""
         if not self.settings.get("agent_team_notes", False):
             return ("ERROR: shared team notes are turned off. The user can turn them on in "
-                    "Settings -> Agent team -> Shared team notes; until then put shared "
+                    "Settings -> Agents -> Shared team notes; until then put shared "
                     "conventions in each delegate_task `context`.")
         if self._agent_ctx() is not None:
             return "ERROR: only the lead writes the team notes."
@@ -25709,7 +25729,7 @@ class DeskpilotApp:
             ep = agent_endpoint_canon(self.settings, fixed)
             if not ep:
                 notes.append("%s's model '%s' is no longer set up, so it runs on the main model - "
-                             "tell the user to fix it in Settings -> Team" % (who, fixed))
+                             "tell the user to fix it in Settings -> Agents" % (who, fixed))
             else:
                 notes.append("on %s" % ep)
                 if endpoint and endpoint != ep:
@@ -30071,7 +30091,7 @@ class DeskpilotApp:
         if not _is_skill_enabled(self.settings, hit["name"]):
             return (f"SKILL INSTALLED-BUT-DISABLED: {hit['name']}. It exists on disk but the "
                     "owner has it turned off, so it is neither injected nor loadable. Enable it "
-                    "in Settings -> Manage Skills.")
+                    "in Settings -> Skills and tools.")
         # v1.1.97: platform guard - a skill declaring platforms that exclude this OS is
         # flagged in discovery and refused here, so the model isn't handed instructions
         # referencing tools/paths it cannot run (42 Hermes skills are linux/macos-only).
@@ -33523,7 +33543,7 @@ class DeskpilotApp:
         clients = self._mcp_clients_snapshot()
         if not clients:
             return (None, "ERROR: no MCP server is connected. Configure one in "
-                          "Settings -> MCP Servers.")
+                          "Settings -> Skills and tools.")
         capable = [c for c in clients if getattr(c, have_attr, None)]
         if not capable:
             return (None, "ERROR: none of the connected MCP servers exposes this "
@@ -33652,7 +33672,7 @@ class DeskpilotApp:
         client = self._mcp_clients.get(server_name)
         if client is None or not client.ready():
             return (f"ERROR: MCP server '{server_name}' is not running. "
-                    f"Reconnect it in Settings -> MCP Servers.")
+                    f"Reconnect it in Settings -> Skills and tools.")
         try:
             text, images = client.call_tool_parts(raw, args, abort=self._abort_requested)
         except Exception as e:
