@@ -21,6 +21,7 @@ adds a tag or changes a colour in _configure_text_tags, the web UI follows autom
 A hardcoded copy here would drift within a week, and the drift would show up as "the web
 version looks slightly off", which is the hardest kind of bug to notice.
 """
+import functools
 import html
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -312,26 +313,87 @@ def _token_css() -> str:
 
 
 # ── links ───────────────────────────────────────────────────────────────────────
-# The app tags a bare URL with `link` and inserts the URL ITSELF as the text
-# (deskpilot.py:552, the one and only site that applies the tag - markdown
-# [label](url) is not parsed at all, so there is no label-vs-URL case). The href is
-# therefore recoverable from the span, which is why the renderer does NOT keep a
-# second URL registry: a copy keyed by id(span) would go stale the moment the buffer
-# is re-rendered, and "stale" in a link means opening the WRONG address.
-_URL_RE = re.compile(r"^\s*(https?://[^\s<>\"'()\[\]{}\x00-\x1f]+)\s*$")
+# v1.2.157 (owner: "there is no way to click it"): every address in the chat opens - in text, inline
+# code, code blocks, tables and tool output. deskpilot.py imports find_links, so there is ONE answer
+# to what a link is. A named link, [label](address), and a table cell carry their address on an
+# "href:" tag, because the text on screen is not the address there.
+HREF_TAG = "href:"
+_CH = r"[^\s<>\"'()\[\]{}\\`\u2018-\u201f\u2026\u2502\x00-\x1f]"
+LINK_PATTERN = (r"(?:\b[hH][tT][tT][pP][sS]?://(?=\w)|(?<![\w@/.\-])www\.(?=[\w\-]+\.[a-zA-Z]))"
+                r"(?:" + _CH + r"|\(" + _CH + r"*\))+")
+_LINK_RE = re.compile(LINK_PATTERN)
+_HREF_OK = re.compile(r"https?://[^\s<>\"'()\[\]{}\x00-\x1f]+", re.I)
+_TEMPLATE = re.compile(r"[{\[]|<(?!/|br)")
 
 
-def _link_href(text: str) -> Optional[str]:
-    """The URL to make clickable, or None to leave the span as plain text.
+def find_links(text: str) -> List[Tuple[int, int, str]]:
+    """(start, end, href) for each web address in `text`. http(s) only: nothing else is ever a link.
 
-    Scheme guard lives HERE rather than only at click time: an unsafe URL is never
-    rendered as a link at all, so there is no affordance to mislead and no
-    `javascript:`/`file:`/`data:` href sitting in the DOM for anything else to find.
-    http(s) only - which is also exactly what the Tk app's URL_RE can match, so the
-    two shells cannot disagree about what is a link.
+    An address that was cut short ("https://a.b/lon...") or is a template ("http://{host}") is left
+    as text, because opening it would go to the wrong place.
     """
-    m = _URL_RE.match(text or "")
-    return m.group(1) if m else None
+    if "://" not in text and "www." not in text:
+        return []
+    out = []
+    for m in _LINK_RE.finditer(text):
+        raw, after = m.group(0), text[m.end():m.end() + 3]
+        url = raw.rstrip(".,;:!?*")
+        host = re.split(r"[/?#]", url.split("://", 1)[-1], maxsplit=1)[0]
+        if (after[:1] == "\u2026" or raw.endswith("...") or not host or "$" in host
+                or (raw[-1] in "/:=.-&?_$" and _TEMPLATE.match(after))):
+            continue
+        href = (url if "://" in url[:8] else "https://" + url).replace("(", "%28").replace(")", "%29")
+        out.append((m.start(), m.start() + len(url), href))
+    return out
+
+
+def _tag_href(tags) -> str:
+    """The address a named link or table cell carries. Checked again here, whatever wrote the tag."""
+    h = next((t[len(HREF_TAG):] for t in tags if t.startswith(HREF_TAG)), "")
+    return h if _HREF_OK.fullmatch(h) else ""
+
+
+def _anchor(href: str, inner: str, css: str) -> str:
+    # draggable=false so text can still be selected by dragging across a link. The title shows where
+    # a named link really goes.
+    h = html.escape(href, quote=True)
+    return '<a href="%s" data-link="1" draggable="false" title="%s" style="text-decoration:none;%s">%s</a>' % (
+        h, h, css, inner)
+
+
+_CODE_LINK = "color:inherit;text-decoration:underline dotted"
+
+
+@functools.lru_cache(maxsize=4096)
+def _linkify(text: str, css: str) -> str:
+    """Plain text -> escaped HTML with its addresses clickable."""
+    parts, pos = [], 0
+    for a, b, href in find_links(text):
+        parts += [html.escape(text[pos:a]), _anchor(href, html.escape(text[a:b]), css)]
+        pos = b
+    return "".join(parts) + html.escape(text[pos:])
+
+
+@functools.lru_cache(maxsize=256)      # the whole chat is redrawn many times a second
+def _linkify_html(markup: str) -> str:
+    """The same for highlighted code, where colour spans may cut an address into pieces."""
+    bits = [(p, p.startswith("<")) for p in re.split(r"(<[^>]+>)", markup) if p]
+    links = find_links("".join(html.unescape(p) for p, tag in bits if not tag))
+    out, at = [], 0
+    for p, tag in bits:
+        if tag:
+            out.append(p)
+            continue
+        t = html.unescape(p)
+        pos = 0
+        for a, b, href in links:
+            a, b = max(a - at, pos), min(b - at, len(t))
+            if a < b:
+                out += [html.escape(t[pos:a]), _anchor(href, html.escape(t[a:b]), _CODE_LINK)]
+                pos = b
+        out.append(html.escape(t[pos:]))
+        at += len(t)
+    return "".join(out)
 
 
 class HtmlRenderer:
@@ -403,8 +465,11 @@ class HtmlRenderer:
         return False
 
     # ── inline ────────────────────────────────────────────────────────────
-    def _inline(self, text: str, tags: Tuple[str, ...], href: Optional[str]) -> str:
-        s = html.escape(text)
+    def _inline(self, text: str, tags: Tuple[str, ...], plain: bool = False) -> str:
+        """`plain` is a drawer's header: a click there opens the drawer, so it holds no links."""
+        css = self._styles.get("link", "")
+        href = "" if plain else _tag_href(tags)
+        s = html.escape(text) if plain or href else _linkify(text, css)
         # Wrap innermost-first so <b><i>x</i></b> nests the way Tk's priorities do.
         order = ["inline_code", "italic", "bold", "strike"]
         for t in order:
@@ -419,13 +484,9 @@ class HtmlRenderer:
                 s = '<%s class="%s">%s</%s>' % (el, t, s, el)
         cls = [t for t in tags if t in self._styles and t not in _BLOCK_ORDER]
         extra = ";".join(self._styles[t] for t in cls
-                         if t not in ("bold", "italic", "inline_code", "strike"))
+                         if t not in ("bold", "italic", "inline_code", "strike", "link"))
         if href:
-            # text-decoration:none because the browser's own `a` default would
-            # underline regardless of the inline style below (element defaults beat
-            # inheritance); the underline comes from the `link` tag instead.
-            return ('<a href="%s" data-link="1" style="text-decoration:none;%s">%s</a>'
-                    % (html.escape(href, quote=True), extra, s))
+            s = _anchor(href, s, css)
         if extra:
             return '<span style="%s">%s</span>' % (extra, s)
         return s
@@ -549,7 +610,10 @@ class HtmlRenderer:
                     j += 1
                 hl = ""
                 if embeddable and lang:
-                    hl = _highlight_code("\n".join(raw_lines), lang)
+                    code = "\n".join(raw_lines)
+                    hl = _highlight_code(code, lang)
+                    if hl and find_links(code):
+                        hl = _linkify_html(hl)
                 # C8: data-lang is what lets the shell offer "view" on an svg/html block without
                 # re-parsing the fence. lang comes from the allow-list in deskpilot.py, but it is
                 # read back off the buffer, so a hand-built buffer could carry anything - escape it
@@ -713,13 +777,18 @@ class HtmlRenderer:
     def _line_html(self, ln: dict, raw: bool = False,
                    embeds: Optional[Dict[str, Any]] = None) -> str:
         parts: List[str] = []
+        plain = bool(self._clickable_tag(ln))
+
+        def piece(text: str, tags: Tuple[str, ...]) -> str:
+            if not raw:
+                return self._inline(text, tags, plain)
+            if "code_block" in tags:
+                return _linkify(text, _CODE_LINK)
+            # A table. A long address is broken across lines there, so only the tag knows all of it.
+            href = _tag_href(tags)
+            s = html.escape(text)
+            return _anchor(href, s, self._styles.get("link", "")) if href else s
         for sp in ln["spans"]:
-            # The href comes from the span itself (see _link_href). `raw` is the code-
-            # block path, which escapes and never links: a URL inside a code sample is
-            # text the user is reading, not a destination, and Tk agrees - code_block
-            # lines are not run through the link tagger.
-            href = (None if raw or "link" not in sp["tags"]
-                    else _link_href(sp["text"]))
             if "\x00" in sp["text"]:
                 # embedded object: an image thumbnail becomes <img>, a code button
                 # becomes a real button, anything else is a placeholder span.
@@ -727,11 +796,9 @@ class HtmlRenderer:
                     if chunk == "\x00":
                         parts.append(self._embed_html(sp["tags"], embeds or {}))
                     elif chunk:
-                        parts.append(html.escape(chunk) if raw else
-                                     self._inline(chunk, sp["tags"], href))
+                        parts.append(piece(chunk, sp["tags"]))
                 continue
-            parts.append(html.escape(sp["text"]) if raw else
-                         self._inline(sp["text"], sp["tags"], href))
+            parts.append(piece(sp["text"], sp["tags"]))
         return "".join(parts)
 
     @staticmethod

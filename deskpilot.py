@@ -109,6 +109,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from tkinter import font as tkfont
 
+from transcript_html import HREF_TAG, LINK_PATTERN, find_links
+
 # ── OpenAI SDK (required) ────────────────────────────────────────────────────
 # v1.2.34: imported LAZILY. Measured on this machine, `import openai` costs 764 ms of
 # the app's 1,291 ms import - 62% of the wait before the window appears - and it is
@@ -1526,7 +1528,7 @@ class MCPClient:
 # ════════════════════════════════════════════════════════════════════════════
 
 APP_NAME   = "Deskpilot"
-VERSION    = "1.2.156"
+VERSION    = "1.2.159"
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
 # the wire as the HTTP User-Agent ("Deskpilot/1.2.26") and in the MCP handshake's
 # clientInfo.version, so overloading it to label a fork would corrupt both.
@@ -4768,6 +4770,17 @@ TOOL_NUDGE_TEXT = (
     "saving calls, and nothing here ends the turn.")
 
 
+# v1.2.159 (owner: "shouldn't the model know all tools are off?"). The tools were only left out of the
+# request. The model still saw itself using them earlier in the chat, so it wrote "Running it now",
+# had nothing to run, and the turn ended - every time.
+NO_TOOLS_NOTE = (
+    "\n\n[DeskPilot: the user has ALL tools switched off right now, so in this reply you cannot run, "
+    "read, search or change anything, even though you could earlier in this chat. Do not say you are "
+    "about to do something. Answer from what is already here. If the request needs a tool, say so in "
+    "one sentence and ask the user to untick \"Tools off\" below the message box.]"
+)
+
+
 def _tool_economy_nudge(step: int, every: int) -> Optional[dict]:
     """One advisory message every `every` tool steps, or None.
 
@@ -7272,22 +7285,45 @@ def _migrate_inline_images(chats: Dict[str, Any]) -> None:
 #  MARKDOWN ENGINE
 # ════════════════════════════════════════════════════════════════════════════
 
-# Inline tokens: `code` | **bold** | *italic* / _italic_
+# [label](address), with an optional "title"
+MD_LINK = (r"(?<!!)\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]"
+           r"\(\s*<?((?:[^\s()<>]|\([^\s()<>]*\))+)>?(?:\s+\"[^\"\n]*\")?\s*\)")
+MD_LINK_RE = re.compile(MD_LINK)
+# Inline tokens: `code` | **bold** | *italic* / _italic_ | link. An address is a token of its own so
+# the * and _ inside it are never taken for emphasis.
 INLINE_RE = re.compile(
     r"(`+)([^`]+?)\1"                                     # 1,2 → inline code
     r"|(\*\*)(.+?)\3"                                     # 3,4 → bold
     r"|(?<![\w*])([*_])(?!\s)([^\*_\n]+?)(?<!\s)\5(?![\w*])"   # 5,6 → italic
+    r"|" + MD_LINK + r"|" + LINK_PATTERN
 )
 
-# Bare http(s) URLs in running text -> clickable "link" tag (Ctrl/middle-click).
-# Greedy match; trailing sentence punctuation is stripped in _apply_urls().
-URL_RE = re.compile(r"\bhttps?://[^\s<>\"'()\[\]{}]+")
+
+def md_link_parts(text: str) -> List[Tuple[str, str]]:
+    """`text` as (piece, href) pairs, href "" for ordinary text. A named link becomes its label.
+
+    A label that is itself a web address must be the address it opens; otherwise the link is shown
+    as written, so a link can never claim to go somewhere else."""
+    out, pos = [], 0
+    for m in MD_LINK_RE.finditer(text):
+        url = m.group(2)
+        hit = find_links(url)
+        label = re.sub(r"\*\*|`", "", m.group(1)).strip()
+        if not label or len(hit) != 1 or hit[0][:2] != (0, len(url)):
+            continue
+        if any(h[2].rstrip("/") != hit[0][2].rstrip("/") for h in find_links(label)):
+            continue
+        out += [(text[pos:m.start()], ""), (label, hit[0][2])]
+        pos = m.end()
+    out.append((text[pos:], ""))
+    return [p for p in out if p[0]]
+
 
 # Scheme allowlist for anything handed to the OS opener. Deliberately a module
-# constant beside URL_RE rather than a class attribute: the renderer, the page and
+# constant rather than a class attribute: the renderer, the page and
 # _open_url all need the SAME definition of "openable", and a test that imports this
 # cannot drift from the shipped one the way a restated pattern would.
-# URL_RE above decides what LOOKS like a link; this decides what may be OPENED, and it
+# find_links decides what LOOKS like a link; this decides what may be OPENED, and it
 # is checked again at the one call that reaches the OS. It is STRICTER by design - it
 # also rejects control characters and requires the whole string to be the URL. Where
 # they disagree the outcome is a refusal, never a wrong destination, and
@@ -7321,28 +7357,18 @@ def _apply_urls(widget: tk.Text, seg: str, tags: List[str], app) -> None:
             off0 += len(chunk)
 
     pos = 0
-    for m in URL_RE.finditer(seg):
-        if m.start() > pos:
-            widget.insert("end", seg[pos:m.start()], tags)
-            _advance(seg[pos:m.start()])
-        raw = m.group(0)
-        url = raw.rstrip(r".,;:!?)\]]")
-        if "://" in url and len(url.split("://", 1)[1]) > 0:
-            if app is not None:
-                try:
-                    app._links[(ln0, off0)] = url
-                except Exception:
-                    pass
-            widget.insert("end", url, list(tags) + ["link"])
-            _advance(url)
-            # Punctuation stripped from the link target is still part of the text.
-            if len(raw) > len(url):
-                widget.insert("end", raw[len(url):], tags)
-                _advance(raw[len(url):])
-        else:
-            widget.insert("end", raw, tags)            # degenerate (scheme only) - plain text
-            _advance(raw)
-        pos = m.end()
+    for a, b, _href in find_links(seg):
+        if a > pos:
+            widget.insert("end", seg[pos:a], tags)
+            _advance(seg[pos:a])
+        if app is not None:
+            try:
+                app._links[(ln0, off0)] = seg[a:b]
+            except Exception:
+                pass
+        widget.insert("end", seg[a:b], list(tags) + ["link"])
+        _advance(seg[a:b])
+        pos = b
     if pos < len(seg):
         widget.insert("end", seg[pos:], tags)
         _advance(seg[pos:])
@@ -7362,16 +7388,30 @@ def render_inline(widget: tk.Text, text: str, tags: List[str]) -> None:
         text = text[:i] + text[i + 2:]
 
     app = getattr(widget, "app", None)      # set on chat_text in _build_chat_area
+
+    def put(seg: str, tg: List[str]) -> None:
+        for piece, href in md_link_parts(seg):
+            if href:
+                widget.insert("end", piece, list(tg) + ["link", HREF_TAG + href])
+            else:
+                _apply_urls(widget, piece, tg, app)
     pos = 0
     for m in INLINE_RE.finditer(text):
         if m.start() > pos:
             _apply_urls(widget, text[pos:m.start()], tags, app)
-        if m.group(1):                                        # inline code (never linkified)
+        if m.group(1):                                        # inline code (linked when drawn)
             widget.insert("end", m.group(2), list(tags) + ["inline_code"])
         elif m.group(3):                                      # bold
-            _apply_urls(widget, m.group(4), list(tags) + ["bold"], app)
-        else:                                                 # italic
-            _apply_urls(widget, m.group(6), list(tags) + ["italic"], app)
+            put(m.group(4), list(tags) + ["bold"])
+        elif m.group(5):                                      # italic
+            put(m.group(6), list(tags) + ["italic"])
+        else:                                                 # a named link or an address
+            # With what follows it, so a cut-off or template address is seen for what it is.
+            n = len(m.group(0))
+            if m.group(7) or find_links(text[m.start():m.end() + 3])[:1]:
+                put(m.group(0), tags)
+            else:
+                widget.insert("end", text[m.start():m.start() + n], tags)
         pos = m.end()
     if pos < len(text):
         _apply_urls(widget, text[pos:], tags, app)
@@ -7383,6 +7423,23 @@ def _clean_cell(s: str) -> str:
     ones; single * and _ are left alone so identifiers (kv_tokens_total) survive."""
     s = s.strip().replace("**", "").replace("`", "")
     return s.strip()
+
+
+class _Cell(str):
+    """A table cell's display text, with the (start, end, address) of each link in it."""
+    links: tuple = ()
+
+
+def _link_cell(s: str) -> _Cell:
+    text, links = "", []
+    for piece, href in md_link_parts(_clean_cell(s).replace("\t", " ")):
+        n = len(text)
+        links += [(n, n + len(piece), href)] if href else [
+            (n + a, n + b, h) for a, b, h in find_links(piece)]
+        text += piece
+    cell = _Cell(text)
+    cell.links = tuple(links)
+    return cell
 
 
 def _pad_cell(text: str, width: int, align: str) -> str:
@@ -7548,7 +7605,7 @@ class MarkdownStream:
         rows, self.table_buf = self.table_buf, []
         if not rows:
             return
-        parsed = [[_clean_cell(c) for c in r.strip().strip("|").split("|")]
+        parsed = [[_link_cell(c) for c in r.strip().strip("|").split("|")]
                   for r in rows]
         ncols = max(len(r) for r in parsed)
         if ncols == 0:
@@ -7586,11 +7643,28 @@ class MarkdownStream:
             wrapped = [textwrap.wrap(cells[i], widths[i], break_long_words=True,
                                      break_on_hyphens=False) or [""]
                        for i in range(ncols)]
+            seen = [0] * ncols
             for n in range(max(len(w) for w in wrapped)):
-                parts = [" " + _pad_cell(w[n][:widths[i]] if n < len(w) else "",
-                                         widths[i], aligns[i]) + " "
-                         for i, w in enumerate(wrapped)]
-                self._insert("│" + "│".join(parts) + "│\n", tags)
+                line, marks = "", []
+                for i, w in enumerate(wrapped):
+                    t = w[n][:widths[i]] if n < len(w) else ""
+                    pad = _pad_cell(t, widths[i], aligns[i])
+                    # where this piece sits in the whole cell, and where it lands on the line
+                    src = cells[i].find(t, seen[i])
+                    to = len(line) + 2 + (pad.find(t) if t else 0)
+                    if t and src >= 0:
+                        seen[i] = src + len(t)
+                        marks += [(to + max(a - src, 0), to + min(b - src, len(t)), h)
+                                  for a, b, h in getattr(cells[i], "links", ())
+                                  if a < src + len(t) and b > src]
+                    line += "│ " + pad + " "
+                at = 0
+                for a, b, h in marks:
+                    if a > at:
+                        self._insert(line[at:a], tags)
+                    self._insert(line[a:b], tags + ["link", HREF_TAG + h])
+                    at = b
+                self._insert(line[at:] + "│\n", tags)
 
         self._insert("\n")
         self._insert(border("┌", "┬", "┐") + "\n", ["table_border"])
@@ -21766,6 +21840,8 @@ class DeskpilotApp:
                     list(messages), stamp=(_studio != "pure")),
                     _keep_results),
                 _note)
+            if enabled_tools is None and _studio == "off":      # Studio has its own brief
+                _req_msgs = _stamp_last_user(_req_msgs, NO_TOOLS_NOTE)
             # v1.2.49 (A7): repair tool_calls left unanswered by a previous turn. Runs on the
             # OUTGOING copy only - the store keeps the history as it happened, so the user can
             # still see which call was interrupted.
@@ -22431,7 +22507,16 @@ class DeskpilotApp:
                     # and this note would bury them - that masking is why an engine
                     # crash that self-heals on the next request read as a mystery
                     # 'empty response' for a day.
-                    self._post(lambda: self.render_note("(model returned an empty response)"))
+                    #
+                    # v1.2.159: with every tool off this note sent the owner looking for a broken
+                    # API. Say what is going on instead. Not in Studio, where no tools is normal.
+                    if not enabled_tools and _studio == "off":
+                        self._post(lambda: self.render_note(
+                            "⚠ The reply came back empty, and all tools are off. To turn them "
+                            "back on, untick Tools off below the message box."))
+                    else:
+                        self._post(lambda: self.render_note(
+                            "(model returned an empty response)"))
                 elif step_finish_reason == "length":
                     # Out of budget with the continuation budget spent. Say so - the
                     # alternative is a silent mid-sentence ending that reads as a crash.

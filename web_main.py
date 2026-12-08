@@ -2099,8 +2099,8 @@ class Api:
         before calling; this is the guard that actually matters, because it sits at
         the one point that reaches the OS.
         """
-        ok = bool(self.w._call(self.w._open_url, str(url or "")))
-        return {"ok": ok}
+        r = self._call(self.w._open_url, str(url or ""))
+        return r if self._is_error(r) else {"ok": bool(r)}
 
     def paste_text(self) -> dict:
         return {"text": _win_clipboard_get() or ""}

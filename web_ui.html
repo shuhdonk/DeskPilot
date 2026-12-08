@@ -133,9 +133,8 @@ select{font-family:inherit; font-size:inherit}
   display:flex; gap:2px; padding:0 8px 9px;
   border-bottom:1px solid var(--border);
 }
-/* v1.2.149: always one row. A narrow panel shows icons, and the name of the open tab only. */
+/* v1.2.149: always one row. v1.2.157 (owner): every tab always shows its name. */
 .panel{ container-type:inline-size; font-size:var(--fs); }
-@container (max-width:31em){ .p-tab:not(.active) > span:not(.p-count){ display:none } }
 .p-tab{
   display:inline-flex; align-items:center; gap:5px;
   border:1px solid transparent; background:transparent; color:var(--dim);
@@ -153,6 +152,15 @@ select{font-family:inherit; font-size:inherit}
   text-align:center;
 }
 .p-tab.active .p-count{color:var(--bg); background:var(--accent)}
+/* Too narrow for names beside the icons: they go underneath. cqw keeps all five in one row at the
+   smallest panel and the largest text size. */
+@container (max-width:calc(18em + 225px)){
+  .p-tab{ flex:1 1 0; min-width:0; flex-direction:column; justify-content:center; gap:3px;
+    position:relative; padding:5px 0 4px; border-radius:9px;
+    font-size:min(calc(var(--fs) * 11 / 13), 4cqw); }
+  .p-tab .p-count{ position:absolute; top:1px; left:calc(50% + 5px); padding:0 3px;
+    font-size:min(calc(var(--fs) * 9 / 13), 3.4cqw); }
+}
 .panel-body{flex:1 1 auto; overflow:auto; min-height:0; padding:10px}
 .p-card{
   border:1px solid var(--border); border-radius:10px; background:var(--surface2);
@@ -1015,7 +1023,16 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
   transition:opacity .18s, transform .18s; max-width:70%; pointer-events:none;
   box-shadow:0 8px 24px rgba(0,0,0,.35); z-index:40;
 }
-#toast.show{opacity:1; transform:translateX(-50%) translateY(0)}
+/* v1.2.159: a click on a message closes it. It used to fall through to the button behind, and the
+   owner switched all tools off that way without seeing it. */
+#toast.show{opacity:1; transform:translateX(-50%) translateY(0); pointer-events:auto; cursor:pointer}
+.tools-off-bar{
+  display:flex; align-items:center; gap:10px; margin-bottom:7px; padding:6px 8px 6px 12px;
+  border:1px solid var(--warning); border-radius:9px; color:var(--warning);
+  font-size:calc(var(--fs) * 12 / 13);
+}
+.tools-off-bar.hidden{display:none}
+.tools-off-bar span{flex:1 1 auto}
 
 /* ═══ modal ═══════════════════════════════════════════════════════════ */
 .modal-scrim{
@@ -1329,6 +1346,10 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
       <div class="composer-inner">
         <div class="chips hidden" id="qchips"></div>
         <div class="chips hidden" id="editbar"></div>
+        <div class="tools-off-bar hidden" id="toolsOffBar" role="status">
+          <span>All tools are off, so the assistant can only talk.</span>
+          <button class="p-btn" id="toolsOnBtn">Turn tools on</button>
+        </div>
         <div class="chips hidden" id="chips"></div>
         <div class="composer">
           <div class="grip" id="grip" title="Drag to resize"></div>
@@ -1579,8 +1600,22 @@ tr.addEventListener("click", (e) => {
   e.preventDefault();
   const href = a.getAttribute("href") || "";
   if (!/^https?:\/\//i.test(href)) { toast("refused: only http(s) links open"); return; }
+  const s = window.getSelection();
+  if (s && !s.isCollapsed && s.containsNode(a, true)) return;   // a drag to select text, not a click
   call("open_url", href);
 });
+/* The middle button does the same; left alone, it would load the page inside DeskPilot. */
+tr.addEventListener("auxclick", (e) => {
+  const a = e.button === 1 && e.target.closest("a[data-link]");
+  if (a) { e.preventDefault(); a.click(); }
+});
+/* v1.2.157: while a reply streams the chat is redrawn about 20 times a second, and a link replaced
+   between press and release gets no click. Hold the redraw while one is pressed. */
+var linkDown = false;
+tr.addEventListener("pointerdown", (e) => { linkDown = !!e.target.closest("a[data-link]"); });
+["pointerup", "pointercancel", "blur"].forEach((n) => window.addEventListener(n, () => {
+  if (linkDown) setTimeout(() => { linkDown = false; document.dispatchEvent(new Event("selectionchange")); }, 0);
+}));
 
 /* C7: declared HERE, above setTranscript(), which hides it. Function declarations hoist but
    `const` does not - a top-level setTranscript() call placed before this line would throw a
@@ -1646,6 +1681,7 @@ var trHtml = null;
 var pendingHtml = null;
 
 function readingSelected() {
+  if (linkDown) return true;
   const s = window.getSelection();
   if (!s || s.isCollapsed || !s.rangeCount) return false;
   const a = s.anchorNode, f = s.focusNode;
@@ -2032,6 +2068,7 @@ function renderTools() {
   // "Tools off" checkbox reflects the app's stored snapshot state.
   $("toolsOffBox").checked = !!S.tools_off;
   $("toolsOffWrap").classList.toggle("on", !!S.tools_off);
+  $("toolsOffBar").classList.toggle("hidden", !S.tools_off);
 }
 
 /* ---- chrome -------------------------------------------------------------- */
@@ -4582,6 +4619,8 @@ $("studioBox").onchange = () => call("cycle_studio");
 $("planBox").onchange = () => call("toggle_plan");
 $("promptBox").onchange = () => call("toggle_prompt");
 $("toolsOffBox").onchange = (e) => call("toggle_tools_off", e.target.checked);
+$("toolsOnBtn").onclick = () => call("toggle_tools_off", false);
+$("toast").onclick = () => $("toast").classList.remove("show");
 $("attach").onclick = () => call("attach");
 $("tts").onclick = () => call("tts");
 $("mic").onclick = () => call("mic");
