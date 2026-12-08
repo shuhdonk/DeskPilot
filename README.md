@@ -103,8 +103,7 @@ pick the `.exe` under Assets.
 - [INSTALL_WINDOWS.md](INSTALL_WINDOWS.md)
 - [INSTALL_LINUX.md](INSTALL_LINUX.md)
 
-Both are step-by-step with copy-paste commands. Linux is confirmed working on CachyOS and is
-noticeably faster to start than Windows, because the Qt engine comes up quicker than WebView2.
+Both are step-by-step with copy-paste commands.
 
 ---
 
