@@ -124,9 +124,6 @@ Both are step-by-step with copy-paste commands.
 
 Both JSON files are plain text and yours. Nothing is uploaded anywhere.
 
-Upgrading from an older build? It kept data in `%LOCALAPPDATA%\Deskpilot`. On first run the
-web build copies what it needs into `DeskPilotWeb`, once.
-
 ---
 
 ## ✅ Requirements
