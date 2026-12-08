@@ -1528,7 +1528,7 @@ class MCPClient:
 # ════════════════════════════════════════════════════════════════════════════
 
 APP_NAME   = "Deskpilot"
-VERSION    = "1.2.159"
+VERSION    = "1.2.160"
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
 # the wire as the HTTP User-Agent ("Deskpilot/1.2.26") and in the MCP handshake's
 # clientInfo.version, so overloading it to label a fork would corrupt both.
@@ -3767,7 +3767,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "file_workspace":    "",    # optional folder confining read/write_local_file; blank = unrestricted
     "handoff_threshold_pct": 75,  # auto-handoff when context usage hits this % (0 = off)
     "handoff_rearm_pct": 10,      # how much further the gauge must grow before a chat may summarize again
-    "handoff_notes_dir": "",      # folder for handoff notes; blank = <this folder>/deskpilot_data/handoff_notes
+    "handoff_notes_dir": "",      # folder for handoff notes; blank = default_handoff_notes_dir()
     "compaction_threshold": COMPACTION_THRESHOLD_DEFAULT,   # auto-compact context at this % usage (0 = off); C1
     "compaction_keep_recent": COMPACTION_KEEP_RECENT_DEFAULT,  # most-recent message entries kept verbatim; C1
     "tool_keep_verbatim": TOOL_KEEP_VERBATIM_DEFAULT,  # newest tool results sent in full; older ones stubbed (0 = off)
@@ -3816,7 +3816,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "agents_dir":        "",
     # v1.2.146 (SOW H2): where an agent working on DeskPilot ITSELF copies from, and where its
     # applied changes go. Blank = the running app's folder (a source run); the installed app has
-    # no source on disk, so set it to the working-directory deskpilot_web.
+    # no source on disk, so set it to the folder that holds deskpilot.py.
     "deskpilot_source_dir": "",
     # v1.2.146 (SOW H4): two review agents check every edit agent's changes and only report.
     # Reviewer A runs on the main AI's model; Reviewer B on the consultant (expert_*), which
@@ -4495,17 +4495,24 @@ _ORPHANED_TOOL_CALL_NOTE = (
     "effects.")
 
 
+def workspace_data_dir(base: Path) -> Path:
+    """Where DeskPilot's own working files go inside workspace `base`. v1.2.160: the DeskPilot
+    workspace keeps them in projects/deskpilot/data; without that folder it is deskpilot_data."""
+    moved = base / "projects" / "deskpilot" / "data"
+    return moved if os.path.isdir(moved) else base / "deskpilot_data"
+
+
 def _tool_spill_dir(settings: dict) -> Path:
     """Where a spilled tool result goes: inside the file jail, so the model can read it back.
 
     _safe_path() anchors a relative path to default_workspace_root() and, when file_workspace is
     set, requires every path to live inside it. Writing the spill anywhere else - the app data
     store, for instance - would hand the model a pointer it is not allowed to open. The folder
-    follows the existing handoff_notes convention (<workspace>/deskpilot_data/...).
+    follows the existing handoff_notes convention (workspace_data_dir).
     """
     ws_raw = str((settings or {}).get("file_workspace") or "").strip()
     base = Path(os.path.expanduser(ws_raw)) if ws_raw else default_workspace_root()
-    d = base / "deskpilot_data" / "tool_output"
+    d = workspace_data_dir(base) / "tool_output"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -10335,8 +10342,8 @@ def agent_profile_readonly_reason() -> str:
     if n >= AGENT_MIN_SOURCE_FILES:
         return ""
     why = ("this installed build keeps its Python source inside the executable, so there is no "
-           "copy to give it - set Settings -> Agents -> DeskPilot source folder to your "
-           "working copy of deskpilot_web")
+           "copy to give it - point Settings -> Agents -> DeskPilot source folder at your "
+           "DeskPilot source folder (the one with deskpilot.py in it)")
     if _SELF_SOURCE_ERROR:
         why += " (the folder set there was refused: %s)" % _SELF_SOURCE_ERROR
     return why
@@ -10441,9 +10448,10 @@ def _make_profile_workspace(run_id: str, dirname: str = "") -> dict:
             _how = ("The DeskPilot source folder set in Settings (%s) is missing them." % sdir
                     if _SELF_SOURCE_OVERRIDE else
                     "This build keeps its Python source inside the executable, so a subagent "
-                    "would have no code to read or change. Set Settings -> Agents -> "
-                    "DeskPilot source folder to your working copy of deskpilot_web, or run "
-                    "DeskPilot from source, to use subagents for coding work.")
+                    "would have no code to read or change. Point Settings -> Agents -> "
+                    "DeskPilot source folder at your DeskPilot source folder (the one with "
+                    "deskpilot.py in it), or run DeskPilot from source, to use subagents for "
+                    "coding work.")
             return {"path": "", "files": 0, "mb": mb,
                     "error": ("only %d Python source file(s) on disk here%s. %s"
                               % (len(_py), (" (" + ", ".join(_py) + ")") if _py else "",
@@ -13815,12 +13823,12 @@ HANDOFF_THRESHOLD_DEFAULT = 75   # % of the context window; 0 disables auto-hand
 # Handoff NOTES live in a working folder, NOT in the AppData data store (settings/chats/images stay
 # where resolve_data_dir() put them - only notes moved here). Workspace convention: one "<app>_data"
 # folder per app. ONE FILE PER HANDOFF - a new handoff never overwrites an earlier one.
+# Below, "deskpilot_data" is projects/deskpilot/data where that exists (workspace_data_dir).
 # Resolution order for a BLANK setting: USER_WORKSPACE_ROOT/deskpilot_data/handoff_notes when that
 # workspace exists on this machine (notes land where the assistant can read them), otherwise
 # <script folder>/deskpilot_data/handoff_notes - so a copy of this script on any other machine still
 # keeps notes in a working folder next to the app. Settings can point it anywhere absolute.
 USER_WORKSPACE_ROOT = Path(r"C:\Users\Shuhdonk\Downloads\DeskPilot_Working_Directory")
-DEFAULT_HANDOFF_NOTES_SUBDIR = Path("deskpilot_data") / "handoff_notes"
 HANDOFF_PREV_NOTES_LISTED = 5        # how many earlier notes the header of a new note lists
 HANDOFF_TITLE_SLUG_MAX = 40          # chat title chars kept in the note filename
 
@@ -13883,7 +13891,7 @@ def default_workspace_root() -> Path:
 
 def default_handoff_notes_dir() -> Path:
     """The notes folder used when Settings -> Handoff notes folder is blank (never AppData)."""
-    return default_workspace_root() / DEFAULT_HANDOFF_NOTES_SUBDIR
+    return workspace_data_dir(default_workspace_root()) / "handoff_notes"
 
 
 def _handoff_threshold_pct(settings: dict) -> int:
@@ -17981,7 +17989,7 @@ class DeskpilotApp:
         # Write the notes to the working folder (best-effort; never blocks the UI). ONE FILE PER
         # HANDOFF - a new handoff never overwrites an earlier one, and the header lists this chat's
         # previous note files so a new session can reference the sessions it continues. Notes go to
-        # Settings -> Handoff notes folder (blank = <script folder>/deskpilot_data/handoff_notes);
+        # Settings -> Handoff notes folder (blank = default_handoff_notes_dir());
         # the AppData data store is NOT a notes location. _atomic_write() still keeps the immediately
         # previous content of THIS file as .bak (it exists for single-shot files too).
         file_path = ""
