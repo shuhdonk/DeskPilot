@@ -88,15 +88,15 @@ Beyond the per-tool setting there are three standing guards:
 ## 📦 Install
 
 **Windows — one file.** Download and double-click. It bundles Python, dependencies and Node,
-needs no admin rights, and leaves your settings and history alone when uninstalled.
+needs no admin rights.
 
 **[Download the latest installer](https://github.com/shuhdonk/DeskPilot/releases/latest)** —
 pick the `.exe` under Assets.
 
-**Linux — download and unzip.** No installer; you run it from the folder.
+**Linux — download, unzip and follow INSTALL_LINUX.md guide for installation.**
 
 **[Download the source archive](https://github.com/shuhdonk/DeskPilot/archive/refs/heads/main.zip)**
-(1.4 MB) and unzip it, then follow the Linux steps below.
+(1.4 MB)
 
 **From source on either platform:**
 
