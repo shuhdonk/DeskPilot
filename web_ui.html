@@ -3288,8 +3288,11 @@ const revOpen = new Set();
 function reviewerCardHtml(x, where, secs) {
   const open = revOpen.has(x.id);
   const reving = x.state === 'reviewing', bad = x.state === 'error';
-  const stTxt = reving ? 'Reviewing' : (bad ? 'Failed' : 'Done');
-  const stCls = reving ? 'live' : (bad ? 'error' : 'ok');
+  /* v1.2.183: reviews of the main model's own edits also wait, and can be cut off by a close */
+  const waiting = x.state === 'queued', gone = x.state === 'interrupted' || x.state === 'skipped';
+  const stTxt = reving ? 'Reviewing' : waiting ? 'Waiting' : x.state === 'interrupted' ? 'Interrupted'
+    : x.state === 'skipped' ? 'Skipped' : (bad ? 'Failed' : 'Done');
+  const stCls = reving ? 'live' : waiting ? 'idle' : (bad || gone ? 'error' : 'ok');
   const sum = reving ? 'Reading the changes\u2026' : (x.summary || '');
   const foot = [x.where ? where(x.where === "the consultant" ? 'consultant' : 'main') : '',
                 x.model || '', typeof x.dur === 'number' ? secs(x.dur) : '',
@@ -3305,7 +3308,8 @@ function reviewerCardHtml(x, where, secs) {
   if (foot) c += '<div class="aft"><span class="awhere">' + pEsc(foot) + '</span></div>';
   if (open && x.preview) {
     c += '<pre class="rtext">' + pEsc(x.preview) + (x.more ? '\n\u2026' : '') + '</pre>'
-      + (x.more ? '<div class="aprev">The full review is at the end of the agent\'s report.</div>' : '');
+      + (x.more ? '<div class="aprev">' + (x.main && x.file ? 'The full review: ' + pEsc(x.file)
+        : 'The full review is at the end of the agent\'s report.') + '</div>' : '');
   }
   return c + '</div>';
 }

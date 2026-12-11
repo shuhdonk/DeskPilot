@@ -559,7 +559,8 @@ class WebApp(app.DeskpilotApp):
         # Batch 8 (A3): subagent runs. Previews and counts only - the report body
         # is fetched on click, because this dict is rebuilt mid-stream at 20 Hz and
         # a report can be several KB (the same split C14 and the Plan tab use).
-        "panel_agents": self._panel_agents(chat),
+        # v1.2.183: reviews of the main model's own edits first - they belong to no hired agent
+        "panel_agents": self._mr_panel_rows(self.current_chat_id or "") + self._panel_agents(chat),
         # Agent-team Batch D: D2's off switch, shown in the Agents tab header.
         "agent_autowake": bool(self.settings.get("agent_autowake", True)),
         "panel_revertable": len(self._revertable_turns(chat)),

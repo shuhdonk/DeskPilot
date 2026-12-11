@@ -1577,7 +1577,7 @@ class MCPClient:
 # ════════════════════════════════════════════════════════════════════════════
 
 APP_NAME   = "Deskpilot"
-VERSION    = "1.2.182"
+VERSION    = "1.2.183"
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
 # the wire as the HTTP User-Agent ("Deskpilot/1.2.26") and in the MCP handshake's
 # clientInfo.version, so overloading it to label a fork would corrupt both.
@@ -11655,6 +11655,7 @@ MAIN_REVIEW_DELIVER_MAX = 12000           # characters of findings handed to the
 MAIN_REVIEW_ROUNDS_DEFAULT = 2
 MAIN_REVIEW_ROUNDS_MAX = 10
 MAIN_REVIEW_FAIL_RETRY_S = 600            # a project too big to mirror is not walked again sooner
+MAIN_REVIEW_SHOW_KEEP = 4                 # finished reviews per chat kept on the Agents tab (v1.2.183)
 MAIN_REVIEW_START_GRACE_S = 120           # a slot taken but its thread not started yet (v1.2.179)
 # Tools that cannot change files: they do not trigger the mirror sync (it costs a walk).
 MAIN_REVIEW_NO_SYNC_TOOLS = frozenset(PLAN_ALLOWED_TOOLS) | frozenset(
@@ -27820,7 +27821,11 @@ class DeskpilotApp:
     def _mr_status_file(self, rec: dict, state: str, detail: str = "") -> None:
         """v1.2.178: review.md says the review is under way (or waiting) until the findings replace
         it. Before this, a running review left no review.md at all, and the assistant took
-        "still running" for "lost" (owner's 1.2.177 test). Never raises."""
+        "still running" for "lost" (owner's 1.2.177 test). Never raises.
+        v1.2.183: every state change also updates the review's Agents-tab cards."""
+        self._mr_disp(rec, {"WAITING": "queued", "IN PROGRESS": "reviewing",
+                            "SKIPPED": "skipped", "NOT STARTED": "error",
+                            "INTERRUPTED": "interrupted"}.get(state, "reviewing"), why=detail)
         try:
             d = Path(rec["dir"])
             d.mkdir(parents=True, exist_ok=True)
@@ -27850,6 +27855,192 @@ class DeskpilotApp:
                 encoding="utf-8")
         except Exception:
             pass
+
+    # ── v1.2.183: the reviews on the Agents tab (owner: "nothing shows that something is running") ──
+    def _mr_disp(self, rec: dict, state: str, **kw: Any) -> None:
+        """Create or update the Agents-tab record of one review. state: queued, reviewing, done,
+        error, interrupted, skipped. Any thread; never raises."""
+        try:
+            st = self._mr_state()
+            cid = str(rec.get("cid") or "")
+            with st["lock"]:
+                lst = st.setdefault("shown", {}).setdefault(cid, [])
+                d = next((x for x in lst if x.get("tok") == rec.get("tok")), None)
+                if d is None:
+                    d = {"tok": rec.get("tok"), "round": int(rec.get("round") or 1),
+                         "n": len(rec.get("changes") or []), "dir": str(rec.get("dir") or ""),
+                         "t0": 0.0, "t_end": 0.0, "why": "",
+                         "revs": [{"name": str(r.get("name") or ""),
+                                   "where": str(r.get("where") or ""),
+                                   "model": str(r.get("model") or ""), "state": "",
+                                   "dur": None, "summary": "", "text": "", "tokens": 0}
+                                  for r in (rec.get("revs") or []) if isinstance(r, dict)]}
+                    lst.append(d)
+                d["state"] = state
+                if state == "reviewing" and not d["t0"]:
+                    d["t0"] = time.time()
+                if state not in ("queued", "reviewing") and not d["t_end"]:
+                    d["t_end"] = time.time()
+                for k, v in kw.items():
+                    if v or k not in d:
+                        d[k] = v
+                fin = [x for x in lst if x.get("state") not in ("queued", "reviewing")]
+                for x in fin[:-MAIN_REVIEW_SHOW_KEEP]:
+                    lst.remove(x)
+            self._chrome_dirty = True
+        except Exception:
+            traceback.print_exc()
+
+    def _mr_disp_rev(self, rec: dict, i: int, res: Any, dur: float) -> None:
+        """One reviewer of a running review finished: its card shows how it went at once (the
+        other may still be working). Any thread; never raises."""
+        try:
+            res = res if isinstance(res, dict) else {"error": "no result"}
+            text = str(res.get("text") or "")
+            n = len(re.findall(r"(?m)^\s*-\s*\[(?:bug|risk|nit)\]", text))
+            if res.get("error"):
+                summary, state = "failed: %s" % str(res["error"])[:200], "error"
+            else:
+                summary, state = ("%d finding(s)" % n) if n else "no problems found", "ok"
+            st = self._mr_state()
+            with st["lock"]:
+                d = next((x for x in st.get("shown", {}).get(str(rec.get("cid") or ""), [])
+                          if x.get("tok") == rec.get("tok")), None)
+                if d is not None and 0 <= i < len(d["revs"]):
+                    d["revs"][i].update({"state": state, "dur": round(float(dur), 1),
+                                         "summary": summary, "text": text,
+                                         "tokens": int(res.get("tok_in") or 0) +
+                                         int(res.get("tok_out") or 0)})
+            self._chrome_dirty = True
+        except Exception:
+            traceback.print_exc()
+
+    def _mr_disk_reviews(self, cid: str) -> None:
+        """Once per chat per run of the app: the newest reviews of this chat already on disk (from
+        before a restart) are listed too - finished, or INTERRUPTED when the app closed under
+        them - so a reboot does not make them vanish from the tab. Never raises."""
+        try:
+            st = self._mr_state()
+            with st["lock"]:
+                done = st.setdefault("disk_loaded", set())
+                if cid in done:
+                    return
+                done.add(cid)
+                known = {str(x.get("tok") or "")[:6] for x in st.get("shown", {}).get(cid, [])}
+            main_review_mark_interrupted()
+            base = agent_workspace_root() / MAIN_REVIEW_DIR
+            if not base.is_dir():
+                return              # no review has ever run here: nothing from before to list
+            pre = _checkpoint_component(cid)[:24] + "-"
+            dirs = sorted((d for d in base.iterdir() if d.is_dir() and d.name.startswith(pre)),
+                          key=lambda d: d.stat().st_mtime, reverse=True)[:MAIN_REVIEW_SHOW_KEEP]
+            found = []
+            for d in dirs:
+                tok6 = d.name.rsplit("-", 1)[-1]
+                if tok6 in known:
+                    continue
+                try:
+                    body = (d / "review.md").read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                m = re.match(r"# Review \(round (\S+)\) - ([^\n]*)", body)
+                if not m:
+                    continue
+                head = m.group(2).strip()
+                state = ("interrupted" if head.startswith(("INTERRUPTED", "IN PROGRESS", "WAITING"))
+                         else "skipped" if head.startswith("SKIPPED")
+                         else "error" if head.startswith("NOT STARTED") else "done")
+                revs = []
+                for name, (summ, txt) in review_texts("\n\n" + body).items():
+                    revs.append({"name": name, "where": "", "model": "",
+                                 "state": "error" if "FAILED" in summ else "ok", "dur": None,
+                                 "summary": summ.replace("FAILED:", "failed:").strip(),
+                                 "text": txt, "tokens": 0})
+                if not revs:
+                    revs = [{"name": "Review", "where": "", "model": "", "state": "", "dur": None,
+                             "summary": "", "text": "", "tokens": 0}]
+                rnd = m.group(1)
+                found.append({"tok": "disk-" + d.name, "round": int(rnd) if rnd.isdigit() else 1,
+                              "n": 0, "dir": str(d), "t0": 0.0, "t_end": d.stat().st_mtime,
+                              "state": state, "why": "", "revs": revs, "disk": True})
+            with st["lock"]:
+                lst = st.setdefault("shown", {}).setdefault(cid, [])
+                for f in reversed(found):          # oldest first, like the live ones
+                    lst.insert(0, f)
+                fin = [x for x in lst if x.get("state") not in ("queued", "reviewing")]
+                for x in fin[:-MAIN_REVIEW_SHOW_KEEP]:
+                    lst.remove(x)
+        except Exception:
+            traceback.print_exc()
+
+    def _mr_panel_rows(self, cid: str) -> List[dict]:
+        """The Agents-tab cards of this chat's reviews of the main model's edits: one per reviewer,
+        newest review first, the same "reviewer" card the hired agents' reviewers use."""
+        rows: List[dict] = []
+        if not cid:
+            return rows
+        try:
+            self._mr_disk_reviews(cid)
+            st = self._mr_state()
+            with st["lock"]:
+                lst = [dict(x, revs=[dict(r) for r in x.get("revs") or []])
+                       for x in st.get("shown", {}).get(cid, [])]
+            now = time.time()
+            for d in reversed(lst):
+                ds = d.get("state") or ""
+                what = "the assistant's edits (round %d%s)" % (
+                    d.get("round") or 1, (", %d file%s" % (d["n"], "" if d["n"] == 1 else "s"))
+                    if d.get("n") else "")
+                title = {"reviewing": "Reviewing " + what, "queued": "Waiting to review " + what
+                         }.get(ds, "Reviewed " + what)
+                for i, r in enumerate(d.get("revs") or []):
+                    rs = r.get("state") or ""
+                    if ds == "reviewing":
+                        state = rs if rs in ("ok", "error") else "reviewing"
+                    elif ds in ("queued", "interrupted", "skipped"):
+                        state = ds
+                    elif ds == "error":
+                        state = "error"
+                    else:
+                        state = rs or "ok"
+                    summary = r.get("summary") or ""
+                    if state == "queued":
+                        summary = "Starts when the review running for this chat finishes"
+                    elif state == "interrupted":
+                        summary = "DeskPilot was closed before this review finished - nothing was reviewed"
+                    elif state == "skipped":
+                        summary = "Skipped - automatic review was turned off before it started"
+                    elif state == "error" and not summary:
+                        summary = "failed: %s" % (d.get("why") or "the review could not run")
+                    dur = r.get("dur")
+                    if state == "reviewing" and d.get("t0"):
+                        dur = round(now - float(d["t0"]), 1)
+                    text = str(r.get("text") or "")
+                    rows.append({
+                        "id": "mrev:%s:%d" % (d.get("tok"), i), "kind": "reviewer",
+                        "parent": "main", "name": r.get("name") or "Reviewer", "role": "reviewer",
+                        "title": title, "state": state,
+                        "live": 1 if state == "reviewing" else 0, "review": "",
+                        "summary": summary, "preview": text[:REVIEW_ROW_PREVIEW],
+                        "more": len(text) > REVIEW_ROW_PREVIEW,
+                        "model": r.get("model") or "", "where": r.get("where") or "",
+                        "dur": dur, "tokens": int(r.get("tokens") or 0),
+                        "ts": d.get("t0") or d.get("t_end") or 0,
+                        "file": str(Path(d["dir"]) / "review.md") if d.get("dir") else "",
+                        "main": 1})
+        except Exception:
+            traceback.print_exc()
+        return rows
+
+    def _mr_any_running(self) -> bool:
+        st = getattr(self, "_mr_store", None)
+        if not st:
+            return False
+        try:
+            return any(x.get("state") == "reviewing" for lst in st.get("shown", {}).values()
+                       for x in lst)
+        except Exception:
+            return False
 
     def _mr_start(self, rec: dict) -> None:
         """MAIN THREAD. Mark review.md as in progress, say so, and run the reviewers."""
@@ -27994,6 +28185,7 @@ class DeskpilotApp:
                         remove_review_scratch(str(scratch))   # main review
                 if isinstance(results[i], dict):
                     results[i]["dur"] = time.time() - t0
+                self._mr_disp_rev(rec, i, results[i], time.time() - t0)     # v1.2.183
             ths = [threading.Thread(target=one, args=(i, rv), daemon=True)
                    for i, rv in enumerate(revs)]
             for th in ths:
@@ -28035,6 +28227,25 @@ class DeskpilotApp:
             self._mr_next(str(rec.get("cid") or ""), str(rec.get("tok") or ""))
 
     def _mr_done_body(self, rec: dict) -> None:
+        try:                                                    # v1.2.183: the tab's cards
+            failed_all = rec.get("asked") and rec.get("failed", 0) >= rec.get("asked")
+            texts = review_texts("\n\n" + str(rec.get("section") or "").lstrip())
+            st = self._mr_state()
+            with st["lock"]:
+                d = next((x for x in st.get("shown", {}).get(str(rec.get("cid") or ""), [])
+                          if x.get("tok") == rec.get("tok")), None)
+                if d is not None:
+                    for r in d["revs"]:
+                        summ, txt = texts.get(r["name"], ("", ""))
+                        if summ:
+                            r["summary"] = summ.replace("FAILED:", "failed:").strip()
+                            r["state"] = "error" if "FAILED" in summ else "ok"
+                        if txt and not r.get("text"):
+                            r["text"] = txt
+            self._mr_disp(rec, "error" if failed_all else "done",
+                          why=str(rec.get("said") or "") if failed_all else "")
+        except Exception:
+            traceback.print_exc()
         try:
             cfg = main_review_settings(self.settings)
             n, said = int(rec.get("findings") or 0), str(rec.get("said") or "")
@@ -28263,6 +28474,11 @@ class DeskpilotApp:
                 self._agent_autowake_try()     # Batch D (D2): cheap when nothing is pending
             except Exception:
                 pass
+        # v1.2.183: a running review of the main model's edits repaints once a second, so its
+        # card's elapsed time moves (nothing else repaints an idle app)
+        if self._mr_any_running() and time.time() - getattr(self, "_mr_tick_t", 0.0) >= 1.0:
+            self._mr_tick_t = time.time()
+            self._chrome_dirty = True
         reg = getattr(self, "_agent_jobs", None)
         if not reg:
             return
