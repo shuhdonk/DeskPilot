@@ -929,9 +929,10 @@ function connForm() {
     || d.errors.context_window_override || d.errors.max_tokens;
   const names = [...new Set([...(m.ids || []), ...((PAYLOAD.suggest || {}).model_name || [])])];
   form.innerHTML = `
-    ${d.meta.old || d.meta.current ? "" : `<details id="or-paste"><summary>Paste an OpenRouter sample instead</summary>
+    <details id="or-paste"><summary>${d.meta.old || d.meta.current ? "Paste an OpenRouter sample to update it"
+      : "Paste an OpenRouter sample instead"}</summary>
       <textarea aria-label="OpenRouter sample" placeholder="The Python (OpenAI) sample from the model's page"></textarea>
-      <button class="btn" id="or-parse" style="margin-top:8px">Fill in the form</button></details>`}
+      <button class="btn" id="or-parse" style="margin-top:8px">Fill in the form</button></details>
     <div class="f"><label for="cf-name">Name</label><input id="cf-name" type="text" data-d="name" maxlength="60" placeholder="Local PC">${errLine("name")}</div>
     <div class="f"><label for="cf-url">Server</label><input id="cf-url" type="text" data-d="server_url" placeholder="http://localhost:8080/v1" spellcheck="false">${errLine("server_url")}</div>
     ${keyRow("cf-key", d)}
@@ -960,7 +961,9 @@ function connForm() {
   if (parse) parse.onclick = async () => {
     const r = await api().parse_snippet($("#or-paste textarea").value || "");
     if (!r.ok) { setStatus(r.message, "bad"); return; }
-    for (const k in r.values) if (k in d.v) d.v[k] = String(r.values[k]);
+    /* v1.2.165: editing keeps the connection's own name; a pasted key replaces the saved one. */
+    for (const k in r.values) if (k in d.v && !(k === "name" && d.v.name)) d.v[k] = String(r.values[k]);
+    if (r.values.api_key) d.v.clear_key = false;
     if (!d.v.name) d.v.name = freeName(String(d.v.model_name || "OpenRouter").split("/").pop().slice(0, 50));
     d.errors = {};
     render();

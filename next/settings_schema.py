@@ -49,6 +49,8 @@ Deliberately EXCLUDED (own panels / pure view state):
 
 from __future__ import annotations
 
+import math
+
 SAMPLING_SECTION = "sampling_defaults"
 
 
@@ -164,6 +166,16 @@ SECTIONS = [
                       help="SENDS THE CHANGED CODE to the consultant's provider.",
                       more="Adds a second reviewer on the consultant model, when one is set up. "
                            "Off = only the assistant's own model reviews."),
+                 dict(key="agent_review_shell", label="Reviewers may run commands",
+                      type="bool", default=True,
+                      help="In a throwaway copy, deleted afterwards.",
+                      more="Lets a reviewer run the tests or a short script to prove a bug, as a "
+                           "hired agent can. Each reviewer gets its own copy of the work and its "
+                           "commands start there, but they run with your account like any "
+                           "command. So run_shell's setting applies: Always allow runs anything; "
+                           "Ask runs only commands on that project's shell allowlist (nobody is "
+                           "there to approve others); Off runs nothing. Off here = reviewers only "
+                           "read."),
              ]},
             {"id": "agentteam", "title": "Working together", "fields": [
                  dict(key="agent_notify", label="Nudge me when an agent needs me", type="bool",
@@ -182,6 +194,32 @@ SECTIONS = [
              ]},
             {"id": "agentadv", "title": "Advanced", "advanced": True,
              "note": "reply limit, folders", "fields": [
+                 dict(key="agent_max_steps", label="Agent step limit", type="int",
+                      default=40, min=0, blank=0, unit="steps",
+                      help="Tool steps one agent may take on a task. Blank or 0 = unlimited.",
+                      more="When an agent reaches it, it stops and reports what it has. With no "
+                           "limit an agent works until it is done; the runaway token stop still "
+                           "ends one that never converges."),
+                 dict(key="agent_autowake_max_per_hour", label="Auto-wake limit", type="int",
+                      default=6, min=0, blank=0, unit="per hour",
+                      help="Turns your agents' reports may start on their own, per chat per hour. "
+                           "Blank or 0 = unlimited.",
+                      more="When agents finish, their reports start a new turn for the assistant "
+                           "without you typing. Past this many in an hour it waits for your next "
+                           "message instead. Unlimited lets a delegate-review-edit loop run "
+                           "unattended, which can use a lot of tokens with nobody watching."),
+                 dict(key="agent_review_max_steps", label="Reviewer step limit", type="int",
+                      default=40, min=0, blank=0, unit="steps",
+                      help="Tool steps one reviewer may take. Blank or 0 = unlimited.",
+                      more="On its last step a reviewer must write its findings. With no limit "
+                           "it reads until it is sure; the runaway token stop still applies."),
+                 dict(key="agent_hires_per_turn", label="Hires per turn", type="int",
+                      default=3, min=0, unit="hires",
+                      help="How many times the assistant may hire agents in one reply. "
+                           "0 = no limit.",
+                      more="One hire can start several agents at once. The limit stops a "
+                           "model that keeps delegating in a loop; the team size, the 4 agents "
+                           "working at once and the runaway token stop still apply with 0."),
                  dict(key="agent_max_tokens", label="Agent reply limit", type="int",
                       default=32768, min=0, unit="tokens",
                       help="The most one agent reply may use. 0 = the model's own limit.",
@@ -360,9 +398,12 @@ def _num(raw):
         if raw == "":
             return None, True
     try:
-        return float(raw), True
+        v = float(raw)
     except (TypeError, ValueError):
         return None, False
+    # v1.2.165: "nan" / "inf" parse as floats; they crashed int() and wrote bare NaN into the
+    # JSON (which is not valid JSON).
+    return (v, True) if math.isfinite(v) else (None, False)
 
 
 def coerce(key, value):
@@ -385,6 +426,9 @@ def coerce(key, value):
         raw = "" if value is None else str(value).strip()
         if raw == "":
             # Blank is meaningful for samplers (omit = server default) and for seed.
+            # v1.2.167: a field may say what blank means ("blank": 0 = unlimited for step limits).
+            if "blank" in f:
+                return f["blank"], None
             return ("" if t == "sampler" else (None if f.get("default") is None else f["default"])), None
         num, ok = _num(raw)
         if not ok:

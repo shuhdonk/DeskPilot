@@ -305,8 +305,16 @@ def _token_css() -> str:
         light = "\n".join(
             ("html[data-theme=\"light\"] " + ln) if ln.startswith(".code_block") else ln
             for ln in light.splitlines())
+        # v1.2.161: two resets between the tables. (1) No token is underlined: "native" underlines
+        # namespace names (.tok-nn), which made `pathlib` in an import look like a link. (2) In the
+        # light theme every token first INHERITS, so a class only the dark table colours (plain
+        # names, .tok-n = #D0D0D0) cannot stay near-white on the light block; the light rules,
+        # being later at the same specificity, still win wherever they define a colour.
+        resets = ('.code_block [class^="tok-"]{text-decoration:none}\n'
+                  'html[data-theme="light"] .code_block [class^="tok-"]{color:inherit}')
         _TOKEN_CSS = ("/* C9: generated from pygments at import; do not hand-edit. */\n"
-                      + _only_token_rules(dark) + "\n" + _only_token_rules(light))
+                      + _only_token_rules(dark) + "\n" + resets + "\n"
+                      + _only_token_rules(light))
     except Exception:                                       # noqa: BLE001
         _TOKEN_CSS = ""
     return _TOKEN_CSS
@@ -626,13 +634,18 @@ class HtmlRenderer:
             if block in ("table_hdr", "table_row", "table_border"):
                 j = i
                 body = []
+                block_lines = []
                 while j < len(lines) and ({"table_hdr", "table_row", "table_border"}
                                           & set(lines[j]["tags"])) \
                         and not self._line_hidden(lines[j]):
                     body.append(self._line_html(lines[j], raw=True,
                                                 embeds=embeds))
+                    block_lines.append(lines[j])
                     j += 1
-                out.append((role, '<pre class="mdtable">%s</pre>' % "\n".join(body)))
+                # v1.2.161: a real <table>. The box-drawn grid stays the fallback for anything
+                # that does not parse as one (it is still exactly what Tk draws).
+                tbl = self._table_html(block_lines)
+                out.append((role, tbl or '<pre class="mdtable">%s</pre>' % "\n".join(body)))
                 i = j
                 continue
             if block == "quote":
@@ -774,6 +787,95 @@ class HtmlRenderer:
             attr += ' data-quote="1"'
         return '<%s class="%s"%s>%s</%s>' % (el, cls, attr, inner, el)
 
+    def _table_cells(self, ln: dict) -> List[Tuple[str, str]]:
+        """One grid line -> [(cell_html, padded_cell_text)], split at the │ column bars.
+
+        Split per SPAN, not on the line's text, so a cell keeps its link tags (a named link's
+        address rides on an href: tag, not in the text)."""
+        cells: List[List[Tuple[str, Tuple[str, ...]]]] = []
+        cur: Optional[List[Tuple[str, Tuple[str, ...]]]] = None
+        for sp in ln["spans"]:
+            parts = sp["text"].rstrip("\n").split("│")
+            for k, part in enumerate(parts):
+                if k:                       # crossed a bar: close the cell, open the next
+                    if cur is not None:
+                        cells.append(cur)
+                    cur = []
+                if cur is not None and part:
+                    cur.append((part, sp["tags"]))
+        out = []
+        for c in cells:
+            text = "".join(t for t, _ in c)
+            inner = self._line_html({"spans": [{"text": t, "tags": tg} for t, tg in c],
+                                     "tags": ln["tags"]}, raw=True)
+            out.append((inner.strip(), text))
+        return out
+
+    def _table_html(self, block_lines: List[dict]) -> str:
+        """v1.2.161: the grid lines of one Markdown table -> a real <table>, or "" if they
+        do not parse as one. Continuation lines (a long cell wrapped inside its column) are
+        joined back onto their row: only a row's first line carries table_rowstart."""
+        rows: List[dict] = []
+        widths: List[int] = []
+        for ln in block_lines:
+            tags = set(ln["tags"])
+            if not ({"table_hdr", "table_row"} & tags):
+                continue                                  # a border line
+            cells = self._table_cells(ln)
+            if not cells:
+                continue
+            hdr = "table_hdr" in tags
+            if not widths:
+                widths = [max(0, len(t) - 2) for _, t in cells]
+            new_row = ("table_rowstart" in tags or not rows or rows[-1]["hdr"] != hdr
+                       or len(rows[-1]["cells"]) != len(cells))
+            if new_row:
+                rows.append({"hdr": hdr, "cells": [[h] if h else [] for h, _ in cells],
+                             "texts": [t for _, t in cells], "full": []})
+                rows[-1]["full"] = [len(t.strip()) >= max(1, len(t) - 2) for _, t in cells]
+                continue
+            r = rows[-1]
+            for ci, (h, t) in enumerate(cells):
+                if not h:
+                    continue
+                # A piece that filled its column was cut mid-word: rejoin it with no space.
+                if r["cells"][ci] and not r["full"][ci]:
+                    r["cells"][ci].append(" ")
+                r["cells"][ci].append(h)
+                r["full"][ci] = len(t.strip()) >= max(1, len(t) - 2)
+        if not rows or not widths:
+            return ""
+        # Alignment, read back from the padding of each row's first line: _pad_cell puts the
+        # spaces left (right-aligned), on both sides (centred) or right (left-aligned).
+        aligns = []
+        for ci in range(len(widths)):
+            votes = {"left": 0, "right": 0, "center": 0}
+            for r in rows:
+                if ci >= len(r["texts"]):
+                    continue
+                t = r["texts"][ci][1:-1] if len(r["texts"][ci]) >= 2 else r["texts"][ci]
+                if not t.strip() or len(t.strip()) == len(t):
+                    continue
+                lead, trail = len(t) - len(t.lstrip()), len(t) - len(t.rstrip())
+                votes["right" if lead and not trail else "center" if lead and trail
+                      else "left"] += 1
+            aligns.append(max(votes, key=lambda k: (votes[k], k == "left")))
+
+        def tr(r: dict) -> str:
+            el = "th" if r["hdr"] else "td"
+            return "<tr>%s</tr>" % "".join(
+                # v1.2.165: a row can have MORE cells than the first (a literal "\u2502" in a cell
+                # splits it); aligns[ci] raised IndexError and froze the chat's view.
+                '<%s%s>%s</%s>' % (el, "" if (aligns[ci] if ci < len(aligns) else "left") == "left"
+                                   else ' style="text-align:%s"' % aligns[ci],
+                                   "".join(c), el)
+                for ci, c in enumerate(r["cells"]))
+        head = "".join(tr(r) for r in rows if r["hdr"])
+        body = "".join(tr(r) for r in rows if not r["hdr"])
+        return ('<div class="mdtable-wrap"><table class="mdtable">%s%s</table></div>'
+                % ("<thead>%s</thead>" % head if head else "",
+                   "<tbody>%s</tbody>" % body if body else ""))
+
     def _line_html(self, ln: dict, raw: bool = False,
                    embeds: Optional[Dict[str, Any]] = None) -> str:
         parts: List[str] = []
@@ -807,7 +909,9 @@ class HtmlRenderer:
         if rec is None:
             return '<span class="embed"></span>'
         obj = getattr(rec, "obj", None)
-        if isinstance(obj, str) and obj.startswith("data:image"):
+        # v1.2.165: raster images only, and escaped - an svg data URI can carry script, and the
+        # value was interpolated into src="..." as is.
+        if isinstance(obj, str) and re.match(r"data:image/(png|jpe?g|gif|webp|bmp);", obj):
             # alt text keeps the image discoverable to a screen reader and to
             # find-in-page, neither of which a bare <img> gets.
             # C15: data-full carries a HANDLE for the ORIGINAL, because `obj` is a downscaled
@@ -819,7 +923,7 @@ class HtmlRenderer:
             full = html.escape(str((getattr(rec, "props", {}) or {}).get("path", "") or ""),
                                quote=True)
             return ('<img class="thumb" src="%s" data-link="1" data-full="%s" '
-                    'alt="embedded image">' % (obj, full))
+                    'alt="embedded image">' % (html.escape(obj, quote=True), full))
         text = str((getattr(rec, "props", {}) or {}).get("text", ""))
         if text:
             return '<button class="embedbtn" data-embed="1">%s</button>' % html.escape(
@@ -837,4 +941,35 @@ class HtmlRenderer:
         tok = _token_css()
         if tok:
             rows.append(tok)
+        rows.append(_light_theme_css(self._boot_styles))
         return "\n".join(rows)
+
+
+# v1.2.161: the tag table's colours were chosen for the dark theme, and the renderer writes them
+# into the HTML as they are (inline on every span, and in the boot class rules). In the light theme
+# that left reply text #E6E9EF on a near-white page - effectively invisible. The HTML is left alone
+# (one renderer, two sinks, and the colour suite reads those exact hues); instead the light theme
+# re-maps each dark hue to the matching light-theme variable, by class AND by inline value, so a
+# drawer tag minted mid-turn (inline colour only) is covered too.
+LIGHT_REMAP = {
+    "#E6E9EF": "var(--text)", "#F9FAFB": "var(--text)", "#F3F4F6": "var(--text)",
+    "#D1D5DB": "var(--text)", "#9AA3B2": "var(--dim)", "#333947": "var(--border)",
+    "#60A5FA": "var(--accent)", "#3B82F6": "var(--accent)", "#7DD3FC": "#0E7490",
+    "#22C55E": "var(--success)", "#F59E0B": "var(--warning)", "#D29922": "var(--warning)",
+    "#EF4444": "var(--danger)",
+}
+
+
+def _light_theme_css(boot_styles: Dict[str, str]) -> str:
+    """Light-theme overrides for the dark-theme hues in the tag table (see LIGHT_REMAP)."""
+    pre = 'html[data-theme="light"] .transcript '
+    rows = ["/* v1.2.161: light theme re-maps the tag table's dark-theme hues. */"]
+    for name, decl in sorted(boot_styles.items()):
+        m = re.search(r"(?:^|;)color:(#[0-9A-Fa-f]{3,8})", decl)
+        if m and m.group(1).upper() in LIGHT_REMAP:
+            rows.append("%s.%s{color:%s}" % (pre, name, LIGHT_REMAP[m.group(1).upper()]))
+    for hexv, var in LIGHT_REMAP.items():
+        # ';color:' / leading 'color:' only, so a background-color of the same hue never matches.
+        rows.append('%s[style^="color:%s" i],%s[style*=";color:%s" i]{color:%s !important}'
+                    % (pre, hexv, pre, hexv, var))
+    return "\n".join(rows)

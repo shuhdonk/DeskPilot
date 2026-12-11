@@ -251,9 +251,12 @@ class TranscriptBuffer:
             return ""
         out: List[list] = []
         cur = 0
+        gone_embed = False
         for r in self._runs:
             rt, rtag = r[0], r[1]
             end = cur + len(rt)
+            if "\x00" in rt and a < end and b > cur and "\x00" in rt[max(0, a - cur):b - cur]:
+                gone_embed = True
             keep_head = rt[:max(0, min(len(rt), a - cur))]
             keep_tail = rt[max(0, min(len(rt), b - cur)):] if b > cur else rt
             if b <= cur:
@@ -267,6 +270,12 @@ class TranscriptBuffer:
         self._runs = out
         self._shift(a, -(b - a))
         self._norm_runs()
+        if gone_embed:
+            # v1.2.165: forget embeds whose marker was deleted. They were kept for the life of the
+            # process - every thumbnail of every chat ever shown (a chat switch deletes 1.0-end).
+            live = {t for r in self._runs for t in r[1] if str(t).startswith("__embedded_")}
+            self._embedded = [e for e in self._embedded
+                              if "__embedded_%d__" % id(e) in live]
         return ""
 
     def replace(self, index1: Any, index2: Any, text: Any,
@@ -606,6 +615,32 @@ class TranscriptBuffer:
     def clear(self) -> None:
         self._runs = [["\n", ()]]
         self._embedded = []
+
+
+# v1.2.161: a change counter, so the web pump can skip re-rendering an unchanged transcript.
+# The pump used to render the WHOLE buffer to HTML 20 times a second just to compare the string
+# with the last one - on a long chat that is the app's biggest idle cost. Every method that can
+# change what render() produces bumps `version` AFTER it runs, so a render that raced a mutation
+# is always followed by another one.
+TranscriptBuffer.version = 0
+
+
+def _bumps(fn):
+    def wrapper(self, *a, **kw):
+        try:
+            return fn(self, *a, **kw)
+        finally:
+            self.version += 1
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    wrapper.__wrapped__ = fn
+    return wrapper
+
+
+for _name in ("insert", "delete", "replace", "tag_configure", "tag_add", "tag_remove",
+              "tag_delete", "tag_bind", "window_create", "image_create", "destroy", "clear"):
+    setattr(TranscriptBuffer, _name, _bumps(getattr(TranscriptBuffer, _name)))
+del _name
 
 
 def name_in(tags: Tuple[str, ...], name: str) -> bool:

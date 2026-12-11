@@ -334,6 +334,14 @@ select{font-family:inherit; font-size:inherit}
 .aft .abtn.go{ margin-left:auto; }
 .aft .abtn.go + [data-pop]{ margin-left:0; }
 .acard{ margin-bottom:9px; }
+/* v1.2.162: reviewer rows sit indented under the agent they review */
+.acard.rcard{ margin-left:16px; padding:7px 10px; cursor:pointer; }
+.acard.rcard .anm{ font-size:calc(var(--fs) * 12 / 13); }
+.acard.rcard .atask{ margin-top:3px; font-weight:400; color:var(--dim); }
+.acard.rcard .adoing.rbad{ color:var(--danger); }
+.acard.rcard pre.rtext{ margin:7px 0 2px; padding:8px; max-height:320px; overflow:auto;
+  white-space:pre-wrap; font-family:var(--mono); font-size:calc(var(--fs) * 11 / 13);
+  background:var(--surface2); border:1px solid var(--border); border-radius:6px; }
 .acard .atask{ margin-top:6px; font-weight:500; font-size:calc(var(--fs) * 12.5 / 13); }
 .adoing{ margin-top:3px; font-size:calc(var(--fs) * 11 / 13); color:var(--dim); line-height:1.45;
   display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
@@ -407,7 +415,7 @@ select{font-family:inherit; font-size:inherit}
    trace with a horizontal scrollbar per card is unreadable in a 380px pane. */
 .sterm{ font-family:var(--mono); font-size:calc(var(--fs) * 11.5 / 13); white-space:pre-wrap;
   word-break:break-word; line-height:1.5; margin:0; padding:12px 13px; overflow:auto;
-  max-height:58vh; border-radius:12px; color:#D8E8DC;
+  max-height:58vh; border-radius:12px; color:color-mix(in srgb, var(--success) 14%, var(--text));
   background:color-mix(in srgb, var(--success) 12%, var(--bg));
   border:1px solid color-mix(in srgb, var(--success) 26%, transparent); }
 .sprompt{ color:var(--success); font-weight:700; }
@@ -649,6 +657,15 @@ select{font-family:inherit; font-size:inherit}
 }
 .chat-acts button:hover{background:var(--surface); color:var(--text)}
 .chat-acts button.del:hover{color:var(--danger)}
+/* v1.2.161: Undo bar for a held delete, and the composer's drop highlight. */
+#undoBar{position:fixed; left:50%; bottom:24px; transform:translate(-50%, 20px); opacity:0;
+  pointer-events:none; display:flex; gap:14px; align-items:center; padding:9px 10px 9px 16px;
+  background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:10px;
+  box-shadow:0 8px 28px rgba(0,0,0,.35); transition:opacity .15s, transform .15s; z-index:60}
+#undoBar.show{opacity:1; transform:translate(-50%, 0); pointer-events:auto}
+#undoBar .u-btn{background:var(--accent); color:#fff; border:0; border-radius:7px; padding:5px 12px;
+  font:inherit; font-weight:600; cursor:pointer}
+.drop-on{outline:2px dashed var(--accent); outline-offset:-4px}
 /* full-text hits */
 .hitnote{
   padding:6px 10px; font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim);
@@ -729,6 +746,16 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
 }
 .transcript pre.code_block{position:relative}
 .transcript pre.mdtable{background:var(--surface2)}
+/* v1.2.161: Markdown tables are real tables now (transcript_html._table_html). */
+.transcript .mdtable-wrap{overflow-x:auto; margin:4px 0 10px; border:1px solid var(--border);
+  border-radius:8px}
+.transcript table.mdtable{border-collapse:collapse; width:max-content; min-width:100%;
+  max-width:none; font-size:.95em; line-height:1.5}
+.transcript table.mdtable th,.transcript table.mdtable td{padding:6px 12px; vertical-align:top;
+  border-bottom:1px solid var(--border); text-align:left; max-width:46ch; overflow-wrap:anywhere}
+.transcript table.mdtable th{background:var(--surface2); font-weight:650; white-space:nowrap}
+.transcript table.mdtable tbody tr:last-child td{border-bottom:0}
+.transcript table.mdtable tbody tr:nth-child(even) td{background:color-mix(in srgb, var(--surface2) 45%, transparent)}
 .transcript .copy{
   position:absolute; right:8px; top:6px; font-size:calc(var(--fs) * 10 / 13); padding:3px 8px;
   border-radius:6px; border:1px solid var(--border); background:var(--surface);
@@ -1163,6 +1190,18 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
 /* A blank IS an empty text line in Tk -> one full line of the transcript font,
    and Tk's widget spacing applies to it too, so it carries the same 4 px below. */
 .transcript .blank{height:calc(var(--cfs) * 1.62); min-height:calc(var(--cfs) * 1.62); margin:0 0 calc(var(--cfs) * 0.31)}
+/* v1.2.161 (owner: "apply medium"): reply text is semibold, not bold - so **bold** inside a reply
+   stands out again. Segoe UI has no 500 face, so 600 is the medium that actually renders. */
+.transcript .asst_body{font-weight:600}
+.transcript .asst_body strong{font-weight:800}
+/* v1.2.161: tighter rhythm. The stream writes a blank row around every heading, code block and
+   table, and the table writer adds one more, so 2-3 empty rows stacked up on top of the margin
+   those blocks already carry. Only the LAST of a run of blanks shows, and none touching a block
+   that has its own margin. One blank between two paragraphs is untouched. CSS only: the HTML
+   (and so the Tk view and the blank-row counts the tests pin) is unchanged. */
+.transcript .blank:has(+ .blank),
+.transcript :is(h1,h2,h3,pre,hr,.mdtable-wrap,blockquote) + .blank,
+.transcript .blank:has(+ :is(h1,h2,h3,pre,hr,.mdtable-wrap,blockquote)){display:none}
 .transcript .reason_hdr{margin:0 0 calc(var(--cfs) * 0.31); color:var(--dim); font-weight:600}
 .transcript .reason_body{margin:0 0 calc(var(--cfs) * 0.31); color:var(--dim); line-height:1.55}
 
@@ -1354,7 +1393,7 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
         <div class="composer">
           <div class="grip" id="grip" title="Drag to resize"></div>
           <textarea id="text" rows="1"
-                    ></textarea>
+                    placeholder="Message DeskPilot… (Enter to send, Shift+Enter for a new line)"></textarea>
           <div class="composer-foot">
             <button class="icon-action" id="attach" title="Attach files">📎</button>
             <button class="icon-action" id="edit" title="Edit and resend your last message">&#9998;</button>
@@ -1721,7 +1760,8 @@ function decorate() {
     b.textContent = "copy";
     b.onclick = () => {
       const code = Array.from(pre.childNodes)
-        .filter(n => !(n.classList && n.classList.contains("copy")))
+        .filter(n => !(n.classList && (n.classList.contains("copy")      // v1.2.165: and the
+                                       || n.classList.contains("view"))))  // render button
         .map(n => n.textContent).join("");
       const a = api();
       if (a) a.copy_text(code);
@@ -1830,7 +1870,12 @@ function chatRow(c) {
   d.innerHTML = '<div class="ctitle"></div>' +
     '<div class="cmeta"><span class="tag"></span><span class="n"></span></div>' +
     '<div class="chat-acts">' +
-      '<button title="Rename">\u270e</button><button class="del" title="Delete">\u2715</button></div>';
+      '<button title="Rename">\u270e</button>' +
+      '<button class="exp" title="Export as Markdown">\u2913</button>' +
+      '<button class="del" title="Delete">\u2715</button></div>';
+  /* v1.2.161: a chat waiting out its Undo window is hidden, not removed - it is still in the
+     server's order until the delete actually runs. */
+  if (pendingDel && pendingDel.ids.includes(c.id)) d.style.display = "none";
   d.querySelector(".ctitle").textContent = c.title || "New chat";
   const meta = d.querySelector(".cmeta");
   /* C12: at most ONE state marker per row, highest priority wins. Three dots would be noise, and the
@@ -1860,7 +1905,7 @@ function chatRow(c) {
   }
   const tag = d.querySelector(".tag");
   if (c.project) tag.textContent = c.project; else tag.remove();
-  d.querySelector(".n").textContent = (c.msgs || 0) + " msgs";
+  d.querySelector(".n").textContent = (c.msgs || 0) + ((c.msgs || 0) === 1 ? " msg" : " msgs");
   d.onclick = (e) => {
     if (e.shiftKey) {
       if (selSet.has(c.id)) selSet.delete(c.id); else selSet.add(c.id);
@@ -1876,6 +1921,9 @@ function chatRow(c) {
   d.querySelector(".chat-acts .del").onclick = (e) => {
     e.stopPropagation(); delChat(c);
   };
+  d.querySelector(".chat-acts .exp").onclick = (e) => {
+    e.stopPropagation(); call("export_chat", c.id);
+  };
   return d;
 }
 
@@ -1887,7 +1935,7 @@ function renderChatsFlat() {
   const box = $("chats");
   const list = S.chats || [];
   pruneSelection(list);
-  if (unchanged(box, JSON.stringify([list, [...selSet], S.current, 0]))) return;
+  if (unchanged(box, JSON.stringify([list, [...selSet], S.current, 0, pendingDel && pendingDel.ids]))) return;
   box.innerHTML = "";
   for (const c of list) box.appendChild(chatRow(c));
   renderSelbar();
@@ -1897,7 +1945,7 @@ function renderChatsGrouped() {
   const box = $("chats");
   const list = S.chats || [];
   pruneSelection(list);
-  if (unchanged(box, JSON.stringify([list, [...selSet], S.current, groupClosed]))) return;
+  if (unchanged(box, JSON.stringify([list, [...selSet], S.current, groupClosed, pendingDel && pendingDel.ids]))) return;
   box.innerHTML = "";
   /* Preserve the stored order WITHIN a group and order groups by first appearance, so turning
      grouping on never silently re-sorts a list the user arranged. */
@@ -3023,7 +3071,7 @@ function agentReviewHtml(L) {
     + pEsc(R.badge || '') + '</span></div>';
   h += (R.reviewers || []).map((v) => '<div class="arv' + (v.failed ? ' bad' : '') + '">'
     + '<b>' + pEsc(v.name) + '</b>' + (v.where ? ' <span class="achk">(' + pEsc(v.where) + ')</span>' : '')
-    + ' - ' + pEsc(R.state === 'reviewing' ? 'reading its changes…' : (v.result || 'no answer'))
+    + ' - ' + pEsc(R.state === 'reviewing' ? 'reading…' : (v.result || 'no answer'))
     + (v.spend ? ' <span class="achk">· ' + pEsc(v.spend) + '</span>' : '') + '</div>').join('');
   if (R.note) h += '<div class="p-note">' + pEsc(R.note) + '</div>';
   if (R.state === 'reviewing') {
@@ -3224,6 +3272,36 @@ function alogHtml() {
 
    The report body is fetched on click rather than shipped in chrome, for the same reason
    as the Plan tab and the Shell tab: chrome is rebuilt mid-stream at up to 20 Hz. */
+/* v1.2.162 (owner: "the review agents do not show up in the agents tab"): each reviewer of an
+   agent's changes gets a row under that agent. Reviewers are not agents - no transcript, no
+   slot, they never write - so the card is small: who, on which model, how it went, and on click
+   what it said. data-rev (never data-run) keeps the agent click handler away from it. */
+const revOpen = new Set();
+function reviewerCardHtml(x, where, secs) {
+  const open = revOpen.has(x.id);
+  const reving = x.state === 'reviewing', bad = x.state === 'error';
+  const stTxt = reving ? 'Reviewing' : (bad ? 'Failed' : 'Done');
+  const stCls = reving ? 'live' : (bad ? 'error' : 'ok');
+  const sum = reving ? 'Reading the changes\u2026' : (x.summary || '');
+  const foot = [x.where ? where(x.where === "the consultant" ? 'consultant' : 'main') : '',
+                x.model || '', typeof x.dur === 'number' ? secs(x.dur) : '',
+                x.tokens ? agentTok(x.tokens) : ''].filter(Boolean).join(' \u00b7 ');
+  let c = '<div class="p-card acard rcard' + (reving ? ' live' : (bad ? ' bad' : ' fin'))
+    + (open ? ' sel' : '') + '" data-rev="' + pEsc(x.id) + '" title="'
+    + (open ? 'Click to close' : 'A review agent: it only reads and reports') + '">'
+    + '<div class="ahd"><span class="anm">\u21b3 ' + pEsc(x.name) + '</span>'
+    + '<span class="arole">reviewer</span>'
+    + '<span class="p-state ' + stCls + '">' + stTxt + '</span></div>'
+    + '<div class="atask">' + pEsc(x.title || '') + '</div>';
+  if (sum) c += '<div class="adoing' + (bad ? ' rbad' : '') + '">' + pEsc(sum) + '</div>';
+  if (foot) c += '<div class="aft"><span class="awhere">' + pEsc(foot) + '</span></div>';
+  if (open && x.preview) {
+    c += '<pre class="rtext">' + pEsc(x.preview) + (x.more ? '\n\u2026' : '') + '</pre>'
+      + (x.more ? '<div class="aprev">The full review is at the end of the agent\'s report.</div>' : '');
+  }
+  return c + '</div>';
+}
+
 function agentsHtml() {
   const rows = S.panel_agents || [];
   if (!rows.length) {
@@ -3245,6 +3323,7 @@ function agentsHtml() {
     + '<input type="checkbox" class="awake"' + (S.agent_autowake === false ? '' : ' checked')
     + '>auto-wake</label></div>';
   const cardHtml = (x) => {
+    if (x.kind === 'reviewer') return reviewerCardHtml(x, where, secs);
     const sel = panelAgentSel && panelAgentSel.id === x.id;
     const bits = [];
     if (x.agent) bits.push(x.agent);
@@ -3504,6 +3583,10 @@ function initPanel() {
     }
   });
   $("panelBody").onclick = (e) => {
+    /* v1.2.165: the end of a drag-select is a click too; it collapsed the card being read. */
+    const _sel = window.getSelection();
+    if (_sel && !_sel.isCollapsed && $("panelBody").contains(_sel.anchorNode)
+        && !(e.target.closest && e.target.closest("button, a, input, summary"))) return;
     /* Batch D: the agent window's own controls, matched BEFORE the card lookup (like the Shell
        tab's stop) - otherwise a click on Send or Allow would re-open the card instead. */
     if (e.target.closest && e.target.closest(".acomp textarea")) return;
@@ -3641,6 +3724,12 @@ function initPanel() {
     /* Shell cards carry data-idx and Files cards carry data-turn. Dispatch on the ATTRIBUTE, not on
        the tab: a card clicked just after a tab switch would otherwise be read by the wrong branch
        and fetch a diff for a command index. */
+    if (card.dataset.rev !== undefined) {         // v1.2.162: a reviewer row opens in place
+      if (revOpen.has(card.dataset.rev)) revOpen.delete(card.dataset.rev);
+      else revOpen.add(card.dataset.rev);
+      renderPanelBody();
+      return;
+    }
     if (card.dataset.run !== undefined) {
       /* v1.2.148: the header of the open card closes it */
       if (panelAgentSel && panelAgentSel.id === card.dataset.run && e.target.closest(".ahd")) {
@@ -3820,7 +3909,8 @@ function renderChrome() {
   // percentage told you nothing about how much context the turn actually cost. Percent
   // stays in the tooltip next to the exact numbers.
   $("ctx-t").textContent = (S.ctx_used || 0).toLocaleString();
-  $("ctx-max").textContent = S.ctx_window ? "/ " + S.ctx_window.toLocaleString() : "";
+  // v1.2.161: with no known window a bare number read like a percentage; name the unit instead.
+  $("ctx-max").textContent = S.ctx_window ? "/ " + S.ctx_window.toLocaleString() : "tokens";
   $("ctxBlock").title = (S.ctx_used || 0).toLocaleString() + " / " +
     (S.ctx_window || 0).toLocaleString() + " tokens (" + pct.toFixed(1) + "%)" +
     (S.ctx_source ? " - from " + S.ctx_source : "");
@@ -3990,7 +4080,9 @@ function showModal(p) {
     b.onclick = () => answer(useInput ? (inp.value || null) : val);
     row.appendChild(b);
   };
-  if (p.kind === "yesnocancel") { mk("Cancel", null); mk("No", false); mk("Yes", true, "primary"); }
+  /* v1.2.165: Cancel and Skip pass fromInput=false. Left to default (needsText) they SUBMITTED the
+     typed text: edit a chat's name, press Cancel, and it was renamed anyway. */
+  if (p.kind === "yesnocancel") { mk("Cancel", null, "", false); mk("No", false); mk("Yes", true, "primary"); }
   else if (p.kind === "okcancel") { mk("Cancel", false); mk("OK", true, "primary"); }
   else if (p.kind === "question") {
     /* Options answer with their own label; the input stays visible so the user can always
@@ -4004,9 +4096,9 @@ function showModal(p) {
        assert the Python side and never looked at the buttons actually shown. */
     (p.options || []).forEach((o) => mk(String(o), String(o), "", false));
     mk("Send answer", null, "primary", true);
-    mk("Skip", null, "danger");
+    mk("Skip", null, "danger", false);
   }
-  else if (needsText) { mk("Cancel", null); mk("OK", true, "primary"); }
+  else if (needsText) { mk("Cancel", null, "", false); mk("OK", true, "primary"); }
   else if (p.kind === "permission") {
     /* Deny | Allow | Always allow, left to right in rising commitment, matching the Tk
        modal. Values are strings so the backend can tell a one-time grant from a permanent
@@ -4125,10 +4217,10 @@ function artifactDoc(lang, source) {
        author's own <style> - so use their document and inject ours into ITS head. A CSP meta only
        applies if it precedes content, hence immediately after <head>, or first thing if there is no
        head at all. */
-    const h = body.search(/<head[\s>]/i);
-    if (h < 0) return "<!doctype html>" + csp + style + body;
-    const gt = body.indexOf(">", h);
-    return "<!doctype html>" + body.slice(0, gt + 1) + csp + style + body.slice(gt + 1);
+    /* v1.2.165: the policy goes FIRST, always. Placed after the first "<head" match it could land
+       inside a comment, after an earlier script, or inside an attribute - and not apply. Before
+       everything, the parser opens the head for it and the author's own head joins that one. */
+    return "<!doctype html>" + csp + style + body;
   }
   /* A fragment (bare <svg>, a div, a table) gets the full shell. An <svg> dropped into an HTML body
      renders as a real SVG, so there is no separate svg path to maintain. */
@@ -4237,6 +4329,54 @@ ta.addEventListener("input", () => {
 });
 ta.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); doSend(); }
+});
+/* ---- v1.2.175 (owner): Up / Down recall previously SENT messages, like a shell. ------------
+   Up only takes over when the caret is on the FIRST line (Down: the LAST line) with nothing
+   selected, so moving through a multi-line draft still works; once a message has been recalled
+   and left unedited, Up/Down keep stepping through history wherever the caret is. Down past the
+   newest entry gives back the draft that was in the box. Kept in localStorage (best-effort) so it
+   survives a page reload or restart; newest last, consecutive repeats once, at most SENT_MAX. */
+const SENT_MAX = 100, SENT_KEY = "dp_sent_history";
+let sentHist = (() => {
+  try { const a = JSON.parse(localStorage.getItem(SENT_KEY) || "[]");
+        return Array.isArray(a) ? a.filter((x) => typeof x === "string" && x.trim()).slice(-SENT_MAX) : []; }
+  catch (e) { return []; }
+})();
+let sentIdx = -1, sentDraft = "", sentShown = null;
+function rememberSent(v) {
+  if (!v || !v.trim()) return;
+  if (sentHist[sentHist.length - 1] !== v) sentHist.push(v);
+  if (sentHist.length > SENT_MAX) sentHist = sentHist.slice(-SENT_MAX);
+  try { localStorage.setItem(SENT_KEY, JSON.stringify(sentHist)); } catch (e) {}
+  sentIdx = -1; sentShown = null;
+}
+function showSent(v) {
+  ta.value = v; sentShown = v;
+  const end = v.length; ta.setSelectionRange(end, end);
+  autosize();
+  ta.dispatchEvent(new Event("input"));      // the app's "user is typing" signal, as for keys
+}
+ta.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || !sentHist.length) return;
+  const s = ta.selectionStart, en = ta.selectionEnd, v = ta.value;
+  const browsing = sentIdx >= 0 && v === sentShown;
+  if (!browsing) sentIdx = -1;
+  if (e.key === "ArrowUp") {
+    if (!browsing && (s !== en || v.slice(0, s).includes("\n"))) return;
+    if (sentIdx === 0) { e.preventDefault(); return; }          // already at the oldest
+    if (sentIdx < 0) { sentDraft = v; sentIdx = sentHist.length; }
+    sentIdx -= 1;
+    e.preventDefault();
+    showSent(sentHist[sentIdx]);
+  } else {
+    if (sentIdx < 0) return;                                   // not browsing: a normal Down
+    if (!browsing && (s !== en || v.slice(en).includes("\n"))) return;
+    e.preventDefault();
+    if (sentIdx >= sentHist.length - 1) { sentIdx = -1; showSent(sentDraft); sentShown = null; return; }
+    sentIdx += 1;
+    showSent(sentHist[sentIdx]);
+  }
 });
 /* ---- C7: selection quotes -------------------------------------------------
    Ports Quecto's QuotePopover.svelte + lib/quote.ts. Three rules worth stating
@@ -4479,6 +4619,7 @@ function doSend() {
   /* Read the pending edit BEFORE clearing it, and clear it unconditionally: a resend
      that left the banner up would make the NEXT message look like a resend too. */
   const rep = pendingEdit;
+  rememberSent(v);                            // v1.2.175: Up-arrow history (the typed text)
   quotes.length = 0; renderQuotes();
   pendingEdit = null; renderEditBar();
   ta.value = ""; autosize(); stick = true;
@@ -4491,9 +4632,8 @@ $("new").onclick = () => call("new_chat");
 $("selDel").onclick = () => {
   const ids = [...selSet];
   if (!ids.length) return;
-  if (!confirm("Delete " + ids.length + " chat(s) and their history?")) return;
   selSet.clear();
-  call("delete_chats", ids);
+  deleteWithUndo(ids, "Deleted " + ids.length + (ids.length === 1 ? " chat" : " chats"));
 };
   $("selUp").onclick = () => call("move_chats", [...selSet], -1);
   $("selDown").onclick = () => call("move_chats", [...selSet], 1);
@@ -4629,7 +4769,72 @@ document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
     e.preventDefault(); call("new_chat");
   }
+  /* v1.2.161: Ctrl+K jumps to the chat filter; Ctrl+Z inside the Undo window undoes a delete. */
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault(); const s = $("search"); s.focus(); s.select();
+  }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && pendingDel
+           && !(e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA"))) {
+    e.preventDefault(); undoDelete();
+  }
 });
+/* v1.2.161: Esc stops a running turn. Registered last and in the bubble phase, and it skips any
+   Escape another handler already used (dialog, lightbox, artifact, quote popover all
+   preventDefault), so it only fires when nothing else on screen wanted the key. */
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.defaultPrevented || !S.busy) return;
+  if (!$("modal").classList.contains("hidden")) return;
+  /* v1.2.165: Esc that closes the right-click menu is not a Stop. */
+  const cm = document.getElementById("ctxm");
+  if (cm && !cm.classList.contains("hidden")) return;
+  e.preventDefault(); call("stop");
+});
+
+/* v1.2.161: drop files on the composer, or paste an image/file into it, to attach. The page
+   has no path for either, so the bytes go over as base64 (Api.attach_data). Text pastes are
+   untouched: only a clipboard that carries FILES is taken over. */
+const ATTACH_MAX = 25 * 1024 * 1024;
+function attachFiles(files) {
+  [...files].forEach((f) => {
+    if (f.size > ATTACH_MAX) { toast(f.name + " is over 25 MB - use the paperclip"); return; }
+    const rd = new FileReader();
+    rd.onload = () => {
+      const s = String(rd.result || ""), b64 = s.slice(s.indexOf(",") + 1);
+      const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
+      call("attach_data", f.name || ("pasted." + ext), b64).then((r) => {
+        if (r && r.ok === false) toast(r.error || "could not attach " + f.name);
+      });
+    };
+    rd.readAsDataURL(f);
+  });
+}
+(function dropAndPaste() {
+  const zone = $("text").closest(".composer") || $("text").parentElement;
+  const hasFiles = (e) => [...((e.dataTransfer && e.dataTransfer.types) || [])].includes("Files");
+  /* Without a document-level dragover/drop handler a file dropped anywhere else NAVIGATES the
+     window to it, replacing the whole app with a file viewer. */
+  document.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  document.addEventListener("drop", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  zone.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = "copy"; zone.classList.add("drop-on");
+  });
+  zone.addEventListener("dragleave", (e) => {
+    if (!zone.contains(e.relatedTarget)) zone.classList.remove("drop-on");
+  });
+  zone.addEventListener("drop", (e) => {
+    zone.classList.remove("drop-on");
+    if (!hasFiles(e)) return;
+    e.preventDefault(); e.stopPropagation();
+    attachFiles(e.dataTransfer.files);
+  });
+  $("text").addEventListener("paste", (e) => {
+    const files = (e.clipboardData && e.clipboardData.files) || [];
+    if (!files.length) return;
+    e.preventDefault();
+    attachFiles(files);
+  });
+})();
 
 function delChat(c) {
   /* The row ✕ used to delete exactly one chat no matter how many were shift-selected, which
@@ -4638,12 +4843,55 @@ function delChat(c) {
      deletes the whole selection. A ✕ on an unselected row still means just that row. */
   const ids = (selSet.size > 1 && selSet.has(c.id)) ? [...selSet] : [c.id];
   const many = ids.length > 1;
-  const what = many ? ids.length + " selected chats" : '"' + (c.title || "New chat") + '"';
-  if (!confirm("Delete " + what + " and " + (many ? "their" : "its") + " history?")) return;
+  const what = many ? ids.length + " chats" : '"' + (c.title || "New chat") + '"';
   selSet.clear();
-  if (many) call("delete_chats", ids);
-  else call("delete_chat", c.id);
+  deleteWithUndo(ids, "Deleted " + what);
 }
+
+/* v1.2.161: Undo instead of a confirm() prompt. The delete is HELD for UNDO_MS: the rows
+   disappear at once, a bar offers Undo, and only when the window closes does the page ask the
+   app to delete - so Undo needs no trash on disk (deleting also reclaims the chat's images and
+   checkpoints, which could not be brought back). Starting another delete, or closing the app,
+   commits the one waiting; closing before the call goes out just keeps the chats. */
+const UNDO_MS = 7000;
+var pendingDel = null;          // {ids, timer} (var: chatRow reads it before this line runs)
+function deleteWithUndo(ids, label) {
+  flushPendingDeletes();
+  pendingDel = {ids: ids.slice(), timer: setTimeout(flushPendingDeletes, UNDO_MS)};
+  renderChats();
+  showUndo(label);
+}
+function flushPendingDeletes() {
+  const p = pendingDel;
+  if (!p) return;
+  pendingDel = null;
+  clearTimeout(p.timer);
+  hideUndo();
+  if (p.ids.length > 1) call("delete_chats", p.ids);
+  else call("delete_chat", p.ids[0]);
+}
+function undoDelete() {
+  const p = pendingDel;
+  if (!p) return;
+  pendingDel = null;
+  clearTimeout(p.timer);
+  hideUndo();
+  renderChats();
+}
+function showUndo(label) {
+  let bar = $("undoBar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "undoBar";
+    bar.innerHTML = '<span class="u-msg"></span><button class="u-btn">Undo</button>';
+    bar.querySelector(".u-btn").onclick = undoDelete;
+    document.body.appendChild(bar);
+  }
+  bar.querySelector(".u-msg").textContent = label;
+  bar.classList.add("show");
+}
+function hideUndo() { const b = $("undoBar"); if (b) b.classList.remove("show"); }
+window.addEventListener("beforeunload", flushPendingDeletes);
 
 /* ---- composer resize grip ------------------------------------------------ */
 (function grip() {
@@ -4962,7 +5210,8 @@ initPanel();
         items.push(item("Paste", pasteInto));
       }
     } else if (picked) {
-      items.push(item("Copy", copySel));
+      /* v1.2.165: the PAGE selection - copySel() preferred a stale selection left in the composer. */
+      items.push(item("Copy", () => copyTo(selText())));
       items.push(item("Select all", selectAll));
     } else {
       return;   // nothing to do here: stay inert rather than showing an empty menu

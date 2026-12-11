@@ -1056,7 +1056,7 @@ class Api:
         """A stored context_window as an int, 0 when blank or unusable."""
         try:
             n = int(float(str(v).replace(",", "").strip() or 0))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 0
         return n if n > 0 else 0
 
@@ -1068,7 +1068,7 @@ class Api:
             return 0, ""
         try:
             n = int(float(s))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 0, "Context length must be a whole number of tokens, or blank to detect it."
         if not (128 <= n <= 64_000_000):
             return 0, "Context length must be between 128 and 64,000,000 tokens (or blank)."

@@ -86,6 +86,9 @@ class WebApp(app.DeskpilotApp):
     # Agent-team Batch D: this shell shows an agent's permission request as a card in the Agents
     # tab (the user answers it there), so a background agent never opens a modal here.
     AGENT_PERMISSION_CARDS = True
+    # v1.2.161: Markdown tables render as a real <table> here (transcript_html._table_html), so
+    # MarkdownStream keeps each row on one grid line instead of wrapping cells to the window.
+    HTML_TABLES = True
 
     def __init__(self) -> None:
         self._win = None
@@ -95,6 +98,10 @@ class WebApp(app.DeskpilotApp):
         self._pump_stop = threading.Event()
         self._dialogs: Optional[DialogRouter] = None
         self._toasts: List[dict] = []
+        self._toast_lock = threading.Lock()      # v1.2.164: see _queue_toasts
+        self._push_resend = False                # v1.2.164: last push failed - send html again
+        self._push_fails = 0
+        self._push_retry_at = 0.0
         super().__init__()
 
     # ── the replaced half of __init__ ─────────────────────────────────────
@@ -255,48 +262,111 @@ class WebApp(app.DeskpilotApp):
             pass
 
     # ── pushing state to JS ───────────────────────────────────────────────
+    # v1.2.164: every change to the toast queue goes through these two, under one lock. The pump
+    # takes and puts back, the bridge thread drains at boot and _push_event appends from any thread;
+    # unlocked, a drain landing between the pump's take and its put-back could lose a toast or send
+    # it twice. Capped, so a window that stays unreachable cannot grow the queue without end.
+    def _queue_toasts(self, items: List[dict], front: bool = False) -> None:
+        if not items:
+            return
+        with self._toast_lock:
+            self._toasts = (list(items) + self._toasts) if front else (self._toasts + list(items))
+            if len(self._toasts) > TOAST_QUEUE_MAX:
+                # v1.2.165: a re-queued batch (front=True) is what a failed push owes the page,
+                # so it is kept and the newest beyond the cap go; [-MAX:] dropped it first.
+                self._toasts = (self._toasts[:TOAST_QUEUE_MAX] if front
+                                else self._toasts[-TOAST_QUEUE_MAX:])
+
+    def _take_toasts(self) -> List[dict]:
+        with self._toast_lock:
+            out, self._toasts = self._toasts, []
+        return out
+
     def _push_event(self, kind: str, payload: Dict[str, Any]) -> None:
         """Send one event to the page. Safe from ANY thread, including the pump."""
         if self._win is None:
             if kind == "toast":
-                self._toasts.append(payload)
+                self._queue_toasts([payload])
             return
         try:
             self._win.evaluate_js("window.dpEvent(%s)" % json.dumps(
-                {"kind": kind, "payload": payload}, ensure_ascii=False))
+                {"kind": kind, "payload": payload}, ensure_ascii=False, default=str))
         except Exception:
-            pass
+            # v1.2.164: a toast that did not get through waits for the next push instead of
+            # vanishing (other events are state the next push carries anyway).
+            if kind == "toast":
+                self._queue_toasts([payload])
 
     def _push_view(self) -> None:
         if self._win is None:
             return
-        body = self._html.render(self.chat_text)
-        if not self._chrome_dirty and body == getattr(self, "_last_body", None) \
-                and not self._toasts:
+        now = time.monotonic()
+        # v1.2.164: after a failed push, wait before trying again (0.1 s doubling to 2 s), so a
+        # window that is hidden, closing or navigating is not hammered 20 times a second.
+        if now < self._push_retry_at:
             return
-        changed = body != getattr(self, "_last_body", None)
+        # v1.2.161: render only when the buffer changed (TranscriptBuffer.version), plus once a
+        # second as a backstop for anything the counter cannot see (an embed whose props change
+        # in place). An idle chat no longer re-renders the whole transcript 20 times a second.
+        buf = self.chat_text
+        ver = getattr(buf, "version", None)
+        key = (id(buf), ver)
+        resend = self._push_resend
+        if (ver is not None and key == getattr(self, "_last_ver", None)
+                and now - getattr(self, "_last_full", 0.0) < 1.0
+                and getattr(self, "_last_body", None) is not None):
+            if not self._chrome_dirty and not self._toasts and not resend:
+                return
+            body = self._last_body
+        else:
+            self._last_ver, self._last_full = key, now
+            body = self._html.render(buf)
+        if not self._chrome_dirty and body == getattr(self, "_last_body", None) \
+                and not self._toasts and not resend:
+            return
+        changed = resend or body != getattr(self, "_last_body", None)
         self._last_body = body
         chrome = self._chrome_state() if self._chrome_dirty else None
         if self._chrome_dirty:
             self._chrome_dirty = False
+        toasts = self._take_toasts()
         payload: Dict[str, Any] = {}
         if changed:
             payload["html"] = body
         if chrome is not None:
             payload["chrome"] = chrome
-        if self._toasts:
-            payload["toasts"] = self._toasts
-            self._toasts = []
+        if toasts:
+            payload["toasts"] = toasts
         if not payload:
             return
-        blob = json.dumps(payload, ensure_ascii=False)
-        if blob == self._last_payload:
-            return
-        self._last_payload = blob
         try:
+            # Inside the try (v1.2.164): if this raised outside it, the toasts taken above and the
+            # chrome flag cleared above were lost. default=str means an odd value in a toast
+            # becomes text rather than an exception.
+            blob = json.dumps(payload, ensure_ascii=False, default=str)
+            # v1.2.165: only STATE is deduplicated. A payload carrying toasts is an event: the
+            # same message twice in a row is two notifications, and returning here after the
+            # queue was drained lost the second one for good (owner's 1.2.164 audit, A-2).
+            if blob == self._last_payload and not toasts:
+                self._push_resend = False
+                return
             self._win.evaluate_js("window.dpUpdate(%s)" % blob)
         except Exception:
-            pass
+            # v1.2.163: nothing reached the page, so nothing may count as sent - put it all back.
+            # v1.2.164: the transcript is RESENT from the body already rendered, not re-rendered:
+            # forgetting _last_body here made every retry re-render the whole chat.
+            self._queue_toasts(toasts, front=True)
+            if chrome is not None:
+                self._chrome_dirty = True
+            if changed:
+                self._push_resend = True
+            self._push_fails += 1
+            self._push_retry_at = now + min(2.0, 0.1 * (2 ** min(self._push_fails - 1, 5)))
+            return
+        self._push_resend = False
+        self._push_fails = 0
+        self._push_retry_at = 0.0
+        self._last_payload = blob
 
     # ── Tk repaint legs replaced by ONE dirty flag ────────────────────────
     # In the Tk build a Studio click repaints four widgets through these three
@@ -376,7 +446,11 @@ class WebApp(app.DeskpilotApp):
                 "id": cid,
                 "title": c.get("title") or "Untitled",
                 "project": c.get("project") or "",
-                "msgs": len(c.get("messages") or []),
+                # v1.2.161: count the conversation, not the plumbing - tool results and system
+                # notes made a two-question chat read "14 msgs".
+                "msgs": sum(1 for m in (c.get("messages") or [])
+                            if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+                            and (m.get("content") or "") != ""),
                 "running": bool(busy and cid == running),
                 "pending": bool(awaiting and cid == running),
                 "finished": bool(cid == done_unseen),
@@ -451,7 +525,9 @@ class WebApp(app.DeskpilotApp):
             # (Studio withholding, grants, stored level) is app logic and must not be
             # re-derived by the page.
             "tools": self._tool_chip_list(),
-            "tools_off": bool(self.settings.get("tools_off_snapshot")),
+            # v1.2.173: the SAME reading the restore uses, so the box can never say "off"
+            # while the tools are on (a non-dict snapshot used to read as checked)
+            "tools_off": bool(self._tools_off_snapshot()),
             # v1.2.145: the strip folded down to its "Tools" heading (persisted)
             "tools_collapsed": bool(self.settings.get("tools_strip_collapsed")),
             # Sidebar visibility, from the app's own flag - see _set_sidebar_visible.
@@ -1067,6 +1143,14 @@ class WebApp(app.DeskpilotApp):
     def on_close(self) -> None:
         if getattr(self, "_closed", False):
             return
+        # v1.2.165: stop the pump and wait for it (bounded) BEFORE the saves. It used to keep
+        # running UI callbacks on its own thread while on_close serialised the chats on this
+        # one - a callback changing a chat mid-save could fail the save. Dialog answers do not
+        # go through the pump (Api.dialog_answer), so a shutdown warning still works.
+        self._pump_stop.set()
+        pump = self._pump
+        if pump is not None and pump is not threading.current_thread() and pump.is_alive():
+            pump.join(timeout=3.0)
         try:
             super().on_close()
         except Exception:
@@ -1131,7 +1215,7 @@ def _clamp_compact_pct(v: Any) -> int:
     """
     try:
         n = int(float(v))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return n if 0 < n <= 100 else 0
 
@@ -1167,6 +1251,15 @@ def _clamp_panel_tab(v: Any) -> str:
     s = str(v or "").strip().lower()
     s = PANEL_TABS_OLD.get(s, s)
     return s if s in PANEL_TABS else "files"
+# v1.2.161: largest file the composer accepts by drag-and-drop or paste. The bytes cross the
+# JS bridge as base64, so this is about the bridge, not the model; the paperclip has no limit.
+ATTACH_DATA_MAX = 25 * 1024 * 1024
+
+
+# v1.2.164: the most toasts held while the window cannot be reached; the oldest go first.
+TOAST_QUEUE_MAX = 50
+
+
 class Api:
     """Methods the page calls.
 
@@ -1181,14 +1274,43 @@ class Api:
         wanted = [str(i) for i in (ids or [])]
 
         def go():
+            failed, batch = [], []
             for cid in wanted:
                 if cid not in self.w.chats["chats"]:
                     continue
                 try:
-                    self.w.load_chat(cid)
-                    self.w.delete_chat(False)   # no per-chat dialog
+                    # v1.2.161: by id, no load_chat() per chat, no dialog (the page offered
+                    # Undo). v1.2.163: removed in memory only - ONE save for the whole batch.
+                    self.w.delete_chat(False, cid=cid, load_next=False, batch=batch)
+                except Exception as e:                       # noqa: BLE001
+                    title = (self.w.chats["chats"].get(cid) or {}).get("title") or cid
+                    failed.append("%s (%s)" % (title, e))
+            if batch:
+                if not self.w.chats["order"]:
+                    # v1.2.164: every chat went. new_chat() saves the whole store itself (the
+                    # deletions included), so that save is the only one - not one more.
+                    self.w.new_chat()
+                else:
+                    app.save_chats(self.w.chats)
+                try:
+                    keep = app._referenced_image_keys(self.w.chats)
                 except Exception:
-                    pass
+                    keep = set()
+                for cid, chat in batch:          # files only AFTER the save, as before
+                    try:
+                        self.w._reclaim_chat_files(cid, chat, keep)
+                    except Exception:
+                        pass
+                self.w._refresh_chat_list()
+            # Whatever was on screen may be gone now: show the first chat left.
+            cur = self.w.current_chat_id
+            if (not cur or cur not in self.w.chats["chats"]) and self.w.chats["order"]:
+                self.w.load_chat(self.w.chats["order"][0], force=True)
+            if failed:
+                # These used to vanish into a bare `except: pass`, so a chat that would not
+                # delete just stayed in the list with no word why.
+                self.w._push_event("toast", {"level": "error", "message":
+                    "Could not delete %d chat(s): %s" % (len(failed), "; ".join(failed)[:300])})
 
         r = self._call(go, timeout=320.0)
         return self._state_or(r)
@@ -1289,6 +1411,11 @@ class Api:
                     "error": v.get("error") or "UI thread error"}
         return v if isinstance(v, dict) else {"chats": [], "error": str(v)}
 
+    def _ok_or(self, r) -> dict:
+        """v1.2.165: {"ok": bool} for a call that returns a flag - but an ERROR dict passes
+        through. bool() of {"ok": False, "error": ...} is True, so failures read as success."""
+        return r if self._is_error(r) else {"ok": bool(r)}
+
     def _state_or(self, r):
         """Return the error payload if the mutation failed, else fresh state.
 
@@ -1309,8 +1436,7 @@ class Api:
         if isinstance(r, dict) and r.get("error"):
             return r
         r = dict(r or {})
-        r["pending_toasts"] = self.w._toasts
-        self.w._toasts = []
+        r["pending_toasts"] = self.w._take_toasts()
         return r
 
     def state(self) -> dict:
@@ -1385,10 +1511,17 @@ class Api:
         # silently resolved to whichever chat was active BEFORE the click - the
         # explicitness here was decorative. load_chat() now repairs the mirror on both
         # its paths (see _sync_list_selection); do not remove that to "simplify".
+        # v1.2.161: by id, so nothing is loaded just to be deleted, and with no Python-side
+        # yes/no: the page used to ask with confirm() AND then this asked again. The page now
+        # holds the delete back for a few seconds with an Undo instead of asking at all.
         def go():
-            self.w.load_chat(str(cid))
-            self.w.delete_chat()
+            self.w.delete_chat(False, cid=str(cid))
         r = self._call(go, timeout=320.0)
+        return self._state_or(r)
+
+    def export_chat(self, cid: str) -> dict:
+        """v1.2.161: save one chat as Markdown (the Tk build's File > Export, by id)."""
+        r = self._call(lambda: self.w.export_chat(str(cid)), timeout=320.0)
         return self._state_or(r)
 
     def rename_chat(self, cid: str) -> dict:
@@ -1410,6 +1543,14 @@ class Api:
         return self._state_or(r)
 
     def set_temperature(self, value: str) -> dict:
+        if value not in ("", None):
+            try:
+                _tv = float(value)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "Temperature must be a number."}
+            if _tv != _tv or _tv in (float("inf"), float("-inf")):
+                return {"ok": False, "error": "Temperature must be a finite number."}
+
         def go():
             self.w.temp_combo.set("" if value in ("", None) else str(float(value)))
             self.w._on_temp_selected()
@@ -1469,7 +1610,7 @@ class Api:
                 pass                           # a failed save must not eat the resize
             return True
 
-        return {"ok": bool(self._call(go))}
+        return self._ok_or(self._call(go))
 
     def set_composer_height(self, px: Any) -> dict:
         """Persist the height the user dragged the composer's grip to.
@@ -1499,7 +1640,7 @@ class Api:
                 pass
             return True
 
-        return {"ok": bool(self._call(go))}
+        return self._ok_or(self._call(go))
 
     # ── right-hand inspector panel (SOW batch 3) ─────────────────────────────
     # Every setter here saves IMMEDIATELY. SOW 7a is explicit about why: the sidebar width was
@@ -1509,7 +1650,7 @@ class Api:
         """Open or close the inspector. Persisted the moment the user clicks."""
         def go():
             return _persist_setting(self.w, "panel_open", bool(on))
-        return {"ok": bool(self._call(go))}
+        return self._ok_or(self._call(go))
 
     def set_panel_width(self, px: Any) -> dict:
         """Persist the width the user dragged the panel's sash to.
@@ -1524,7 +1665,7 @@ class Api:
 
         def go():
             return _persist_setting(self.w, "panel_width", w)
-        return {"ok": bool(self._call(go))}
+        return self._ok_or(self._call(go))
 
     def set_panel_tab(self, tab: Any) -> dict:
         """Remember the last-used tab, so reopening the panel returns to it."""
@@ -1532,7 +1673,7 @@ class Api:
 
         def go():
             return _persist_setting(self.w, "panel_tab", t)
-        return {"ok": bool(self._call(go))}
+        return self._ok_or(self._call(go))
 
     def toggle_plan(self) -> dict:
         """Flip plan mode for this conversation.
@@ -1593,6 +1734,8 @@ class Api:
         """Drop the finished Live rows for this chat. Running ones stay - clearing a live command
         would make the tab claim nothing is happening while a process is still producing output."""
         n = self._call(lambda: self.w._live_clear())
+        if self._is_error(n):                     # v1.2.165: int() of an error dict raised
+            return n
         return {"ok": True, "cleared": int(n or 0)}
 
     def panel_bg_kill(self, jid: str) -> dict:
@@ -1753,7 +1896,7 @@ class Api:
         """Group / ungroup the chat list by project. Saved in the setter (SOW 7a)."""
         def go():
             return _persist_setting(self.w, "chats_grouped", bool(on))
-        return {"ok": bool(self._call(go))}
+        return self._ok_or(self._call(go))
     def toggle_sidebar(self) -> dict:
         """☰ - show or hide the chat list. Delegates to the inherited deskpilot method so the
         page never holds its own idea of whether the sidebar is open."""
@@ -2026,6 +2169,38 @@ class Api:
     def attach(self) -> dict:
         def go():
             self.w.attach_files()
+            self.w._chrome_dirty = True
+        r = self._call(go)
+        return self._state_or(r)
+
+    def attach_data(self, name: str, b64: str) -> dict:
+        """v1.2.161: a file dropped on, or pasted into, the composer.
+
+        The page cannot hand over a path (WebView2 does not expose one for a drop or a paste),
+        so it sends the bytes. They are written under the temp folder with the original name -
+        the chip shows that name and the attachment path reads it like any other file.
+        """
+        import base64
+        import tempfile
+        import uuid
+        safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_",
+                      os.path.basename(str(name or "")).strip()).strip(" .") or "pasted.png"
+        try:
+            data = base64.b64decode(str(b64 or ""))
+        except Exception as e:                                  # noqa: BLE001
+            return {"ok": False, "error": "could not read %s: %s" % (safe, e)}
+        if not data:
+            return {"ok": False, "error": "%s is empty" % safe}
+        if len(data) > ATTACH_DATA_MAX:
+            return {"ok": False, "error": "%s is over %d MB - attach it with the paperclip"
+                    % (safe, ATTACH_DATA_MAX // (1024 * 1024))}
+        folder = Path(tempfile.gettempdir()) / "deskpilot_drops" / uuid.uuid4().hex[:8]
+
+        def go():
+            folder.mkdir(parents=True, exist_ok=True)
+            p = folder / safe
+            p.write_bytes(data)
+            self.w._attachments.append(p)
             self.w._chrome_dirty = True
         r = self._call(go)
         return self._state_or(r)

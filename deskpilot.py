@@ -84,6 +84,7 @@ import json
 import os
 import queue
 import importlib.util
+import itertools
 import re
 import shutil
 import sqlite3
@@ -98,6 +99,8 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import signal
+import stat
 import uuid
 import webbrowser
 import xml.etree.ElementTree as ET
@@ -1007,6 +1010,47 @@ def _interruptible_wait(q, timeout: float, abort=None, out: Optional[list] = Non
             return False
 
 
+SPAWN_OWN_GROUP = os.name != "nt"   # v1.2.167: start_new_session for every child we may stop
+
+
+def _kill_group_posix(proc, killpg: Any = None, getpgid: Any = None, wait_s: float = 2.0) -> bool:
+    """v1.2.167. POSIX: stop the process GROUP the child leads - a polite SIGTERM, then SIGKILL
+    for whatever is left after `wait_s`. Only a group the child LEADS (pgid == its pid, which
+    start_new_session gives it) and never our own, so a child spawned without its own group can
+    never take DeskPilot down with it. True when a group was signalled. Never raises."""
+    killpg = killpg or getattr(os, "killpg", None)
+    getpgid = getpgid or getattr(os, "getpgid", None)
+    if killpg is None or getpgid is None:
+        return False
+    try:
+        pgid = getpgid(proc.pid)
+        if pgid != proc.pid or pgid == getpgid(0):
+            return False
+    except Exception:
+        return False
+    try:
+        killpg(pgid, signal.SIGTERM)
+    except Exception:
+        return False
+    try:
+        proc.wait(timeout=wait_s)
+    except Exception:
+        pass
+    # v1.2.171: only force-kill a group that still EXISTS. While any member lives, Linux keeps
+    # its id reserved, so the KILL can only reach the leftovers that ignored TERM. Once the group
+    # is empty, its id could in theory be reused, so an empty group is left alone (signal 0 is a
+    # harmless existence probe). Owner's 1.2.170 test.
+    try:
+        killpg(pgid, 0)
+    except Exception:
+        return True                             # ProcessLookupError: the group is already gone
+    try:
+        killpg(pgid, getattr(signal, "SIGKILL", signal.SIGTERM))   # children that ignored TERM
+    except Exception:
+        pass
+    return True
+
+
 def _kill_process(proc) -> None:
     """Terminate a child process, escalating to kill(). Never raises.
 
@@ -1014,11 +1058,16 @@ def _kill_process(proc) -> None:
     `Popen(["cmd","/c","longjob.exe"])` leaves longjob.exe running as an orphan
     when the cmd.exe is killed. run_shell would hit that constantly, so the kill
     is escalated to the whole process tree via taskkill /T. On POSIX the same
-    effect comes from killing the process group (setpgrp at spawn is not done
-    here, so this degrades to the old single-process behaviour).
+    effect comes from killing the process GROUP: v1.2.167 starts every child the app
+    stops (run_shell, background jobs, MCP servers) in its own session
+    (start_new_session=True), so its pid is its group id and _kill_group_posix ends
+    the shell and whatever it started. Before 1.2.167 only the direct child died on
+    Linux and an npx/npm/node grandchild kept running.
 
     ⚠️ This is best-effort, not a guarantee: a child that has already daemonised
     away from the tree survives. Documented in the run_shell tool description."""
+    if os.name != "nt":
+        _kill_group_posix(proc)
     if os.name == "nt":
         try:
             if proc.poll() is None:
@@ -1115,6 +1164,7 @@ class MCPClient:
                 [resolved] + self.args,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 env=full_env, bufsize=1, text=True, encoding="utf-8", errors="replace",
+                start_new_session=SPAWN_OWN_GROUP,      # v1.2.167: its own group, see _kill_process
                 creationflags=(0x08000000 if os.name == "nt" else 0))  # CREATE_NO_WINDOW
         except Exception as e:
             hint = ""
@@ -1185,11 +1235,9 @@ class MCPClient:
         if p is not None:
             try:
                 if p.poll() is None:
-                    p.terminate()
-                    try:
-                        p.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        p.kill()
+                    # v1.2.165: the whole tree. terminate() ended npx.cmd and left the node.exe
+                    # it started running after the app (or a reconnect) closed the server.
+                    _kill_process(p)
             except Exception:
                 pass
             for stream in (p.stdin, p.stdout, p.stderr):
@@ -1528,7 +1576,7 @@ class MCPClient:
 # ════════════════════════════════════════════════════════════════════════════
 
 APP_NAME   = "Deskpilot"
-VERSION    = "1.2.160"
+VERSION    = "1.2.175"
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
 # the wire as the HTTP User-Agent ("Deskpilot/1.2.26") and in the MCP handshake's
 # clientInfo.version, so overloading it to label a fork would corrupt both.
@@ -1594,6 +1642,8 @@ BG_MAX_JOBS      = 8         # per conversation; a 9th is refused, never evicted
 BG_MAX_JOBS_TOTAL = 24       # app-wide, whatever the split across chats looks like
 BG_TIMEOUT_MAX_S = 86_400
 TOOL_OUTPUT_LIMIT = 192000   # max chars of ANY tool result sent back to the model (hard cap)
+FETCH_TEXT_DEFAULT = 6000    # fetch_url: chars of cleaned page text returned per call
+FETCH_TEXT_MAX     = 40000   # fetch_url: ceiling on a model-supplied max_chars
 JS_STDOUT_CAP    = 48_000   # chars of run_javascript stdout returned to the model (schema text shares this)
 # v1.2.49 (SOW batch 1, ported behaviour from Quecto Harness):
 TOOL_SPILL_KEEP  = 40       # spilled tool-output files kept before the oldest are pruned
@@ -1619,7 +1669,7 @@ REPEAT_NUDGES_MAX = 2       # identical-call notes spent per TURN (bounded like 
 TOOL_KEEP_VERBATIM_DEFAULT = 12   # newest tool results sent in full; older ones become stubs (0 = off)
 TOOL_KEEP_VERBATIM_MAX     = 500  # upper bound for that setting
 TOOL_EVICTION_CHUNK        = 8    # eviction boundary advances in chunks, for KV-cache prefix reuse
-TOOL_STUB_HEAD             = 160  # chars of the original result kept inside a stub
+TOOL_STUB_HEAD             = 60   # chars of the original result kept inside a stub (v1.2.167: 160)
 TOOL_NUDGE_EVERY_DEFAULT   = 20   # advisory tool-economy note every N tool steps (0 = off)
 TOOL_NUDGE_EVERY_MAX       = 500  # upper bound for that setting
 
@@ -1651,7 +1701,11 @@ SHELL_TIMEOUT     = 600      # seconds; shorter than JS_TIMEOUT on purpose (a sh
                              # command is normally quick; long jobs must be explicit)
 SHELL_TIMEOUT_MAX = 3600     # ceiling on a model-supplied timeout
 SHELL_STDOUT_CAP  = 48_000   # chars per stream returned to the model (schema shares this)
-EDIT_FILE_MAX    = 2_000_000  # max bytes of a file edit_local_file will load and patch
+# v1.2.167: edit_local_file has NO size limit (owner: "if the AI names a file, it gets edited") -
+# deskpilot.py itself passed the old 2,000,000 and agents could no longer edit or search it. A
+# FOLDER search skips only files over this (a stray multi-GB log would stall it); a file named
+# directly is always searched. Skipped files are named in the result.
+SEARCH_DIR_FILE_MAX = 50_000_000
 SEARCH_PER_FILE_CAP        = 20    # search_files: max matches reported per file
 SEARCH_DEFAULT_MAX_MATCHES = 200   # search_files: default global match cap
 SEARCH_MAX_MATCHES_CAP     = 500   # search_files: hard upper bound for max_matches
@@ -2462,11 +2516,17 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                             "Reddit works: pass the normal reddit.com thread / subreddit / search "
                             "URL and Deskpilot reads it through Reddit's public Atom feed, "
                             "returning the post plus its comments (no vote counts, roughly a "
-                            "100-comment cap)."),
+                            "100-comment cap). PDF links return the document's text."),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "Absolute http(s) URL to fetch."}
+                    "url": {"type": "string", "description": "Absolute http(s) URL to fetch."},
+                    "offset": {"type": "integer", "description": (
+                        "Character offset into the page's cleaned text (default 0). A long page "
+                        "says where the next part starts; pass that here to read on.")},
+                    "max_chars": {"type": "integer", "description": (
+                        f"Characters of text to return (default {FETCH_TEXT_DEFAULT}, "
+                        f"max {FETCH_TEXT_MAX}).")}
                 },
                 "required": ["url"]
             }
@@ -3281,8 +3341,7 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                                                  "(when the user has set one up), or a name "
                                                  "from Settings -> Models. You choose for "
                                                  "agents the user left on Auto; omitted = "
-                                                 "main. E.g. delegate the same review twice, "
-                                                 "once per model, for two independent views. "
+                                                 "main. "
                                                  "A model the user fixed for an agent wins, "
                                                  "and the answer says so. If the model is "
                                                  "offline the agent carries on with the main "
@@ -3292,8 +3351,7 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                                               "one. Each item is an object with a "
                                               "'task' string and optionally its own "
                                               "'context' and 'endpoint'. Use this when "
-                                              "the work genuinely divides - e.g. the "
-                                              "same review on two models, or four "
+                                              "the work genuinely divides - e.g. four "
                                               "independent files. Children share "
                                               "nothing, so they cannot corrupt each "
                                               "other. Each gets its own id. When "
@@ -3413,8 +3471,10 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                 "at once.\n"
                 "ids: only these agents (ids like \"ag3\", or names). Naming an agent shows "
                 "its report again even if you already read it.\n"
-                "review: an agent id or name - ask for ONE MORE review of its current changes "
-                "(edit agents are reviewed automatically, at most twice; use this after that). "
+                "review: an agent id or name - have the review agents check its work. For an edit "
+                "agent: one more review of its current changes (they are reviewed automatically, "
+                "at most twice; use this after that). For a read agent (an audit, a bug hunt, "
+                "research): the reviewers check the claims in its report against the real files. "
                 "The reviewers only report; their findings come with the agent's report."),
             "parameters": {
                 "type": "object",
@@ -3823,6 +3883,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # SENDS THE CHANGED CODE to the consultant's provider - hence its own switch.
     "agent_review":      True,
     "agent_review_consultant": True,
+    "agent_review_shell": True,      # v1.2.165: reviewers run commands in a throwaway copy
     "tts_enabled":       False,
     "tool_permissions":  dict(DEFAULT_PERMS),
     # B3: pre-approved `project::command-prefix` pairs for run_shell / run_background. EMPTY
@@ -3840,6 +3901,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # Agent-team Batch G. A desktop nudge (taskbar flash + the chime) when an agent needs YOU and
     # DeskPilot is not in front. Shared TEAM_NOTES.md - optional, off.
     "agent_notify":      True,
+    "agent_hires_per_turn": 3,   # v1.2.163: delegate_task calls per assistant turn; 0 = no limit
+    "agent_max_steps":   40,     # v1.2.167: tool steps per agent task; 0 or blank = unlimited
+    "agent_autowake_max_per_hour": 6,  # v1.2.174: self-started lead turns per chat per hour; 0 = unlimited
+    "agent_review_max_steps": 40,  # v1.2.167: tool steps per reviewer; 0 or blank = unlimited
     "agent_max_tokens":  32768,  # v1.2.148: one agent reply, thinking included; 0 = the model's limit
     "agent_team_notes":  False,
     # v1.2.145: the web tool strip. Collapsed = only the "Tools" heading shows. Groups listed here
@@ -4035,6 +4100,48 @@ def _parse_reddit_atom(raw: str) -> str:
 
 
 FETCH_BODY_LIMIT = 2 * 1024 * 1024   # max bytes downloaded from a single page (read in chunks)
+FETCH_PDF_LIMIT  = 20 * 1024 * 1024  # a PDF is unreadable truncated, so it gets a larger cap
+
+
+def _decode_web_bytes(data: bytes, charset: str = "") -> str:
+    """v1.2.161: decode a page with its declared charset instead of always UTF-8.
+
+    Order: the HTTP header's charset, then a <meta charset> / http-equiv in the first 4 KB,
+    then UTF-8. An unknown or lying label falls back to UTF-8 with replacement, so this can
+    never raise - a misdecoded page is still better than a failed fetch."""
+    enc = (charset or "").strip().strip('"').lower()
+    if not enc:
+        m = re.search(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", data[:4096], re.I)
+        if m:
+            enc = m.group(1).decode("ascii", "ignore").lower()
+    for cand in (enc, "utf-8"):
+        if not cand:
+            continue
+        try:
+            return data.decode(cand, "replace")
+        except LookupError:
+            continue
+    return data.decode("utf-8", "replace")
+
+
+def _fetch_text_window(url: str, text: str, start: int, span: int, what: str = "") -> str:
+    """fetch_url's text slice: `span` chars from `start`, saying where the next part begins."""
+    total = len(text)
+    if start and start >= total:
+        return (f"ERROR: offset {start} is past the end of {url}'s text "
+                f"({total} chars). Use a smaller offset.")
+    body = text[start:start + span]
+    end = start + len(body)
+    tag = (" (" + what + ")") if what else ""
+    if start:
+        head = f"Content from {url}{tag} (chars {start}\u2013{end} of {total}):\n\n"
+    else:
+        head = f"Content from {url}{tag}:\n\n"
+    out = head + body
+    if end < total:
+        out += (f"\n[... truncated, {total} chars total - call fetch_url again with "
+                f"offset={end} to read on]")
+    return out
 
 
 # Redirect hardening for fetch_url: every 3xx hop is re-validated against the SSRF
@@ -4122,6 +4229,9 @@ class _ValidatingRedirectHandler(urllib.request.HTTPRedirectHandler):
         if hops > FETCH_MAX_REDIRECTS:
             raise _FetchRedirectBlocked(
                 f"stopped after {FETCH_MAX_REDIRECTS} redirects (redirect loop?)")
+        # v1.2.165: urllib also follows redirects to ftp://; fetch_url is an http(s) tool.
+        if urllib.parse.urlsplit(str(newurl)).scheme.lower() not in ("http", "https"):
+            raise _FetchRedirectBlocked("redirect to a non-http(s) address refused -> %s" % newurl)
         blocked = _fetch_url_blocked(newurl, self._allow_local)
         if blocked:
             raise _FetchRedirectBlocked(f"{blocked} [redirect #{hops}] -> {newurl}")
@@ -4681,20 +4791,49 @@ def _prepare_request_messages(messages: List[dict], stamp: bool = True) -> List[
 TOOL_STUB_PREFIX = "[tool result evicted from context"
 
 
+def _bool_word(raw: Any) -> Any:
+    """v1.2.171: the TEXT "true"/"false" (any case, spaces ignored) as the bool it spells. The
+    fallback Settings dialog saves every field as text, so JSON false reached the helpers below as
+    "False" and was saved as the default - turning an OFF setting ON (owner's 1.2.170 test)."""
+    if isinstance(raw, str) and raw.strip().lower() in ("true", "false"):
+        return raw.strip().lower() == "true"
+    return raw
+
+
+def _tk_entry_text(key: str, settings: dict) -> Any:
+    """v1.2.171: the text the fallback (Tk) Settings dialog shows for a field. Tk turns a
+    Python bool into "1"/"0", so a hand-edited `true` in tool_keep_verbatim / tool_nudge_every
+    showed as 1 and one Save stored 1 - while the app reads `true` as the default. Those two
+    show the value the app actually uses, so Save can never change what they mean."""
+    if key == "tool_keep_verbatim":
+        return str(_tool_keep_verbatim(settings))
+    if key == "tool_nudge_every":
+        return str(_tool_nudge_every(settings))
+    return settings.get(key, "")          # every other field: exactly as before
+
+
 def _tool_keep_verbatim(settings: dict) -> int:
-    """How many newest tool results are re-sent in full; 0 (or junk) = eviction OFF."""
+    """How many newest tool results are re-sent in full. 0, false or a negative number = eviction
+    OFF. A missing, blank, non-numeric or non-finite value, or true, uses the default."""
+    raw = _bool_word(settings.get("tool_keep_verbatim", TOOL_KEEP_VERBATIM_DEFAULT))
+    if isinstance(raw, bool):            # v1.2.169: JSON true is not "1"; false is "off"
+        return TOOL_KEEP_VERBATIM_DEFAULT if raw else 0
     try:
-        v = int(float(settings.get("tool_keep_verbatim", TOOL_KEEP_VERBATIM_DEFAULT)))
-    except (TypeError, ValueError):
+        v = int(float(raw))
+    except (TypeError, ValueError, OverflowError):
         v = TOOL_KEEP_VERBATIM_DEFAULT
     return max(0, min(TOOL_KEEP_VERBATIM_MAX, v))
 
 
 def _tool_nudge_every(settings: dict) -> int:
-    """Advisory nudge every N tool steps; 0 (or junk) = nudge OFF."""
+    """Advisory nudge every N tool steps. 0, false or a negative number = nudge OFF. A missing,
+    blank, non-numeric or non-finite value, or true, uses the default."""
+    raw = _bool_word(settings.get("tool_nudge_every", TOOL_NUDGE_EVERY_DEFAULT))
+    if isinstance(raw, bool):            # v1.2.169: JSON true is not "1"; false is "off"
+        return TOOL_NUDGE_EVERY_DEFAULT if raw else 0
     try:
-        v = int(float(settings.get("tool_nudge_every", TOOL_NUDGE_EVERY_DEFAULT)))
-    except (TypeError, ValueError):
+        v = int(float(raw))
+    except (TypeError, ValueError, OverflowError):
         v = TOOL_NUDGE_EVERY_DEFAULT
     return max(0, min(TOOL_NUDGE_EVERY_MAX, v))
 
@@ -4744,21 +4883,25 @@ def _evict_old_tool_results(messages: List[dict], keep: int) -> List[dict]:
         c = m["content"]
         if c.startswith(TOOL_STUB_PREFIX):
             continue                      # already stubbed - keep the bytes identical
-        if len(c) <= TOOL_STUB_HEAD + 140:
-            # A stub is ~230 chars. Stubbing a short result makes the prompt BIGGER
-            # (41 -> 233 measured), which is the opposite of the point. Treat anything
-            # this size as already cheap and leave the bytes untouched.
-            continue
         name = str(m.get("name") or "tool")
         head = " ".join(c[:TOOL_STUB_HEAD].split())
         # The head is the point: a one-line reminder of what the call returned is
         # usually enough to stop the model re-running it. The size is included so
         # it can judge whether re-reading is worth the round trip.
+        # v1.2.167: about half the old size (~190 chars with a short name, was ~360), so results
+        # from ~200 chars up are worth trimming, not only big ones (owner's 1.2.166 test).
+        stub = (f"{TOOL_STUB_PREFIX}] {name} returned {len(c)} chars: {head}\u2026 "
+                f"[full text in chat history; re-run if needed]")
+        # v1.2.169: and in BYTES - the wire is UTF-8 and the stub's "\u2026" is 3 bytes, so a stub
+        # 1 char shorter could still be 1 byte longer (owner's 1.2.168 test, L=165-168).
+        if len(stub) >= len(c) or \
+                len(stub.encode("utf-8", "replace")) >= len(c.encode("utf-8", "replace")):
+            # v1.2.166: compare with the REAL stub. The old fixed threshold assumed a stub was
+            # ~230 chars; it is 300+, so results of 301-353 chars were replaced by something
+            # longer (owner's 1.2.165 test). Still deterministic: it depends only on the result.
+            continue
         out[i] = {k: v for k, v in m.items() if k not in APP_LOCAL_MSG_KEYS}
-        out[i]["content"] = (
-            f"{TOOL_STUB_PREFIX} to save context; the full output is still in the "
-            f"chat history] {name} returned {len(c)} chars, starting: "
-            f"{head}\u2026 [re-run the call only if you need the exact text again]")
+        out[i]["content"] = stub
     return out
 
 
@@ -4957,7 +5100,9 @@ def _debug_dump_request(kwargs: Dict[str, Any], step: int, chat_id: str) -> None
             "message_hashes": hashes,
             "request": {**safe_kwargs,
                        "messages": [{k2: (_debug_safe_content(v2) if k2 == "content"
-                                        else v2) for k2, v2 in m.items()}
+                                        # v1.2.165: arguments can carry a key too
+                                        else _debug_safe_kwargs({"x": v2})["x"]
+                                        if k2 == "tool_calls" else v2) for k2, v2 in m.items()}
                                      if isinstance(m, dict) else m for m in msgs]},
         }
         d.mkdir(parents=True, exist_ok=True)
@@ -5059,11 +5204,14 @@ _ATOMIC_WRITE_LOCKS: Dict[str, threading.Lock] = {}
 _ATOMIC_WRITE_LOCKS_GUARD = threading.Lock()
 
 
-def _atomic_write(path: Path, text: str) -> None:
+def _atomic_write(path: Path, text: str, keep_bak: bool = True) -> None:
     """Write a file atomically (temp file + rename) to avoid corruption.
 
     If the target exists, the immediately-previous version is kept as
     <name>.bak first - exactly one rolling backup, overwritten on every save.
+    keep_bak=False skips it (v1.2.161): the model's file tools write into the USER's
+    folders, where a sibling .bak is clutter that ends up in their repos - and the
+    per-turn checkpoint already holds the previous bytes for Revert.
 
     Two separate hazards, both handled:
       * a FIXED temp name is shared by every writer of the same file, so two
@@ -5101,11 +5249,18 @@ def _atomic_write(path: Path, text: str) -> None:
             # os.replace is ATOMIC but atomicity is not durability - only the fsync above makes
             # a mid-save crash leave the ORIGINAL untouched. Measured on the live 106 MB
             # store: 160 ms with fsync vs 113 ms without.
-            if path.exists():
+            if keep_bak and path.exists():
                 try:
                     shutil.copy2(path, path.with_name(path.name + ".bak"))
                 except OSError:
                     pass   # backup is best-effort; the save itself must not fail because of it
+            # v1.2.166 (N4): the temp has the default mode; without this a chmod-600 settings file
+            # (API keys) became readable by others on the next save on Linux.
+            try:
+                if path.exists():
+                    os.chmod(str(tmp), stat.S_IMODE(os.stat(path).st_mode))   # N4
+            except OSError:
+                pass
             os.replace(tmp, path)
         except Exception:
             # A unique name is never reused, so an abandoned temp would linger
@@ -5403,6 +5558,89 @@ def _searxng_base_url(settings: Dict[str, Any]) -> str:
     return base.rstrip("/")
 
 
+_PERM_OFF_WORDS = ("false", "no", "off", "0", "never", "deny", "denied", "disabled", "none")
+
+
+def normalise_perm_level(v: Any, default: str) -> str:
+    """v1.2.173: one stored permission level, read FAIL-CLOSED (owner's 1.2.172 test).
+
+    It used to be "anything not exactly always/ask/off gets the tool's default" - and 26 of 41
+    tools default to "always", so a hand-written false / "OFF" / 0 meaning OFF loaded as ALWAYS.
+    Now: always/ask/off in any case or spacing are themselves; false, 0 and off-words are "off";
+    anything else unreadable (true, null, junk) is "ask" where the default is "always", else the
+    default - an unreadable value can never grant more than "ask"."""
+    if isinstance(v, str):
+        w = v.strip().lower()
+        if w in PERM_CYCLE:
+            return w
+        if w in _PERM_OFF_WORDS:
+            return "off"
+    elif v is False or (isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0):
+        return "off"
+    if default not in PERM_CYCLE:
+        return "ask"
+    return "ask" if default == "always" else default
+
+
+def normalise_perm_map(m: dict) -> Dict[str, str]:
+    """Every entry of a {tool: level} map through normalise_perm_level. A tool the app does not
+    know (an MCP tool) has default "ask" - what every reader assumes for it."""
+    return {str(k): normalise_perm_level(v, DEFAULT_PERMS.get(str(k), "ask"))
+            for k, v in m.items()}
+
+
+def _normalise_perm_snapshots(s: Dict[str, Any]) -> None:
+    """v1.2.173: the three saved permission snapshots must be what their readers expect, or go.
+
+    tools_off_snapshot is {tool: level}; tool_group_snapshot / mcp_group_snapshot are
+    {group: {tool: level}}. A hand-edited "false" in tools_off_snapshot painted "Tools off" as
+    checked while every tool stayed on; text in a group snapshot crashed its undo click. Levels
+    inside go through the same fail-closed check as tool_permissions, since restoring a snapshot
+    writes them straight back."""
+    if "tools_off_snapshot" in s:
+        snap = s["tools_off_snapshot"]
+        if isinstance(snap, dict) and snap:
+            s["tools_off_snapshot"] = normalise_perm_map(snap)
+        else:
+            s.pop("tools_off_snapshot")
+    for key in ("tool_group_snapshot", "mcp_group_snapshot"):
+        if key in s:
+            g = s[key]
+            if isinstance(g, dict):
+                s[key] = {str(n): normalise_perm_map(m) for n, m in g.items()
+                          if isinstance(m, dict)}
+            else:
+                s.pop(key)
+
+
+_BOOL_TRUE_WORDS = ("true", "yes", "on", "1")
+_BOOL_FALSE_WORDS = ("false", "no", "off", "0")
+
+
+def _normalise_bool_settings(s: Dict[str, Any]) -> None:
+    """v1.2.172: every on/off setting (its default is a bool) becomes a REAL bool at load.
+
+    The app reads these with plain truthiness, and Python counts any non-empty text as true, so a
+    hand-edited "false" meant ON - in allow_local_network that let fetch_url reach the local
+    network (owner's 1.2.171 test). Text true/yes/on/1 and false/no/off/0 (any case) are read as
+    what they say; a number is on when non-zero; blank, null or any other text gets the default.
+    Real bools are untouched, so a normal settings file loads exactly as before."""
+    for k, d in DEFAULT_SETTINGS.items():
+        if not isinstance(d, bool) or k not in s:
+            continue
+        v = s[k]
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)):
+            s[k] = (v != 0) if v == v else d          # NaN -> default
+        elif isinstance(v, str) and v.strip().lower() in _BOOL_TRUE_WORDS:
+            s[k] = True
+        elif isinstance(v, str) and v.strip().lower() in _BOOL_FALSE_WORDS:
+            s[k] = False
+        else:
+            s[k] = d
+
+
 def load_settings() -> Dict[str, Any]:
     global SETTINGS_LOAD_FAILURE_NOTE
     SETTINGS_LOAD_FAILURE_NOTE = None
@@ -5433,6 +5671,7 @@ def load_settings() -> Dict[str, Any]:
             # Valid JSON, wrong shape: still bytes that must not be clobbered.
             _preserve_unreadable(SETTINGS_FILE, "unexpected top-level shape",
                                  raw_bytes, which="settings")
+    _normalise_bool_settings(s)        # v1.2.172
     # Self-heal the permission map. Two shapes exist in the wild:
     #   dict  {tool: "always"|"ask"|"off"}   - what the app stores now
     #   str   "ask"|"always"|"off"             - legacy global dropdown
@@ -5443,16 +5682,18 @@ def load_settings() -> Dict[str, Any]:
     # tool", so it is expanded to exactly that, then the per-tool defaults fill the gaps.
     raw_tp = s.get("tool_permissions")
     if isinstance(raw_tp, dict):
-        tp = dict(raw_tp)
+        tp = normalise_perm_map(raw_tp)         # v1.2.173: every tool, MCP ones included
     elif isinstance(raw_tp, str) and raw_tp in PERM_CYCLE:
         tp = {name: raw_tp for name in DEFAULT_PERMS}
+    elif raw_tp is False:
+        tp = {name: "off" for name in DEFAULT_PERMS}   # v1.2.173: "no permissions" means off
     else:
         tp = {}
     for name in DEFAULT_PERMS:
-        level = tp.get(name)
-        if level not in PERM_CYCLE:
+        if name not in tp:                      # a tool missing from the file: its own default
             tp[name] = DEFAULT_PERMS[name]
     s["tool_permissions"] = tp
+    _normalise_perm_snapshots(s)                # v1.2.173
     # Legacy cleanup: early versions defaulted searxng_url to localhost; blank now
     # means "use the LLM server's address on port 8080" (see _searxng_base_url).
     if s.get("searxng_url") == "http://localhost:8080":
@@ -6088,7 +6329,7 @@ def _ctx_override(settings: dict) -> int:
     denominator, because that denominator decides when compaction fires."""
     try:
         n = int(float((settings or {}).get("context_window_override", 0) or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return n if 128 <= n <= 64_000_000 else 0
 
@@ -6104,7 +6345,7 @@ def _ctx_int(v: Any) -> int:
         v = v.replace(",", "").strip()
     try:
         n = int(float(v))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return n if n > 0 else 0
 
@@ -6982,7 +7223,7 @@ def _search_limit(value) -> int:
     raises - LLMs routinely send numbers as strings or omit them entirely."""
     try:
         n = int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         n = SEARCH_MAX_SNIPPETS
     return max(1, min(n, 50))
 
@@ -7527,7 +7768,7 @@ class MarkdownStream:
     def __init__(self, app: "DeskpilotApp"):
         self.app = app
         # Tag for plain paragraphs / list text. Assistant blocks set this to
-        # the bold "asst_body" tag; default stays regular-weight "body".
+        # the "asst_body" tag; default stays the plain "body" tag.
         self.body_tag = "body"
         self.in_code = False
         self.code_lang = ""
@@ -7580,6 +7821,10 @@ class MarkdownStream:
         """Shrink the columns so the finished grid fits one viewport line."""
         ncols = len(widths)
         if ncols == 0:
+            return widths
+        # v1.2.161: the web shell turns the grid into a real <table> and lets the browser
+        # wrap cells, so it wants every logical row on ONE line - no forced mid-word splits.
+        if getattr(self.app, "HTML_TABLES", False):
             return widths
         avail = self._avail_chars()
 
@@ -7652,6 +7897,10 @@ class MarkdownStream:
                        for i in range(ncols)]
             seen = [0] * ncols
             for n in range(max(len(w) for w in wrapped)):
+                # v1.2.161: the first line of each logical row carries table_rowstart, so the
+                # HTML renderer can tell a wrapped continuation from a new row. Tk has no
+                # config for the tag, so the grid it draws is unchanged.
+                ltags = tags + ["table_rowstart"] if n == 0 else tags
                 line, marks = "", []
                 for i, w in enumerate(wrapped):
                     t = w[n][:widths[i]] if n < len(w) else ""
@@ -7668,10 +7917,10 @@ class MarkdownStream:
                 at = 0
                 for a, b, h in marks:
                     if a > at:
-                        self._insert(line[at:a], tags)
-                    self._insert(line[a:b], tags + ["link", HREF_TAG + h])
+                        self._insert(line[at:a], ltags)
+                    self._insert(line[a:b], ltags + ["link", HREF_TAG + h])
                     at = b
-                self._insert(line[at:] + "│\n", tags)
+                self._insert(line[at:] + "│\n", ltags)
 
         self._insert("\n")
         self._insert(border("┌", "┬", "┐") + "\n", ["table_border"])
@@ -8043,6 +8292,75 @@ def profile_delete(settings: dict, name: str) -> dict:
     return settings
 
 
+def router_error_detail(e: Any) -> str:
+    """v1.2.165: what the upstream provider said, from an OpenRouter error body.
+
+    OpenRouter answers "Provider returned error" and puts the provider's real reason in
+    error.metadata.raw (with provider_name). Without it the user cannot tell a bad request from
+    a provider that is down. "" when there is nothing more to say."""
+    try:
+        body = getattr(e, "body", None)
+        if not isinstance(body, dict):
+            return ""
+        err = body.get("error") if isinstance(body.get("error"), dict) else body
+        md = err.get("metadata") if isinstance(err, dict) else None
+        if not isinstance(md, dict):
+            return ""
+        who = str(md.get("provider_name") or "").strip()
+        raw = md.get("raw")
+        if isinstance(raw, (dict, list)):
+            raw = json.dumps(raw, ensure_ascii=False)
+        raw = " ".join(str(raw or "").split())[:600]
+        if not (who or raw):
+            return ""
+        return "\n\n%s said: %s" % (who or "The provider", raw or "(no details)")
+    except Exception:
+        return ""
+
+
+ROUTER_ENDPOINTS_TTL = 900.0
+_ROUTER_ENDPOINTS_CACHE: Dict[Tuple[str, str], Tuple[float, list]] = {}
+
+
+def router_routed_context(url: str, key: str, model: str, routing: str) -> int:
+    """v1.2.165: the context window of the providers an `only=` routing rule allows, or 0.
+
+    A router lists the MODEL's largest window (tencent/hy4-flash: 1,048,576), but each provider
+    serves its own - fireworks/spot serves 524,288. With only=fireworks/spot the app budgeted
+    for twice what the provider takes. Reads <base>/models/<id>/endpoints (cached 15 min) and
+    returns the SMALLEST window among the allowed endpoints, since the router may pick any."""
+    try:
+        only = (provider_routing_body({"provider_routing": routing}) or {}).get("only") or []
+        only = [str(x).strip().lower() for x in only if str(x).strip()]
+        if not (only and model and is_router_url(url)):
+            return 0
+        ck = (url.rstrip("/"), model)
+        hit = _ROUTER_ENDPOINTS_CACHE.get(ck)
+        if hit and time.time() - hit[0] < ROUTER_ENDPOINTS_TTL:
+            eps = hit[1]
+        else:
+            req = urllib.request.Request(
+                url.rstrip("/") + "/models/" + urllib.parse.quote(model, safe="/:") + "/endpoints",
+                headers={"Authorization": "Bearer " + key} if key else {})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                data = json.loads(r.read(2_000_000).decode("utf-8", "replace"))
+            eps = ((data.get("data") or {}).get("endpoints") or []) if isinstance(data, dict) else []
+            _ROUTER_ENDPOINTS_CACHE[ck] = (time.time(), eps)
+        wins = []
+        for ep in eps:
+            if not isinstance(ep, dict):
+                continue
+            tag = str(ep.get("tag") or "").lower()
+            prov = str(ep.get("provider_name") or "").lower()
+            if any(tag == o or tag.startswith(o + "/") or prov == o for o in only):
+                n = int(ep.get("context_length") or 0)
+                if n > 0:
+                    wins.append(n)
+        return min(wins) if wins else 0
+    except Exception:
+        return 0
+
+
 def provider_routing_body(settings: dict) -> Optional[dict]:
     """Settings -> the OpenRouter `provider` object for the request body, or None.
 
@@ -8147,7 +8465,36 @@ def is_thinking_refusal(error_text: str) -> bool:
     named function means a control can break it and a test can see it.
     """
     low = str(error_text or "").lower()
-    return any(h in low for h in THINKING_REFUSAL_HINTS)
+    # v1.2.161: the parameter spellings are specific enough on their own. The bare word
+    # "reasoning" is not - router errors use it in prose that has nothing to do with the
+    # control we sent - so it only counts next to a word that says something was REFUSED.
+    if any(h in low for h in THINKING_REFUSAL_HINTS if h != "reasoning"):
+        return True
+    return "reasoning" in low and any(c in low for c in FIELD_REJECTION_CUES)
+
+
+# Words a server uses when it refuses a FIELD we sent, as opposed to failing for some
+# other reason. Shared by the thinking and provider-routing retry predicates.
+FIELD_REJECTION_CUES = ("not support", "unsupported", "not allowed", "not permitted",
+                        "unrecognized", "unrecognised", "unknown", "unexpected",
+                        "invalid", "extra input", "extra field", "extra_forbidden",
+                        "additional propert", "cannot be")
+
+
+def is_provider_field_refusal(error_text: str, server_url: str) -> bool:
+    """Whether a request error means "this server does not accept the `provider` object".
+
+    v1.2.161. This used to be a bare `"provider" in error_text`, and OpenRouter's ordinary
+    errors contain that word ("Provider returned error", "No allowed providers are
+    available ..."). Each one made the retry strip the user's routing - only=, ignore=,
+    zdr - and resend, so the prompt could reach a provider the user had excluded, with
+    only a status-bar line to say so. A router always understands the field, so a router
+    error is never a refusal of it; elsewhere the word must sit next to a refusal cue.
+    """
+    if is_router_url(server_url):
+        return False
+    low = str(error_text or "").lower()
+    return "provider" in low and any(c in low for c in FIELD_REJECTION_CUES)
 
 
 def is_anthropic_url(server_url: str) -> bool:
@@ -8179,6 +8526,31 @@ def is_anthropic_url(server_url: str) -> bool:
     except Exception:
         host = ""
     return host == "api.anthropic.com" or host.endswith(".anthropic.com")
+
+
+def is_local_endpoint(server_url: str) -> bool:
+    """v1.2.161: whether the model server runs on this machine or the local network.
+
+    Used where the cost model differs: a local engine keeps the conversation prefix in its own
+    KV cache and charges nothing per token, a hosted API bills every prompt token. Unknown or
+    unparsable counts as local, so the existing (local-tuned) behaviour is the default.
+    """
+    try:
+        from urllib.parse import urlparse
+        import ipaddress
+        host = (urlparse(str(server_url or "").strip()).hostname or "").lower()
+        if not host or host == "localhost" or host.endswith((".local", ".lan", ".localhost",
+                                                           ".internal", ".home.arpa")):
+            return True
+        if "." not in host and ":" not in host:
+            return True                       # a bare machine name on the LAN
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return False                      # a public DNS name: a hosted API
+        return ip.is_loopback or ip.is_private or ip.is_link_local
+    except Exception:
+        return True
 
 
 def is_router_url(server_url: str) -> bool:
@@ -9456,9 +9828,27 @@ def with_team_roles(tools: List[dict], settings: Any) -> List[dict]:
     models = list(endpoint_names(settings))
     if consultant_ready(settings) and "consultant" not in models:
         models.insert(0, "consultant (%s)" % str(settings["expert_model"]).strip())
-    if not (roles or fixed or models):
+    # v1.2.163 (owner, 2026-12-09): the review agents are NOT team members. Without this the main
+    # AI, asked for "two reviewers, one per model", hired two of the user's named agents for it.
+    # Named only while reviews are on (Settings -> Agents) and the main model is known: with no
+    # model there is no Reviewer-<model> to name, and an unset table must stay untouched.
+    revs = []
+    s_ = settings if isinstance(settings, dict) else {}
+    if s_.get("agent_review", True) and str(s_.get("model_name") or "").strip():
+        try:
+            revs, _rnote = review_endpoints(settings)
+        except Exception:
+            revs = []
+    if not (roles or fixed or models or revs):
         return tools
     text = ""
+    if revs:
+        text += ("\n\nREVIEW AGENTS (not team members, never hired with this tool): %s. They "
+                 "review every edit agent's changes automatically when it finishes. To have them "
+                 "check a READ agent's report (an audit, a bug hunt) or review again, call "
+                 "check_agents(review=<agent>). Do not hire a team member to review another "
+                 "agent's work - that is what these are for."
+                 % " and ".join("%s (%s)" % (r["name"], r["where"]) for r in revs))
     if roles:
         text += ("\n\nTHE USER GAVE THESE AGENTS A ROLE:\n%s\nWhen a job fits one of these roles, "
                  "hire that agent by passing its `name`. For any other job omit `name`: an agent "
@@ -9864,25 +10254,68 @@ def reviewer_name(model: Any) -> str:
 # (Settings -> consultant); with no consultant only A runs. The lead hears the work is ready only
 # with the reviews attached.
 REVIEW_TOOLS = ("read_local_file", "search_files", "list_directory")    # read only, nothing else
+# v1.2.165 (owner: "they need to be able to do it the best they can"): a hired agent proves a bug
+# by RUNNING the code; a reviewer could only read, so whatever reading could not settle came back
+# as "[risk] could not verify". It now has run_shell too - in a THROWAWAY COPY of the work made
+# for it alone and deleted after, never in the agent's copy or the real tree. Settings -> Agents
+# -> "Reviewers may run commands" turns it off; run_shell set to Off turns it off as well.
+REVIEW_RUN_TOOLS = ("run_shell",)
 AGENT_REVIEW_AUTO_ROUNDS = 2          # automatic reviews per agent; more only when the lead asks
-AGENT_REVIEW_MAX_STEPS = 16           # tool steps per reviewer before it must answer
+# v1.2.164 (owner: why did a hired agent review better than the reviewer?): reviewers had 16
+# steps and a flat 12,000-character cut per read, against an agent's 40 steps and a cut sized
+# from its context window. On a 2 MB source file that was ~150 lines a read, so a reviewer
+# checking 30 claims ran out and marked most of them "could not verify". Same room as agents now.
+AGENT_REVIEW_MAX_STEPS = AGENT_MAX_STEPS   # tool steps per reviewer before it must answer
 AGENT_REVIEW_INLINE_MAX = 60000       # chars of diff + files for a reviewer that cannot use tools
 AGENT_REVIEW_TIMEOUT_S = 900          # one reviewer request: its only bound, replies have no token
 #                                       cap (v1.2.148, owner). One SDK retry, so 30 min at worst.
-AGENT_REVIEW_RESULT_MAX = 12000       # one tool result shown to a reviewer
-AGENT_REVIEW_REPORT_MAX = 8000        # one reviewer's report kept for the lead
+AGENT_REVIEW_RESULT_MAX = 12000       # one tool result: the FLOOR now; see _review_one
+# v1.2.165: the same room an agent's report has (it was 8000) - findings now carry evidence.
+AGENT_REVIEW_REPORT_MAX = AGENT_MAX_REPORT_CHARS   # one reviewer's report kept for the lead
+REVIEW_SHELL_NOTE = (
+    "If run_shell is in your tools, it runs in a THROWAWAY copy of the work made for you alone "
+    "(commands start in it; use relative paths). Use it to PROVE a finding: run the tests, run a "
+    "short script that hits the case you suspect, compile the file. Whatever you change there is "
+    "deleted when you finish, so it never fixes anything - report what you found. A finding you "
+    "confirmed by running something beats one you only read.\n\n")
 REVIEW_BRIEF = (
     "You are a CODE REVIEWER for DeskPilot's agent team. Another agent changed some files in its "
     "own working copy. Your ONLY job is to find bugs in those changes and REPORT them. You never "
-    "change anything: you have read-only tools (read_local_file, search_files, list_directory) "
-    "and nothing else, and you must not suggest that you made or will make an edit.\n\n"
+    "change anything: you have read-only tools (read_local_file, search_files, list_directory), "
+    "plus run_shell in a throwaway copy when your tools list it, and you must not suggest that you made or will make an edit.\n\n"
+    + REVIEW_SHELL_NOTE +
     "Check the changes against the task: wrong logic, missed cases, crashes, broken callers, "
     "security problems, and tests that do not test what they claim. Read the changed files and "
     "the code around them before you judge; do not report style preferences as bugs.\n\n"
     "Answer with one line per finding, in this exact shape:\n"
     "- [bug] path/to/file.py:123 - what is wrong - a concrete case that fails\n"
+    "Under each finding, add one or two indented lines starting '  evidence:' that quote the "
+    "code you read (with its line number) or trace the path that fails. A finding with no "
+    "evidence is a guess; read more instead. Spend your tool steps on the "
+    "exact lines before you judge, not on listing folders.\n\n"
     "Use [bug] for a real defect, [risk] for something likely to break, [nit] for a small issue. "
     "If you find nothing, answer exactly 'NO FINDINGS' and then one line saying what you checked.")
+REVIEW_REPORT_BRIEF = (
+    "You are a REVIEWER for DeskPilot's agent team. Another agent investigated something and wrote "
+    "a report (an audit, a bug hunt, research). Your ONLY job is to check that report's claims "
+    "against the real files and REPORT what is wrong. You never change anything: you have "
+    "read-only tools (read_local_file, search_files, list_directory), plus run_shell in a "
+    "throwaway copy when your tools list it.\n\n"
+    + REVIEW_SHELL_NOTE +
+    "For each claim that matters, read the code it points at before you judge. A claim is wrong "
+    "when the code says otherwise, when the path it describes can never run, or when the line it "
+    "cites does not show it.\n\n"
+    "Answer with one line per wrong or unproven claim, in this exact shape:\n"
+    "- [bug] path/to/file.py:123 - the claim - why it is wrong\n"
+    "Under each finding, add one or two indented lines starting '  evidence:' that quote the "
+    "code you read (with its line number) or trace the path that fails. A finding with no "
+    "evidence is a guess; read more instead. Spend your tool steps on the "
+    "exact lines before you judge, not on listing folders.\n\n"
+    "Mark a claim [risk] only after you tried to read the code it points at.\n\n"
+    "Use [bug] for a claim that is false, [risk] for one you could not confirm, [nit] for one that "
+    "is right but overstated. Then one line starting 'CONFIRMED:' listing the claims you checked "
+    "and found true. If every claim holds, answer exactly 'NO FINDINGS' and then the CONFIRMED "
+    "line.")
 _REVIEW_FINDING_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*\[(bug|risk|nit)\]", re.I | re.M)
 _REVIEW_LOC_RE = re.compile(r"([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+):(\d+)")
 
@@ -9905,7 +10338,83 @@ def review_locations(text: Any) -> set:
     return locs
 
 
-def review_section(results: List[dict], note: str, rnd: int) -> Tuple[str, int]:
+REVIEW_ROW_PREVIEW = 1200      # characters of one reviewer's answer shipped on its Agents-tab row
+
+
+def review_texts(report: Any) -> Dict[str, Tuple[str, str]]:
+    """v1.2.162: each reviewer's (summary, answer) from the LAST review block of an agent's report,
+    keyed by reviewer name. The block is what review_section() wrote, so this also works for reviews
+    stored before reviewer rows existed."""
+    rep = str(report or "")
+    cut = rep.rfind("\n\n# Review (round ")
+    if cut < 0:
+        return {}
+    chunks = rep[cut:].split("\n## ")[1:]
+    out: Dict[str, Tuple[str, str]] = {}
+    for k, ch in enumerate(chunks):
+        head, _, body = ch.partition("\n")
+        if k == len(chunks) - 1:
+            # the block's own closing lines follow the last reviewer's answer
+            for mark in ("\nRaised by BOTH reviewers:", "\nONLY ", "\nYou decide:", "\n\n("):
+                i = body.find(mark)
+                if i >= 0:
+                    body = body[:i]
+        name = head.split(" (", 1)[0].strip()
+        summary = head.rsplit(" - ", 1)[-1].strip() if " - " in head else ""
+        out[name] = (summary, body.strip())
+    return out
+
+
+def review_rows(parent_id: str, parent_name: str, rv: Any, report: Any) -> List[dict]:
+    """v1.2.162 (owner: "the review agents do not show up in the agents tab"): one Agents-tab row
+    per reviewer of an agent's latest review, listed under that agent. Reviewers are not agents -
+    they hold no slot, have no transcript and never write - so these rows only say who reviewed,
+    on which model, how it went and what it said."""
+    rv = rv if isinstance(rv, dict) else {}
+    names = [str(n) for n in (rv.get("reviewers") or []) if n]
+    if not names:
+        return []
+    reviewing = rv.get("state") == "reviewing"
+    rnd = int(rv.get("round") or 1)
+    runs = {str(x.get("name")): x for x in (rv.get("runs") or rv.get("who") or [])
+            if isinstance(x, dict)}
+    bill = {str(x.get("name")): x for x in (rv.get("bill") or []) if isinstance(x, dict)}
+    failed = {str(n) for n in (rv.get("failed") or [])}
+    texts = {} if reviewing else review_texts(report)
+    started = float(rv.get("t") or 0)
+    rows = []
+    for i, name in enumerate(names):
+        run, bl = runs.get(name) or {}, bill.get(name) or {}
+        summary, text = texts.get(name, ("", ""))
+        if reviewing:
+            state, dur = "reviewing", max(0.0, time.time() - started) if started else None
+        else:
+            state = "error" if name in failed else "ok"
+            dur = run.get("dur")
+        if state == "error":
+            summary = summary.replace("FAILED:", "").strip() or str(run.get("error") or "")
+            text = ""          # the report only has a stock "gave no review" line there
+        tok = int(bl.get("tok_in") or 0) + int(bl.get("tok_out") or 0)
+        rows.append({
+            "id": "rev:%s:%d:%d" % (parent_id, rnd, i), "kind": "reviewer",
+            "parent": parent_id, "name": name, "role": "reviewer",
+            # v1.2.164: a READ agent's review checks its report, not changes
+            "title": "%s %s's %s%s" % (
+                "Checking" if rv.get("kind") == "report" else "Reviewing",
+                parent_name or "the agent",
+                "report" if rv.get("kind") == "report" else "changes",
+                (" (round %d)" % rnd) if rnd > 1 else ""),
+            "state": state, "live": 1 if reviewing else 0, "review": "",
+            "summary": summary, "preview": text[:REVIEW_ROW_PREVIEW],
+            "more": len(text) > REVIEW_ROW_PREVIEW,
+            "model": str(run.get("model") or ""), "where": str(run.get("where") or ""),
+            "dur": round(float(dur), 1) if isinstance(dur, (int, float)) else None,
+            "tokens": tok, "ts": started})
+    return rows
+
+
+def review_section(results: List[dict], note: str, rnd: int,
+                   kind: str = "changes") -> Tuple[str, int]:
     """The review block appended to an agent's report, and how many findings it holds."""
     lines = ["", "", "# Review (round %d) - the reviewers only report; nothing was changed" % rnd]
     total, bad, locs = 0, 0, []
@@ -9935,9 +10444,13 @@ def review_section(results: List[dict], note: str, rnd: int) -> Tuple[str, int]:
                      % (len(results) - bad, len(results), "both" if bad < len(results) else "anyone"))
     if note:
         lines.append("\n(%s)" % note)
-    lines.append("\nYou decide: apply as is (apply_agent_changes), send the findings back to the "
-                 "agent with message_agent to fix in its copy, fix them yourself after applying, "
-                 "or reject the work.")
+    if kind == "report":
+        lines.append("\nThe findings above are claims in the report the reviewers found false "
+                     "or could not confirm. Do not pass those on as facts.")
+    else:
+        lines.append("\nYou decide: apply as is (apply_agent_changes), send the findings back to "
+                     "the agent with message_agent to fix in its copy, fix them yourself after "
+                     "applying, or reject the work.")
     return "\n".join(lines), total
 
 
@@ -9959,6 +10472,8 @@ def review_badge(rv: Any) -> str:
         return ""
     if rv.get("state") == "reviewing":
         return "reviewing…"
+    if rv.get("error"):                  # v1.2.171: the review could not be written at all
+        return "review failed"
     n = int(rv.get("findings") or 0)
     asked, bad = len(rv.get("reviewers") or []), len(rv.get("failed") or [])
     if asked and bad >= asked:
@@ -10004,6 +10519,14 @@ def review_view(rv: Any, report: Any) -> Optional[dict]:
             "text": text if rv.get("state") != "reviewing" else ""}
 
 
+def _same_model_name(a: str, b: str) -> bool:
+    """v1.2.165: one model under two spellings - case, and Ollama's implied ':latest' tag."""
+    def norm(x: str) -> str:
+        x = str(x or "").strip().casefold()
+        return x[:-len(":latest")] if x.endswith(":latest") else x
+    return bool(norm(a)) and norm(a) == norm(b)
+
+
 def review_endpoints(settings: Any) -> Tuple[List[dict], str]:
     """The reviewers to run: ([{"role", "name", "url", "key", "model", "where"}], note).
     A = the main AI's model (the primary endpoint). B = the consultant, when it is fully set up,
@@ -10020,7 +10543,10 @@ def review_endpoints(settings: Any) -> Tuple[List[dict], str]:
         return out, "one reviewer (no consultant configured)"
     if not s.get("agent_review_consultant", True):
         return out, "one reviewer (the consultant is switched off for reviews in Settings)"
-    if mdl == a["model"] and url.rstrip("/") == a["url"].rstrip("/"):
+    # v1.2.164: the same model counts as the same reviewer wherever it is served (an audit on
+    # 1.2.163: one model on two addresses ran two identical reviews and called their overlap
+    # "Raised by BOTH reviewers"). Two copies of one model add cost, not a second opinion.
+    if _same_model_name(mdl, str(a["model"] or "")):
         return out, "one reviewer (the consultant is the same model as the main AI)"
     out.append({"role": "B", "name": reviewer_name(mdl), "url": url, "key": key, "model": mdl,
                 "where": "the consultant"})
@@ -10961,6 +11487,45 @@ def agent_workspace_remove(path: str) -> bool:
     return not p.exists()
 
 
+REVIEW_SCRATCH_MAX_AGE_S = 6 * 3600
+
+
+def remove_review_scratch(path: str) -> bool:
+    """v1.2.166 (N3): delete a reviewer's throwaway copy, clearing read-only files first (a command
+    left one, and rmtree(ignore_errors) silently left the folder behind for good). Never raises."""
+    def _again(fn, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+            fn(p)
+        except Exception:
+            pass
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(str(path), onexc=_again)
+        else:
+            shutil.rmtree(str(path), onerror=_again)
+    except Exception:
+        pass
+    return not os.path.exists(str(path))
+
+
+def sweep_review_scratch(max_age_s: float = REVIEW_SCRATCH_MAX_AGE_S) -> int:
+    """Remove `_review-*` copies older than max_age_s (a crash or a locked file left them; the
+    workspace prune never touches `_` folders). Returns how many went. Never raises."""
+    n = 0
+    try:
+        now = time.time()
+        for d in agent_workspace_root().glob("_review-*"):
+            try:
+                if d.is_dir() and now - d.stat().st_mtime > max_age_s and remove_review_scratch(str(d)):
+                    n += 1
+            except OSError:
+                pass
+    except Exception:
+        pass
+    return n
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     """Bytes version of _atomic_write (temp + fsync + replace, same per-path lock), for applying
     an agent's file exactly as it left it - binary files included, line endings untouched."""
@@ -10976,6 +11541,13 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
+            # v1.2.165: a fresh temp file has the default mode; replacing a chmod-600 file with it
+            # made a private file readable (owner's 1.2.164 audit, exports on Linux).
+            try:
+                if path.exists():
+                    os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
+            except OSError:
+                pass
             os.replace(str(tmp), str(path))
         finally:
             try:
@@ -11535,6 +12107,33 @@ def agent_preflight(window: int, source: str, prompt_tokens: int,
                "{:,}".format(w), source, int(round((1 - AGENT_PREFLIGHT_FRACTION) * 100))))
 
 
+def agent_autowake_limit(settings: Any) -> int:
+    """v1.2.174: how many lead turns the team may start per chat per hour, from Settings.
+    0 (or blank) = unlimited; junk, a bool or a negative number = the default (6)."""
+    v = (settings or {}).get("agent_autowake_max_per_hour", AGENT_AUTOWAKE_MAX_PER_HOUR)
+    if isinstance(v, bool):
+        return AGENT_AUTOWAKE_MAX_PER_HOUR
+    try:
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return 0
+        n = int(float(v))
+    except (TypeError, ValueError, OverflowError):
+        return AGENT_AUTOWAKE_MAX_PER_HOUR
+    return n if n >= 0 else AGENT_AUTOWAKE_MAX_PER_HOUR
+
+
+def agent_step_limit(settings: Any, key: str, default: int) -> int:
+    """v1.2.167: a step limit from Settings. 0 = unlimited (blank stores 0); junk = the default.
+    The runaway token stop (AGENT_TOKEN_CAP) still ends a task that never converges."""
+    try:
+        v = (settings or {}).get(key, default)
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return 0
+        return max(0, int(float(v)))
+    except (TypeError, ValueError, OverflowError):
+        return int(default)
+
+
 def agent_budget_brief(window: int, source: str, max_steps: int, tool_chars: int) -> str:
     """The paragraph appended to a child's brief so it can PLAN within its limits rather
     than discover the wall. States numbers, not adjectives."""
@@ -11543,13 +12142,15 @@ def agent_budget_brief(window: int, source: str, max_steps: int, tool_chars: int
     else:
         wline = ("Your context window size is unknown; assume roughly %s tokens and work in "
                  "small pieces." % "{:,}".format(AGENT_CTX_UNKNOWN_DEFAULT))
+    steps = ("You have %d tool steps for this task." % int(max_steps) if int(max_steps) > 0 else
+             "Your tool steps are not limited, but stop as soon as the work is done and tested.")
     return ("\n\n# Your budget\n\n"
-            "%s You have %d tool steps for this task. One tool result is cut at about %s "
+            "%s %s One tool result is cut at about %s "
             "characters; anything longer is truncated and the note says so.\n\n"
             "Large files: do not read them whole. Use search_files to find what you need, "
             "then read_local_file with offset and limit to read just that part. A file "
             "bigger than your window cannot be read in one go - plan the pieces.\n"
-            % (wline, int(max_steps), "{:,}".format(int(tool_chars))))
+            % (wline, steps, "{:,}".format(int(tool_chars))))
 
 
 def endpoint_names(settings: dict) -> List[str]:
@@ -12033,7 +12634,7 @@ automatic behaviour: these values are all supported by OpenRouter, so sending th
                          "Local servers usually want this; a hosted model often does "
                          "not. Set it to 0 (off) if output looks scrambled."
                          % (int(float(tk)), int(float(tk))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         pass
     try:
         rp = src.get("repetition_penalty")
@@ -12691,7 +13292,9 @@ def memory_note_search(project: str, fact: str) -> list:
                 pn = _note_norm(chunk)
                 if len(pn) < 12:
                     continue
-                if want in pn or pn in want:
+                # v1.2.165: `pn in want` alone made any 12-char paragraph - a heading such as
+                # "## Error handling" - a 1.0 "duplicate" of every new fact containing it.
+                if want in pn or (pn in want and len(pn) >= 0.6 * len(want)):
                     out.append((str(f.relative_to(root)), line_no, 1.0))
                     continue
                 pt = set(pn.split())
@@ -12979,7 +13582,7 @@ def memory_budget_note(path, settings: dict) -> str:
         s = settings or {}
         try:
             idx_budget = int(float(s.get("project_memory_chars", PROJECT_MEMORY_DEFAULT)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             idx_budget = PROJECT_MEMORY_DEFAULT
         idx_budget = max(0, min(idx_budget, PROJECT_MEMORY_MAX))
         used = memory_file_len(p)   # normalised: the same number the header prints
@@ -13024,7 +13627,7 @@ def _project_memory_text(settings: dict) -> str:
     try:
         budget = int(float((settings or {}).get("project_memory_chars",
                                                PROJECT_MEMORY_DEFAULT)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         budget = PROJECT_MEMORY_DEFAULT
     budget = max(0, min(budget, PROJECT_MEMORY_MAX))
     if budget <= 0:
@@ -13812,7 +14415,7 @@ def _turn_time_limit(settings: dict) -> int:
     otherwise run forever, but cutting a legitimate long turn off was never wanted."""
     try:
         v = int(float(settings.get("turn_time_limit", TURN_TIME_LIMIT_DEFAULT)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         v = TURN_TIME_LIMIT_DEFAULT
     return max(0, min(TURN_TIME_LIMIT_MAX, v))
 
@@ -13899,7 +14502,7 @@ def _handoff_threshold_pct(settings: dict) -> int:
     0 (or junk) disables the feature. Old settings files self-heal to the default."""
     try:
         v = int(float(settings.get("handoff_threshold_pct", HANDOFF_THRESHOLD_DEFAULT)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         v = HANDOFF_THRESHOLD_DEFAULT
     return max(0, min(100, v))
 
@@ -14686,7 +15289,7 @@ def _handoff_rearm_pct(settings: dict) -> int:
     Clamped 0..100; junk falls back to the default."""
     try:
         v = int(float(settings.get("handoff_rearm_pct", HANDOFF_REARM_PCT_DEFAULT)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         v = HANDOFF_REARM_PCT_DEFAULT
     return max(0, min(100, v))
 
@@ -14781,7 +15384,7 @@ def _flatten_handoff_content(m: dict) -> Optional[str]:
                 continue
             if p.get("type") == "text":
                 parts.append(str(p.get("text", "")))
-            elif p.get("type") == "image_url":
+            elif p.get("type") in ("image_url", "image_ref"):   # v1.2.165: stored images too
                 parts.append(HANDOFF_IMAGE_PLACEHOLDER)
         return "\n".join(x for x in parts if x) or None
     return c
@@ -15110,7 +15713,9 @@ def _format_messages_for_compaction(messages: List[dict]) -> str:
         if not isinstance(m, dict):
             continue
         role = m.get("role", "?")
-        content = str(m.get("content") or "")
+        # v1.2.165: a list (text + image parts) was str()-ed into a Python repr for the summary.
+        _c = m.get("content")
+        content = _c if isinstance(_c, str) else str(_flatten_handoff_content(m) or "")
         if role == "user" and content.lstrip().startswith(COMPACTION_MARKER):
             # v1.1.53: a PREVIOUS compaction summary must not be clipped to 600 chars.
             # It is the only surviving record of everything folded up earlier, and the
@@ -17071,9 +17676,12 @@ class DeskpilotApp:
         """Configure all Text-widget tags (order matters for tag priority)."""
         t = self.chat_text
         t.tag_configure("body", font=F(12))
-        # Assistant response paragraphs: bold, like LM Studio's chat view.
+        # Assistant response paragraphs. v1.2.161 (owner decision): no longer bold. With
+        # every word bold, **emphasis** was invisible and long replies tiring to read. Tk
+        # has only normal/bold, so this is regular here; the web shell sets the weight
+        # (semibold, 600) in web_ui.html, where CSS can express it.
         # (User messages and the welcome text keep the regular "body" tag.)
-        t.tag_configure("asst_body", font=F(12, "bold"), foreground=COL["text"])
+        t.tag_configure("asst_body", font=F(12), foreground=COL["text"])
         t.tag_configure("user_hdr", font=F(12, "bold"), foreground="#60A5FA")
         t.tag_configure("asst_hdr", font=F(12, "bold"), foreground=COL["success"])
         t.tag_configure("h1", font=F(17, "bold"), foreground="#F9FAFB")
@@ -17388,7 +17996,7 @@ class DeskpilotApp:
             return False
         try:
             threshold = int(float(self.settings.get("compaction_threshold", COMPACTION_THRESHOLD_DEFAULT)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             threshold = COMPACTION_THRESHOLD_DEFAULT
         if threshold <= 0:
             return False                       # feature explicitly off (Settings -> Compaction threshold % = 0)
@@ -17414,7 +18022,7 @@ class DeskpilotApp:
         # handoff gate (fork) still runs downstream, but only when compaction declines.
         try:
             keep_recent = int(float(self.settings.get("compaction_keep_recent", COMPACTION_KEEP_RECENT_DEFAULT)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             keep_recent = COMPACTION_KEEP_RECENT_DEFAULT
         # Clamp here too, not just on Settings-save: a hand-edited or corrupted settings
         # file with keep_recent <= 0 would make _compaction_split_index index messages[n]
@@ -18170,7 +18778,10 @@ class DeskpilotApp:
                  lambda: self._start_new_session(chat_id)),
                 (self.HANDOFF_GO_TAG, "\u2795\u26a1 Auto-Continue",
                  lambda: self._auto_continue_session(chat_id))):
-            self.chat_text.insert("end", label + "   ", ("note", tag))
+            # v1.2.165: one action per LINE. The web renderer gives a line ONE click target (its
+            # first bound tag), so on one line all three buttons ran Copy Summary.
+            self.chat_text.insert("end", label, ("note", tag))
+            self.chat_text.insert("end", "\n")
             self.chat_text.tag_configure(tag, foreground=COL["text_dim"])
             self.chat_text.tag_bind(tag, "<Button-1>", lambda _e=None, f=fn: f())
         self.chat_text.insert("end", "\n")
@@ -18363,8 +18974,16 @@ class DeskpilotApp:
             self._post(lambda: self._update_ctx_topbar([]), key="ctx_topbar")
             return
 
+        routing = str(self.settings.get("provider_routing") or "")
+
         def _worker():
             info = fetch_model_info(url, key)
+            # v1.2.165: an `only=` routing rule caps the window at what those providers serve.
+            routed = router_routed_context(url, key, want, routing) if routing.strip() else 0
+            if routed:
+                info = [dict(m, context_length=min(routed, _entry_context_length(m) or routed))
+                        if str(m.get("id", "")).strip().casefold() == want.casefold() else m
+                        for m in info]
             probe = None
             if not any(_entry_context_length(m) for m in info):
                 probe = probe_server_context(url, key, want_model=want)
@@ -18540,8 +19159,17 @@ class DeskpilotApp:
             save_chats(self.chats)
             self._refresh_chat_list()
 
-    def delete_chat(self, confirm: bool = True) -> None:
-        cid = self.selected_chat_id()
+    def delete_chat(self, confirm: bool = True, cid: Optional[str] = None,
+                    load_next: bool = True, batch: Optional[list] = None) -> None:
+        # v1.2.163: `batch` (a list) = part of a bulk delete. The record is removed in memory and
+        # (cid, chat) appended; the caller saves ONCE and then calls _reclaim_chat_files for each.
+        # Saving per chat rewrote the whole chats file (220 MB on the owner's machine) per chat.
+        # v1.2.161: `cid` deletes that chat directly. The web bulk delete used to load_chat()
+        # each one first - rendering every conversation it was about to throw away - only
+        # because this method read the sidebar selection. load_next=False lets a batch skip
+        # loading a successor that may be the next chat it deletes; the caller loads one at
+        # the end.
+        cid = cid or self.selected_chat_id()
         chat = self.chats["chats"].get(cid) if cid else None
         if not chat:
             messagebox.showinfo(APP_NAME, "Select a conversation to delete.", parent=self._dlg_parent())
@@ -18594,16 +19222,25 @@ class DeskpilotApp:
         self.chats["chats"].pop(cid, None)
         if cid in self.chats["order"]:
             self.chats["order"].remove(cid)
+        if batch is not None:
+            batch.append((cid, chat))
+            self._project_active_chats.discard(cid)
+            return
         save_chats(self.chats)
+        self._reclaim_chat_files(cid, chat)
+        self._delete_chat_after(cid, load_next)
 
+    def _reclaim_chat_files(self, cid: str, chat: dict, keep: Optional[set] = None) -> None:
+        """Remove the files a deleted chat owned. Call only AFTER save_chats() (see below)."""
         # Now that the record is gone from disk too, remove the files it owned.
         # Guard: skip any path a REMAINING chat still references (should not happen -
         # every capture/attach writes a unique name - but never delete data another
         # conversation can still render).
-        try:
-            keep = _referenced_image_keys(self.chats)
-        except Exception:
-            keep = set()
+        if keep is None:
+            try:
+                keep = _referenced_image_keys(self.chats)
+            except Exception:
+                keep = set()
         # v1.1.45 (#4b): this chat's checkpoint tree belongs to it alone - no other
         # record names those turns, so it goes with it. Same ordering rule as the
         # images above: after save_chats(), so a crash mid-deletion never leaves
@@ -18633,6 +19270,8 @@ class DeskpilotApp:
                 _txt += " (" + str(skipped) + " outside the image store left alone)"
             self._set_status(_txt)
 
+    def _delete_chat_after(self, cid: str, load_next: bool = True) -> None:
+        """The sidebar and the view after a chat is gone."""
         if not self.chats["order"]:
             self.new_chat()
         else:
@@ -18645,7 +19284,7 @@ class DeskpilotApp:
             # accumulate ids of dead chats.
             self._project_active_chats.discard(cid)
             self._refresh_chat_list()
-            if was_current:
+            if was_current and load_next:
                 self.load_chat(self.chats["order"][0], force=True)
 
     # ── sidebar drag-and-drop reordering ─────────────────────────────
@@ -18858,7 +19497,7 @@ class DeskpilotApp:
         view - it never shrinks below the configured window."""
         try:
             w = int(float(self.settings.get("chat_render_window", CHAT_RENDER_WINDOW_DEFAULT)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             w = CHAT_RENDER_WINDOW_DEFAULT
         w = max(0, w)
         ov = self._render_window_override.get(cid) or 0
@@ -19346,9 +19985,9 @@ class DeskpilotApp:
                         "```", str(m.get("content") or ""), "```", ""]
         return "\n".join(out).rstrip() + "\n"
 
-    def export_chat(self) -> None:
-        """Save the selected chat as a markdown file (asks where to put it)."""
-        cid = self.selected_chat_id()
+    def export_chat(self, cid: Optional[str] = None) -> None:
+        """Save the selected chat (or `cid`) as a markdown file (asks where to put it)."""
+        cid = cid or self.selected_chat_id()
         chat = self.chats["chats"].get(cid) if cid else None
         if not chat:
             messagebox.showinfo(APP_NAME, "Select a conversation to export.", parent=self._dlg_parent())
@@ -19362,7 +20001,10 @@ class DeskpilotApp:
         if not path:
             return
         try:
-            Path(path).write_text(self._chat_to_markdown(chat), encoding="utf-8")
+            # v1.2.164: temp + fsync + replace - overwriting an older export can no longer leave
+            # it half-written. Same bytes as write_text gave (the platform's line endings).
+            _atomic_write_bytes(Path(path), self._chat_to_markdown(chat)
+                                .replace("\n", os.linesep).encode("utf-8"))
         except OSError as e:
             messagebox.showerror(APP_NAME, f"Export failed:\n{e}", parent=self._dlg_parent())
             return
@@ -19455,7 +20097,7 @@ class DeskpilotApp:
         self.chat_text.insert("end", f"  {_now_s}", ["dim"])
         self.chat_text.insert("end", "\n")
         self._active_md = MarkdownStream(self)
-        self._active_md.body_tag = "asst_body"   # responses render bold (LM Studio style)
+        self._active_md.body_tag = "asst_body"   # reply paragraphs (weight: see _configure_text_tags)
 
     def render_error(self, text: str) -> None:
         if self._closed:
@@ -20331,6 +20973,7 @@ class DeskpilotApp:
                 prev = self._ui_coalesce.get(key)
                 if prev is not None:
                     prev["fn"] = fn          # supersede the value, keep the slot
+                    prev["gen"] = int(prev.get("gen", 0)) + 1   # v1.2.166: same fn posted again
                     return                   # one wrapper is already queued for this key
                 self._ui_coalesce[key] = slot
         except Exception:
@@ -20341,12 +20984,25 @@ class DeskpilotApp:
             return
 
         def _run_keyed(k=key, s=slot):
+            fn = s["fn"]
+            gen = s.get("gen", 0)
             try:
-                s["fn"]()
+                fn()
             finally:
+                # v1.2.165: a newer call that superseded fn WHILE it ran must still run - deleting
+                # the slot here dropped it without a trace.
+                again = False
                 with self._ui_coalesce_lock:
                     if self._ui_coalesce.get(k) is s:
-                        del self._ui_coalesce[k]
+                        if s.get("gen", 0) == gen:
+                            del self._ui_coalesce[k]
+                        else:
+                            again = True
+                if again:
+                    try:
+                        self._ui_queue.put(_run_keyed)
+                    except Exception:
+                        pass
 
         try:
             self._ui_queue.put(_run_keyed)
@@ -21029,6 +21685,12 @@ class DeskpilotApp:
         if not text.strip():
             return ""
         ask = {"role": "user", "content": build_title_prompt(text)}
+        # v1.2.161: prefix reuse only pays on a LOCAL engine, whose KV cache the turn then finds
+        # warm. A hosted API bills the whole prompt again - system message and every tool schema,
+        # easily thousands of tokens - for a five-word title. There, send the title prompt alone.
+        _srv = str(getattr(client, "base_url", "") or self.settings.get("server_url", "") or "")
+        if not is_local_endpoint(_srv):
+            req_msgs, tools = [], None
         # Thinking OFF for a title: reasoning tokens are charged against max_tokens, so a reasoning
         # model given 512 can spend every one of them thinking and return nothing at all.
         attempts = [{"enable_thinking": False}, None]
@@ -22081,13 +22743,19 @@ class DeskpilotApp:
                 # rejects the whole extra_body block. Drop just that key and retry, so
                 # a routing preference can never cost the user a turn on a server that
                 # has no routing layer. One attempt per turn.
-                if provider_ok and "provider" in low_msg:
+                # v1.2.161: only when the error really refuses the FIELD (see
+                # is_provider_field_refusal) - never on a router, whose "Provider returned
+                # error" used to strip only=/ignore=/zdr and resend to any provider. And
+                # said in the chat, not just the status bar: the user's routing was dropped.
+                if provider_ok and "provider" in (kwargs.get("extra_body") or {}) \
+                        and is_provider_field_refusal(msg, _conn["server_url"] or ""):
                     provider_ok = False
                     _eb = dict(kwargs.get("extra_body") or {})
                     _eb.pop("provider", None)
                     kwargs["extra_body"] = _eb
-                    self._post(lambda: self._set_status(
-                        "\u2699 This server does not support provider routing - sent without it."))
+                    self._post(lambda: self.render_note(
+                        "\u2699 This server does not support provider routing - this "
+                        "request was sent without your Provider routing setting."))
                     continue
                 # Stale model name (404 model_not_found): re-read /models and, when one
                 # model is loaded, retry this step with its exact server ID. One attempt
@@ -22154,7 +22822,17 @@ class DeskpilotApp:
                                self.render_error(_auth_failure_words(m, s)))
                     self._post(self._finish_turn_ui)
                     return
-                self._post(lambda m=msg: self.render_error(f"Model request failed:\n{m}"))
+                _rhint = ""
+                if ("provider" in (kwargs.get("extra_body") or {}) and "provider" in low_msg
+                        and is_router_url(_conn["server_url"] or "")):
+                    # The routing was kept on purpose (see above), so name it as a cause.
+                    _rhint = ("\n\nYour Provider routing setting is in effect ("
+                              + str(_conn.get("provider_routing") or "").strip()
+                              + "). If it excludes every provider that serves this model, "
+                              "loosen it in Settings.")
+                _rdet = router_error_detail(e)        # v1.2.165: the provider's own words
+                self._post(lambda m=msg, h=_rhint, d=_rdet: self.render_error(
+                    f"Model request failed:\n{m}{d}{h}"))
                 self._post(self._finish_turn_ui)
                 return
 
@@ -22551,6 +23229,7 @@ class DeskpilotApp:
                              "ts": datetime.now().isoformat(timespec="seconds"),
                              **turn_meta(t0, usage)})
 
+            _vision_after: List[dict] = []    # v1.2.165: images go after the whole batch
             for _tc_i, tc in enumerate(tool_calls):
                 if self._closed or self._stop_event.is_set():
                     # v1.2.136: ANSWER THE REMAINING CALLS BEFORE BREAKING.
@@ -22681,16 +23360,18 @@ class DeskpilotApp:
                                  "ts": datetime.now().isoformat(timespec="seconds")})
                 self._post(lambda n=name, r=result: self._ui_tool_output_accordion(n, r))
                 # A tool handler that produced its own vision message (read_mcp_resource
-                # on an image resource) queues it here; the loop appends it AFTER the
-                # tool result so the ordering the server expects is preserved.
+                # on an image resource) queues it here. v1.2.165: every image message waits
+                # in _vision_after until ALL of this batch's tool results are in. Appended
+                # straight after one result, it split the batch: a strict server rejects a
+                # user message between tool results, and the repair stubbed the later calls.
                 if self._pending_mcp_images:
-                    messages.extend(self._pending_mcp_images)
+                    _vision_after.extend(self._pending_mcp_images)
                     self._pending_mcp_images = []
 
                 if name == "capture_screen" and result.startswith("OK"):
                     vision = self._build_vision_message(result)
                     if vision is not None:
-                        messages.append(vision)
+                        _vision_after.append(vision)
                         self._post(lambda: self.render_note("📸 Screenshot queued for vision analysis"))
                 if _mcp_imgs:
                     # MCP servers can return image content (browser / computer-use
@@ -22700,10 +23381,12 @@ class DeskpilotApp:
                     # the same shape capture_screen already uses.
                     vision = self._build_mcp_vision_message(name, _mcp_imgs)
                     if vision is not None:
-                        messages.append(vision)
+                        _vision_after.append(vision)
                         self._post(lambda n=name: self.render_note(
                             f"\U0001F5BC Image from {n} queued for visual analysis"))
 
+            if _vision_after:
+                messages.extend(_vision_after)
             if self._stop_event.is_set():
                 # Stopped mid-tool-phase: roll back the assistant tool_calls message
                 # and any tool results added this step (a tool_call without its
@@ -23092,6 +23775,11 @@ class DeskpilotApp:
         _ctx = self._agent_ctx()
         if _ctx is not None:
             return _ctx.cancel.is_set()
+        if getattr(_agent_state(), "reviewing", False):
+            # v1.2.166 (N2): a REVIEWER's thread has no agent context either, but Stop ends the
+            # lead's turn, not a background review (D1; _tool_call_limited agrees). Its commands
+            # still end on app close (above) and on their own timeout.
+            return False
         ev = getattr(self, "_stop_event", None)
         return ev is not None and ev.is_set()
 
@@ -23176,6 +23864,7 @@ class DeskpilotApp:
         # an ERROR string (invariant: tool handlers never raise to the UI).
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 stdin=subprocess.DEVNULL, creationflags=flags,
+                                start_new_session=SPAWN_OWN_GROUP,   # v1.2.167
                                 env=_child_env(),
                                 cwd=cwd or tempfile.gettempdir())
 
@@ -24027,7 +24716,7 @@ class DeskpilotApp:
                     "note": refusal, "endpoint": ep["name"], "fallback": ep["fallback"],
                     "workspace": "", "window": ctx_win, "window_source": ctx_src}
         brief = AGENT_BRIEF + _ws_brief + agent_budget_brief(
-            ctx_win, ctx_src, AGENT_MAX_STEPS,
+            ctx_win, ctx_src, agent_step_limit(self.settings, "agent_max_steps", AGENT_MAX_STEPS),
             agent_tool_result_budget(ctx_win, _est0))
         msgs = [{"role": "system", "content": brief},
                 {"role": "user", "content": user_msg}]
@@ -24241,7 +24930,9 @@ class DeskpilotApp:
                     _actx.job.touch(activity)
             except Exception:
                 pass
-        while steps < AGENT_MAX_STEPS:
+        _step_lim = agent_step_limit(getattr(self, "settings", None), "agent_max_steps",
+                                     AGENT_MAX_STEPS)          # v1.2.167: Settings, 0 = unlimited
+        while _step_lim == 0 or steps < _step_lim:
             # Batch B: on a background agent's thread Stop is NOT honoured here - D1, Stop
             # ends the lead's turn and leaves the team working. Only the agent's own cancel
             # (stop_agent, chat delete, app close) ends it. Outside an agent (the synchronous
@@ -24594,8 +25285,8 @@ class DeskpilotApp:
                 msgs.append({"role": "tool", "tool_call_id": t["id"],
                              "name": t["name"], "content": res})
         return {"state": "steps", "report": "", "steps": steps, "calls": calls,
-                "note": ("the subagent used all %d of its steps without producing a report"
-                         % AGENT_MAX_STEPS)}
+                "note": ("the subagent used all %d of its steps without producing a report "
+                         "(the limit is 'Agent step limit' in Settings -> Agents)" % steps)}
 
     # ════════════════════════════════════════════════════════════════════
     #  Agent-team SOW Batch B: background agents (the team)
@@ -24851,7 +25542,7 @@ class DeskpilotApp:
         except Exception:
             return False
 
-    def _agent_review_mark(self, job, explicit: bool) -> dict:
+    def _agent_review_mark(self, job, explicit: bool, kind: str = "changes") -> dict:
         """Caller holds the lock. Mark the job as under review and say who reviews. Returns the
         plan the launcher runs: {"round", "revs", "note"}."""
         revs, note = review_endpoints(self.settings or {})
@@ -24861,10 +25552,13 @@ class DeskpilotApp:
             int((getattr(job, "review", None) or {}).get("round") or job.review_rounds) + 1
         job.review = {"state": "reviewing", "round": rnd, "t": time.time(),
                       "reviewers": [r["name"] for r in revs], "note": note, "findings": 0,
-                      "explicit": bool(explicit)}
+                      "explicit": bool(explicit), "kind": kind,
+                      # v1.2.162: for the reviewer rows in the Agents tab
+                      "who": [{"name": r["name"], "model": r["model"], "where": r["where"]}
+                              for r in revs]}
         job.touch("finished task %d - %s reviewing its changes" % (
             job.task_no, " and ".join(r["name"] for r in revs)))
-        return {"round": rnd, "revs": revs, "note": note}
+        return {"round": rnd, "revs": revs, "note": note, "kind": kind}
 
     def _agent_review_launch(self, job, diff: dict, plan: dict) -> None:
         """Start the reviews on their own thread (they never hold an agent slot)."""
@@ -24888,9 +25582,22 @@ class DeskpilotApp:
                 % (str(job.task or "")[:6000], ws or "(none)", src or "(unknown)",
                    rep[:30000]))
 
-    def _review_tool(self, name: str, raw_args: Any) -> str:
-        """Run ONE reviewer tool call. Only REVIEW_TOOLS exist for a reviewer - anything else is
-        refused here whatever the model asks for."""
+    def _review_report_prompt(self, job) -> str:
+        """v1.2.163: what a reviewer is given to check a READ agent's report."""
+        rep = str(job.report_text or "")
+        cut = rep.find("\n\n# Review (round ")
+        if cut >= 0:
+            rep = rep[:cut]
+        return ("# The task the agent was given\n\n%s\n\n"
+                "# Its report - check these claims against the real files\n\n%s"
+                % (str(job.task or "")[:6000], rep[:30000]))
+
+    def _review_tool(self, name: str, raw_args: Any, cut: int = 0, run_ws: str = "",
+                     agent_ws: str = "") -> str:
+        """Run ONE reviewer tool call. Only REVIEW_TOOLS exist for a reviewer - plus run_shell,
+        only when it has a throwaway copy (`run_ws`) - and anything else is refused here."""
+        if name in REVIEW_RUN_TOOLS and run_ws:
+            return self._review_shell(raw_args, cut, run_ws, agent_ws)
         if name not in REVIEW_TOOLS:
             return ("ERROR: a reviewer may only read (%s); '%s' is not available. Report the "
                     "problem as a finding instead." % (", ".join(REVIEW_TOOLS), name))
@@ -24900,15 +25607,137 @@ class DeskpilotApp:
                 args = {}
         except Exception:
             args = {}
+        if name == "read_local_file" and cut:
+            # v1.2.164: as for an agent, the cut becomes the read's own `limit`, so the tool's
+            # footer gives the true length and the reviewer knows where to carry on.
+            try:
+                lim = int(args.get("limit") or FILE_READ_LIMIT)
+            except (TypeError, ValueError):
+                lim = FILE_READ_LIMIT
+            args["limit"] = max(1, min(lim, max(AGENT_REVIEW_RESULT_MAX, int(cut))))
         try:
             out = str(self._tool_call_limited(name, getattr(self, "_tool_" + name), args))  # H5
         except TypeError as e:
             out = "ERROR: bad arguments for %s: %s" % (name, e)
         except Exception as e:                                  # noqa: BLE001
             out = "ERROR: %s: %s" % (type(e).__name__, e)
-        if len(out) > AGENT_REVIEW_RESULT_MAX:
-            out = out[:AGENT_REVIEW_RESULT_MAX] + "\n[... cut; read a smaller range]"
+        if run_ws and name in ("read_local_file", "list_directory") and out.startswith("ERROR"):
+            # v1.2.166 (N3): a file the reviewer's OWN command wrote exists only in its copy.
+            st = _agent_state()
+            prev = getattr(st, "workspace", "")
+            st.workspace = run_ws
+            try:
+                out2 = str(self._tool_call_limited(name, getattr(self, "_tool_" + name), args))
+                if not out2.startswith("ERROR"):
+                    out = out2
+            except Exception:                                   # noqa: BLE001
+                pass
+            finally:
+                st.workspace = prev
+        cut = max(AGENT_REVIEW_RESULT_MAX, int(cut or 0))
+        if len(out) > cut:
+            out = out[:cut] + "\n[... cut; read a smaller range]"
         return out
+
+    def _review_shell(self, raw_args: Any, cut: int, run_ws: str, agent_ws: str) -> str:
+        """v1.2.165: a reviewer's command, run in ITS throwaway copy. A command naming the real
+        tree or the agent's own copy is refused (the same tripwire an agent has); Off for run_shell
+        refuses everything."""
+        try:
+            args = json.loads(raw_args or "{}") if isinstance(raw_args, str) else dict(raw_args or {})
+            if not isinstance(args, dict):
+                args = {}
+        except Exception:
+            args = {}
+        if (self.settings.get("tool_permissions") or {}).get("run_shell") == "off":
+            return "ERROR: run_shell is switched Off in Settings. Read the code instead."
+        cmd = str(args.get("command") or "")
+        # v1.2.166 (N1): run_shell is NOT sandboxed - the copy is only where a command starts. So a
+        # reviewer obeys Ask like everyone else; it has no row to show a permission card on, so
+        # under Ask only a command on this project's shell allowlist runs. Always allow runs all.
+        gate, prefixes = self._review_shell_gate(getattr(_agent_state(), "review_project", ""))
+        if gate != "allow" and not (gate == "list" and shell_prefix_match(cmd, prefixes)):
+            return ("ERROR: run_shell is set to Ask in Settings and this command is not on this "
+                    "project's shell allowlist, so it cannot run in a review (nobody is there to "
+                    "approve it). Allowed command prefixes: %s. Read the code instead, and say in "
+                    "your finding what you would have run." % (", ".join(prefixes) or "none"))
+        hit = agent_command_reaches_out(cmd, run_ws)
+        if not hit and agent_ws:
+            low = cmd.replace("\\", "/").casefold()
+            if str(agent_ws).replace("\\", "/").rstrip("/").casefold() in low:
+                hit = agent_ws
+        if hit:
+            return ("ERROR: this command names %s. Your commands run in your own copy at %s - they "
+                    "start there, so use paths relative to it." % (hit, run_ws))
+        st = _agent_state()
+        prev = getattr(st, "workspace", "")
+        st.workspace = run_ws               # _subprocess_cwd: commands start in the copy
+        try:
+            out = str(self._tool_call_limited("run_shell", self._tool_run_shell, args))
+        except TypeError as e:
+            out = "ERROR: bad arguments for run_shell: %s" % e
+        except Exception as e:                                  # noqa: BLE001
+            out = "ERROR: %s: %s" % (type(e).__name__, e)
+        finally:
+            st.workspace = prev
+        cut = max(AGENT_REVIEW_RESULT_MAX, int(cut or 0))
+        if len(out) > cut:
+            out = out[:cut] + "\n[... cut]"
+        return out
+
+    def _review_shell_gate(self, project: str) -> Tuple[str, list]:
+        """v1.2.166 (N1): may a reviewer run commands, and which? ("off"|"allow"|"list"|"none",
+        allowlist prefixes). Ask is honoured: only the project's shell allowlist runs unasked."""
+        perm = (self.settings.get("tool_permissions") or {}).get("run_shell", "ask")
+        if perm == "off":
+            return "off", []
+        if perm == "allow":
+            return "allow", []
+        try:
+            pre = [str(x) for x in (parse_shell_allowlist(self.settings.get("shell_allowlist"))
+                                    .get(str(project or ""), []) or []) if str(x).strip()]
+        except Exception:
+            pre = []
+        return ("list", pre) if pre else ("none", [])
+
+    def _review_scratch(self, job, ws: str, tag: str) -> str:
+        """v1.2.165: a throwaway copy for ONE reviewer's commands, or "" (then it only reads).
+
+        An edit agent's copy is copied again (without .git, so git in it cannot touch the agent's
+        worktree); a read agent had no copy, so one is made from the project the way an edit
+        agent's would be. Never raises."""
+        if not self.settings.get("agent_review_shell", True):
+            return ""
+        # v1.2.166 (N1): no copy when no command could run (Off, or Ask with an empty allowlist).
+        if self._review_shell_gate(getattr(getattr(job, "ctx", None), "project", "") or "")[0] \
+                in ("off", "none"):
+            return ""
+        sweep_review_scratch()
+        name = "_review-%s-%s-%s" % (agent_name_canon(getattr(job, "id", "") or "x") or "x",
+                                     tag, uuid.uuid4().hex[:6])
+        try:
+            if ws and os.path.isdir(ws):
+                # v1.2.166 (N3): the same FILTERED copy an agent gets - no node_modules/.venv/build,
+                # nothing .gitignore drops, no symlinks (they could point out of the copy), and the
+                # size caps. A raw copytree of a big tree, twice in parallel, could stall or fill disk.
+                dst = agent_workspace_root() / name
+                dst.mkdir(parents=True, exist_ok=True)
+                r = _make_filtered_copy(dst, Path(ws))
+                if r.get("error"):
+                    remove_review_scratch(str(dst))
+                    return ""
+                return str(dst)
+            ctx = getattr(job, "ctx", None)
+            src = agent_workspace_source(getattr(ctx, "project", "") or "",
+                                         getattr(ctx, "folder", "") or "")
+            if src.get("error"):
+                return ""
+            if src.get("kind") == "git":
+                src = dict(src, kind="copy")        # no branch or worktree for a throwaway
+            made = make_agent_workspace(name, src)
+            return "" if made.get("error") else str(made.get("path") or "")
+        except Exception:
+            return ""
 
     def _review_inline_text(self, ws: str, diff: dict) -> str:
         """For a reviewer that cannot use tools: the changed files' full text, cut by file at
@@ -24932,7 +25761,8 @@ class DeskpilotApp:
                          % (AGENT_REVIEW_INLINE_MAX, ", ".join(left)))
         return "".join(parts)
 
-    def _review_one(self, rv: dict, prompt: str, ws: str, diff: dict) -> dict:
+    def _review_one(self, rv: dict, prompt: str, ws: str, diff: dict,
+                    brief: str = "", run_ws: str = "", project: str = "") -> dict:
         """One reviewer, start to finish, on the calling thread. Never raises. Reads are allowed
         in the agent's copy (the thread-local workspace, with writing OFF) and the File Workspace;
         nothing it can call writes anything."""
@@ -24946,12 +25776,36 @@ class DeskpilotApp:
             out["error"] = "no client for %s (is its server URL set?)" % rv["where"]
             return out
         tools = [TOOL_SCHEMAS[n] for n in REVIEW_TOOLS if n in TOOL_SCHEMAS]
-        msgs: List[Dict[str, Any]] = [{"role": "system", "content": REVIEW_BRIEF},
+        if run_ws:
+            tools += [TOOL_SCHEMAS[n] for n in REVIEW_RUN_TOOLS if n in TOOL_SCHEMAS]
+            prompt = prompt + ("\n\n# Your throwaway copy for commands\n%s\n" % run_ws)
+            _g, _pre = self._review_shell_gate(project)
+            if _g == "list":
+                prompt += ("Only commands starting with one of these may run (the user's shell "
+                           "allowlist; anything else is refused): %s\n" % ", ".join(_pre))
+        brief = brief or REVIEW_BRIEF
+        _rlim = agent_step_limit(getattr(self, "settings", None), "agent_review_max_steps",
+                                 AGENT_REVIEW_MAX_STEPS)
+        prompt = prompt + ("\n\nYou have up to %d tool steps." % _rlim if _rlim > 0 else
+                           "\n\nYour tool steps are not limited; answer once you are sure.")
+        msgs: List[Dict[str, Any]] = [{"role": "system", "content": brief},
                                       {"role": "user", "content": prompt}]
+        # v1.2.164: each read is sized like an agent's (agent_tool_result_budget) from the room
+        # left in the reviewer's window. The main model's window is known; the consultant's is
+        # not, so it gets the same default an agent with an unknown window gets.
+        win = AGENT_CTX_UNKNOWN_DEFAULT
+        if rv.get("role") == "A":
+            try:
+                win = int(self._ctx_window() or 0) or win
+            except Exception:
+                pass
+        last_prompt = [0]
         st = _agent_state()
         prev = (getattr(st, "workspace", ""), getattr(st, "writing", False),
                 getattr(st, "reviewing", False))
         st.workspace, st.writing, st.reviewing = str(ws or ""), False, True
+        prev_proj = getattr(st, "review_project", "")
+        st.review_project = str(project or "")       # v1.2.166: the allowlist's project (N1)
 
         def ask(kw):
             try:
@@ -24968,6 +25822,7 @@ class DeskpilotApp:
                 out["tok_in"] += int(u.get("prompt_tokens") or 0)
                 out["tok_out"] += int(u.get("completion_tokens") or 0)
                 out["cost"] += float(u.get("cost") or 0)
+                last_prompt[0] = int(u.get("prompt_tokens") or 0)
             except (TypeError, ValueError):
                 pass
             return r.choices[0].message
@@ -25000,8 +25855,10 @@ class DeskpilotApp:
             out["text"] = text[:AGENT_REVIEW_REPORT_MAX]
             return out
         try:
-            for step in range(AGENT_REVIEW_MAX_STEPS + 1):
-                last = step == AGENT_REVIEW_MAX_STEPS
+            for step in (range(_rlim + 1) if _rlim > 0 else itertools.count()):
+                # v1.2.167: the limit is a setting (0 = unlimited); the runaway token stop agents
+                # have ends an unlimited reviewer that never converges, with its findings so far.
+                last = (_rlim > 0 and step == _rlim) or out["tok_in"] > AGENT_TOKEN_CAP
                 kw: Dict[str, Any] = {"model": rv["model"], "messages": msgs}
                 if last:
                     msgs.append({"role": "user", "content": "Stop reading now and write your "
@@ -25016,7 +25873,7 @@ class DeskpilotApp:
                         out["inline"] = True
                         try:
                             sent = [
-                                {"role": "system", "content": REVIEW_BRIEF},
+                                {"role": "system", "content": brief},
                                 {"role": "user", "content": prompt + "\n\n# The changed files\n"
                                  + self._review_inline_text(ws, diff)}]
                             return finish(ask({"model": rv["model"], "messages": sent}), sent)
@@ -25035,27 +25892,44 @@ class DeskpilotApp:
                                   "arguments": c.function.arguments or "{}"}} for c in calls]})
                 for c in calls:
                     msgs.append({"role": "tool", "tool_call_id": c.id, "name": c.function.name,
-                                 "content": self._review_tool(c.function.name,
-                                                              c.function.arguments)})
+                                 "content": self._review_tool(
+                                     c.function.name, c.function.arguments,
+                                     agent_tool_result_budget(win, last_prompt[0]),
+                                     run_ws, ws)})
             return out
         except Exception as e:                                  # noqa: BLE001
             out["error"] = "%s: %s" % (type(e).__name__, str(e)[:300])
             return out
         finally:
             st.workspace, st.writing, st.reviewing = prev
+            st.review_project = prev_proj
 
     def _agent_review_run(self, job, diff: dict, plan: dict) -> None:
         """REVIEW THREAD. Run the reviewers side by side, attach their findings to the agent's
         report, and only THEN let the lead hear that the work is ready. Never raises; the review
         always ends (an error is reported in the review, never left as 'reviewing')."""
         revs, note, rnd = plan["revs"], plan["note"], plan["round"]
+        kind = plan.get("kind") or "changes"
         results: List[Optional[dict]] = [None] * len(revs)
         try:
-            prompt = self._review_prompt(job, diff)
+            if kind == "report":
+                prompt, brief = self._review_report_prompt(job), REVIEW_REPORT_BRIEF
+            else:
+                prompt, brief = self._review_prompt(job, diff), REVIEW_BRIEF
             ws = str(job.ws_path or "")
 
             def one(i, rv):
-                results[i] = self._review_one(rv, prompt, ws, diff)
+                t0 = time.time()
+                scratch = self._review_scratch(job, ws, str(i))
+                try:
+                    results[i] = self._review_one(
+                        rv, prompt, ws, diff, brief, scratch,
+                        project=getattr(getattr(job, "ctx", None), "project", "") or "")
+                finally:
+                    if scratch:
+                        remove_review_scratch(scratch)
+                if isinstance(results[i], dict):
+                    results[i]["dur"] = time.time() - t0      # v1.2.162: for its Agents-tab row
             ths = [threading.Thread(target=one, args=(i, rv), daemon=True)
                    for i, rv in enumerate(revs)]
             for t in ths:
@@ -25066,17 +25940,36 @@ class DeskpilotApp:
             results = [r or {"name": rv["name"], "where": rv["where"],
                              "error": "%s: %s" % (type(e).__name__, e)}
                        for r, rv in zip(results, revs)]
-        section, total = review_section([r or {} for r in results], note, rnd)
-        bill = [{"name": (r or {}).get("name"), "tok_in": (r or {}).get("tok_in", 0),
-                 "tok_out": (r or {}).get("tok_out", 0), "cost": (r or {}).get("cost", 0.0)}
-                for r in results]
-        said = review_outcome(total, sum(1 for r in results if not r or r.get("error")), len(revs))
+        sec_err = ""
+        try:
+            section, total = review_section([r or {} for r in results], note, rnd, kind)
+            bill = [{"name": (r or {}).get("name"), "tok_in": (r or {}).get("tok_in", 0),
+                     "tok_out": (r or {}).get("tok_out", 0), "cost": (r or {}).get("cost", 0.0)}
+                    for r in results]
+            said = review_outcome(total, sum(1 for r in results if not r or r.get("error")),
+                                  len(revs))
+        except Exception as e:                                  # noqa: BLE001
+            # v1.2.169: never leave the job "reviewing" - that state blocks message_agent and
+            # hides the report from the lead for good.
+            section = ("\n\n# Review (round %d) - could not be written: %s: %s"
+                       % (rnd, type(e).__name__, str(e)[:300]))
+            total, bill, said = 0, [], "review failed (%s)" % type(e).__name__
+            sec_err = "%s: %s" % (type(e).__name__, str(e)[:300])
         with self._agent_lock:
             job.report_text = str(job.report_text or "") + section
             job.review = {"state": "done", "round": rnd, "findings": total, "note": note,
                           "reviewers": [r["name"] for r in revs], "bill": bill,
                           "failed": [(r or {}).get("name") for r in results
-                                     if (r or {}).get("error")], "t": time.time()}
+                                     if (r or {}).get("error")], "t": time.time(),
+                          # v1.2.171: the review itself could not be written - the badge must
+                          # say so, not "clean" (owner's 1.2.170 test)
+                          "error": sec_err,
+                          # v1.2.162: one entry per reviewer, for its Agents-tab row
+                          "runs": [{"name": rv["name"], "model": rv["model"],
+                                    "where": rv["where"],
+                                    "dur": round(float((r or {}).get("dur") or 0), 1),
+                                    "error": str((r or {}).get("error") or "")[:300]}
+                                   for r, rv in zip(results, revs)]}
             job.read = job.notified = False            # the report is ready NOW
             job.touch("idle - reviewed (round %d): %s" % (rnd, said))
             still = any(j.chat_id == job.chat_id and j is not job and
@@ -25098,7 +25991,7 @@ class DeskpilotApp:
         # the agent has left the team or the app restarted
         info = {k: v for k, v in dict(getattr(job, "review", None) or {}).items()
                 if k in ("state", "round", "findings", "note", "reviewers", "bill", "failed",
-                         "t")}
+                         "t", "runs", "error")}
 
         def go(c, uid=job.uid, rep=job.report_text, info=info):
             rows = c.get("agents")
@@ -25133,7 +26026,21 @@ class DeskpilotApp:
                     % (job.id, job.name, job.state.replace("_", " ")))
         ws = agent_ws_locate(str(job.ws_path or ""), job.uid)
         if not ws:
-            return "ERROR: %s \"%s\" has no workspace to review." % (job.id, job.name)
+            # v1.2.163: a read agent (or one whose copy is gone) - check its REPORT instead
+            rep = str(job.report_text or "")
+            cut = rep.find("\n\n# Review (round ")
+            if not (rep[:cut] if cut >= 0 else rep).strip():
+                return ("ERROR: %s \"%s\" has no changes and no report to review yet."
+                        % (job.id, job.name))
+            with self._agent_lock:
+                plan = self._agent_review_mark(job, explicit=True, kind="report")
+            self._agent_review_launch(job, {}, plan)
+            self._agent_dirty()
+            return ("Review of the report of %s \"%s\" started (round %d, by %s): they check "
+                    "its claims against the real files. The findings come with its report: a "
+                    "[Team update] says when, or call check_agents(wait=60)."
+                    % (job.id, job.name, plan["round"],
+                       " and ".join(r["name"] for r in plan["revs"])))
         diff = agent_workspace_diff(ws)
         if not (diff.get("changed") or diff.get("added") or diff.get("deleted")):
             return "%s \"%s\" has no changes to review." % (job.id, job.name)
@@ -25708,6 +26615,11 @@ class DeskpilotApp:
             st = job.state
             if st in AGENT_GONE:
                 return False, "%s \"%s\" is %s and cannot take messages" % (job.id, job.name, st)
+            if st == "idle" and self._agent_reviewing(job):
+                # v1.2.165: a new task now would run in the copy the reviewers are reading, and
+                # the review would then be attached to the NEW task's report.
+                return False, ("%s \"%s\" is being reviewed right now; send this when the review "
+                               "ends (check_agents shows when)." % (job.id, job.name))
             if st == "idle":
                 job.task_no += 1
                 job.task, job.task_from = t, snd
@@ -25855,7 +26767,8 @@ class DeskpilotApp:
         with self._agent_lock:
             busy = self._agent_names_busy()
             short = need - (len(AGENT_NAMES) - len(busy))
-            idle = sorted([j for j in busy.values() if j.state == "idle"],
+            idle = sorted([j for j in busy.values() if j.state == "idle"
+                           and not self._agent_reviewing(j)],         # v1.2.166 (H7 names)
                           key=lambda j: j.idle_since)
         gone = []
         for j in idle:
@@ -25883,7 +26796,9 @@ class DeskpilotApp:
                       if j.chat_id == chat_id and j.state not in AGENT_GONE
                       and j.stop_to not in ("retired", "cancelled")]
             over = len(roster) + need - AGENT_ROSTER_MAX
-            idle = sorted([j for j in roster if j.state == "idle"], key=lambda j: j.idle_since)
+            idle = sorted([j for j in roster if j.state == "idle"
+                           and not self._agent_reviewing(j)],         # v1.2.166 (H7 room)
+                          key=lambda j: j.idle_since)
         gone = []
         for j in idle:
             if over <= 0:
@@ -25940,14 +26855,17 @@ class DeskpilotApp:
         if not self._agent_inbox_pending(chat_id):
             return "nothing new for the lead"
         times = (getattr(self, "_autowake_times", None) or {}).get(chat_id) or []
-        if len([t for t in times if time.time() - t < 3600]) >= AGENT_AUTOWAKE_MAX_PER_HOUR:
+        cap = agent_autowake_limit(self.settings)          # v1.2.174: a setting, 0 = unlimited
+        if cap and len([t for t in times if time.time() - t < 3600]) >= cap:
             return "the hourly auto-wake limit is reached"
         return ""
 
     def _agent_autowake_try(self) -> None:
         """MAIN THREAD (the pump). Fire one pending auto-wake if allowed. A request that cannot
-        fire yet stays pending (the chat is not on screen, the user is typing); one with nothing
-        left to say, or over the hourly cap, is dropped."""
+        fire yet stays pending (the chat is not on screen, the user is typing, or - v1.2.175 - the
+        hourly limit is reached: it waits for the oldest wake to age out instead of being dropped,
+        so the last agent's report still wakes the lead). One with nothing left to say is dropped
+        (the user's own message read the news)."""
         want = getattr(self, "_autowake_want", None)
         if not want:
             return
@@ -25955,19 +26873,28 @@ class DeskpilotApp:
             pending = list(want)
         for cid in pending:
             why = self._agent_autowake_ok(cid)
-            if why in ("nothing new for the lead", "the hourly auto-wake limit is reached",
-                       "auto-wake is off"):
+            told = getattr(self, "_autowake_held_told", None)
+            if told is None:
+                told = self._autowake_held_told = set()
+            if why in ("nothing new for the lead", "auto-wake is off"):
                 with self._agent_lock:
                     want.discard(cid)
-                if why.startswith("the hourly"):
+                told.discard(cid)
+                continue
+            if why.startswith("the hourly"):
+                # v1.2.175: HELD, not dropped (owner). Said once, not on every pump tick.
+                if cid not in told:
+                    told.add(cid)
                     self._set_status("\U0001F916 Your team has news - auto-wake limit reached "
-                                     "(%d/hour); send a message to read it"
-                                     % AGENT_AUTOWAKE_MAX_PER_HOUR)
+                                     "(%d/hour, Settings > Agents); it will wake when the hour "
+                                     "frees up, or send a message to read it now"
+                                     % agent_autowake_limit(self.settings))
                 continue
             if why:
                 continue
             with self._agent_lock:
                 want.discard(cid)
+            told.discard(cid)
             self._agent_autowake_start(cid)
             return                                  # one turn at a time
 
@@ -26271,10 +27198,16 @@ class DeskpilotApp:
                     "reports come back - they will tell you how to shape them."
                     % (len(specs), AGENT_MAX_TASKS_PER_CALL))
         # Per-turn cap on CALLS (one call may hire several), reset at turn start.
-        if getattr(self, "_delegate_calls_this_turn", 0) >= AGENT_MAX_CALLS_PER_TURN:
-            return ("ERROR: this turn has already used its %d subagent(s). Work with what "
-                    "you have, or delegate one broader task next turn."
-                    % AGENT_MAX_CALLS_PER_TURN)
+        # v1.2.163: the limit is Settings -> Agents -> Advanced (agent_hires_per_turn), 0 = none.
+        try:
+            _cap = int((self.settings or {}).get("agent_hires_per_turn",
+                                                 AGENT_MAX_CALLS_PER_TURN))
+        except (TypeError, ValueError):
+            _cap = AGENT_MAX_CALLS_PER_TURN
+        if _cap > 0 and getattr(self, "_delegate_calls_this_turn", 0) >= _cap:
+            return ("ERROR: this turn has already used its %d subagent hire(s) (the limit is "
+                    "'Hires per turn' in Settings -> Agents). Work with what you have, or "
+                    "delegate one broader task next turn." % _cap)
         if self._plan_chat() is None:
             return "ERROR: no conversation is running."
         cid = self._ctx_chat_id()
@@ -26964,8 +27897,16 @@ class DeskpilotApp:
                         live[-1][2]["folder"] = Path(live[-1][2]["workspace"]).name \
                             if live[-1][2]["workspace"] else ""
                         on_roster.add(j.uid)
+                        try:                       # v1.2.162: its reviewers, listed under it
+                            live[-1][2]["_revs"] = review_rows(
+                                j.uid, j.name, getattr(j, "review", None), j.report_text)
+                        except Exception:
+                            pass
                 live.sort(key=lambda x: (x[0], x[1]))
-                rows.extend(x[2] for x in live)
+                for x in live:
+                    revs = x[2].pop("_revs", None) or []
+                    rows.append(x[2])
+                    rows.extend(revs)
         except Exception:
             pass
         for r in agents_of(chat):
@@ -27002,6 +27943,13 @@ class DeskpilotApp:
                          "title": r["title"], "role": r["role"], "fell": r["fell"],
                          "folder": Path(str(r.get("workspace"))).name
                          if r.get("workspace") else ""})
+            try:                                   # v1.2.162: its reviewers, listed under it
+                rinfo = next((x.get("review_info") for x in ((chat or {}).get("agents") or [])
+                              if isinstance(x, dict) and str(x.get("id") or "") == r["id"]),
+                             None)
+                rows.extend(review_rows(r["id"], r.get("name") or "", rinfo, body))
+            except Exception:
+                pass
         return rows
 
     def _agent_by_uid(self, uid: str):
@@ -27615,9 +28563,20 @@ class DeskpilotApp:
             out += f"\n[... truncated, {len(md)} chars total]"
         return out
 
-    def _tool_fetch_url(self, url: str = "") -> str:
+    def _tool_fetch_url(self, url: str = "", offset: Any = 0, max_chars: Any = None) -> str:
         if not re.match(r"^https?://", url or ""):
             return "ERROR: URL must start with http:// or https://"
+        # v1.2.161: a window into the cleaned text, so a long page can be read in parts
+        # instead of always stopping at the first 6000 characters.
+        try:
+            start = max(0, int(offset or 0))
+        except (TypeError, ValueError):
+            start = 0
+        try:
+            span = int(max_chars) if max_chars not in (None, "") else FETCH_TEXT_DEFAULT
+        except (TypeError, ValueError):
+            span = FETCH_TEXT_DEFAULT
+        span = max(500, min(span, FETCH_TEXT_MAX))
         # SSRF guard: block loopback / LAN / cloud-metadata addresses unless the
         # user enabled 'Allow Local Network' in Settings.
         blocked = _fetch_url_blocked(url, bool(self.settings.get("allow_local_network")))
@@ -27641,6 +28600,10 @@ class DeskpilotApp:
                     f"(Reddit request for {url} was still waiting its turn).")
         try:
             with _FETCH_OPENER.open(req, timeout=20) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                is_pdf = "application/pdf" in ctype or fetch_target.lower().split("?")[0].endswith(".pdf")
+                # A PDF is useless truncated (its index sits at the END), so it gets a larger cap.
+                limit = FETCH_PDF_LIMIT if is_pdf else FETCH_BODY_LIMIT
                 chunks: List[bytes] = []
                 total = 0
                 while True:
@@ -27651,12 +28614,13 @@ class DeskpilotApp:
                     if not chunk:
                         break
                     total += len(chunk)
-                    if total > FETCH_BODY_LIMIT:
+                    if total > limit:
                         capped = True      # stop downloading; use what we have
                         break
                     chunks.append(chunk)
                 data = b"".join(chunks)
                 content_encoding = (resp.headers.get("Content-Encoding") or "").lower()
+                charset = resp.headers.get_content_charset() or ""
         except _FetchRedirectBlocked as e:
             return (f"ERROR: Refusing to fetch {url}: {e}. "
                     "If this is a machine on your own network that the app genuinely "
@@ -27670,14 +28634,20 @@ class DeskpilotApp:
         except Exception as e:
             return f"ERROR: Failed to fetch {url}: {e}"
         if content_encoding == "gzip" or data[:2] == b"\x1f\x8b":   # gzip payload
+            # v1.2.161: read at most limit+1 decompressed bytes. gzip.decompress() inflated
+            # the WHOLE payload before the size check, so a small download could expand to
+            # gigabytes in memory first - the "zip-bomb guard" ran after the bomb went off.
             try:
-                data = gzip.decompress(data)
+                with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
+                    data = gz.read(limit + 1)
             except Exception:
                 pass
-            if len(data) > FETCH_BODY_LIMIT:      # cap DEcompressed size too (zip-bomb guard)
-                data = data[:FETCH_BODY_LIMIT]
+            if len(data) > limit:
+                data = data[:limit]
                 capped = True
-        raw = data.decode("utf-8", "replace")
+        if is_pdf or data[:5] == b"%PDF-":
+            return self._fetch_pdf_text(url, data, capped, start, span)
+        raw = _decode_web_bytes(data, charset)
         if reddit_url:
             text = _parse_reddit_atom(raw)
             if not text:
@@ -27698,18 +28668,36 @@ class DeskpilotApp:
         text = re.sub(r"\n\s*\n+", "\n\n", text).strip()
         if not text:
             return f"Fetched {url} but no readable text content was found."
-        out = f"Content from {url}:\n\n{text[:6000]}"
-        if len(text) > 6000:
-            out += f"\n[... truncated, {len(text)} chars total]"
+        out = _fetch_text_window(url, text, start, span)
+        if out.startswith("ERROR:"):
+            return out
         if capped:
             out += f"\n[... download stopped at {FETCH_BODY_LIMIT // (1024 * 1024)} MB]"
-        note = _bot_wall_note(text)
+        note = _bot_wall_note(text) if start == 0 else ""
         if note:
             out += "\n\n" + note
             if (self.settings.get("firecrawl_api_key") or "").strip():
                 out += ("\n[Tip] This wall often blocks plain HTTP clients. firecrawl_scrape can usually get "
                         "past it - escalate to it when the content is needed.")
         return out
+
+    def _fetch_pdf_text(self, url: str, data: bytes, capped: bool, start: int, span: int) -> str:
+        """v1.2.161: fetch_url on a PDF returns its text, not the raw bytes read as UTF-8."""
+        if capped:
+            return (f"ERROR: {url} is a PDF larger than {FETCH_PDF_LIMIT // (1024 * 1024)} MB; "
+                    "it was not downloaded in full, so its text cannot be read.")
+        if PdfReader is None:
+            return "ERROR: this URL is a PDF and 'pypdf' is not installed. Run:  pip install pypdf"
+        try:
+            reader = PdfReader(io.BytesIO(data))
+            parts = [(pg.extract_text() or "") for pg in reader.pages]
+        except Exception as e:
+            return f"ERROR: {url} looks like a PDF, but it could not be read: {e}"
+        text = re.sub(r"\n\s*\n+", "\n\n", "\n".join(parts)).strip()
+        if not text:
+            return (f"Fetched the PDF at {url} ({len(parts)} pages), but it has no extractable "
+                    "text - it is probably scanned images.")
+        return _fetch_text_window(url, text, start, span, what="PDF, %d pages" % len(parts))
 
     def _find_node(self) -> Optional[str]:
         exe = shutil.which("node") or shutil.which("node.exe")
@@ -28089,7 +29077,8 @@ class DeskpilotApp:
         Never raises: a Live tab that cannot start must not stop a command from running.
         """
         try:
-            if self._agent_ctx() is not None:
+            if self._agent_ctx() is not None or getattr(_agent_state(), "reviewing", False):  # N2 live
+                # v1.2.166 (N2): a reviewer's command is not the lead's either.
                 # Agent-team Batch B: _live_call and _live_sid_pending describe the LEAD's tool
                 # call. An agent reading them would file its command under the lead's drawer.
                 # Agents get their own live view in Batch C.
@@ -28255,6 +29244,7 @@ class DeskpilotApp:
         try:
             proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     stdin=subprocess.DEVNULL, creationflags=flags,
+                                    start_new_session=SPAWN_OWN_GROUP,   # v1.2.167
                                     env=_child_env(),
                                     cwd=cwd or tempfile.gettempdir())
         except Exception as exc:
@@ -28885,6 +29875,7 @@ class DeskpilotApp:
         groups: List[str] = []
         total = 0
         n_files = scanned = skipped_big = 0
+        skipped_big_names: List[str] = []
         out_of_scope = glob_miss = 0
         any_cut = False
         glob_pat = (glob or "").strip()
@@ -28901,8 +29892,13 @@ class DeskpilotApp:
                 out_of_scope += 1
                 continue
             try:
-                if f.stat().st_size > EDIT_FILE_MAX:
+                if f != root and f.stat().st_size > SEARCH_DIR_FILE_MAX:
                     skipped_big += 1
+                    if len(skipped_big_names) < 8:
+                        try:
+                            skipped_big_names.append(f.relative_to(root).as_posix())
+                        except ValueError:
+                            skipped_big_names.append(f.name)
                     continue
                 data = f.read_bytes()
             except OSError:
@@ -28949,7 +29945,9 @@ class DeskpilotApp:
         elif any_cut:
             notes.append(f"per-file cap of {SEARCH_PER_FILE_CAP} matches/file reached")
         if skipped_big:
-            notes.append(f"{skipped_big} file(s) over the {EDIT_FILE_MAX}-byte limit skipped")
+            notes.append("%d file(s) over %d MB not searched in a folder search (%s) - pass one "
+                         "as `path` to search it" % (skipped_big, SEARCH_DIR_FILE_MAX // 1_000_000,
+                                                     ", ".join(skipped_big_names)))
         if skipped_dirs:
             shown = ", ".join(skipped_dirs[:8]) + (" ..." if len(skipped_dirs) > 8 else "")
             notes.append("not searched: %d agent-copy/backup/noise folder(s) (%s) - pass one as "
@@ -29114,8 +30112,11 @@ class DeskpilotApp:
                     turn = t
                     break
             if turn is None:
-                if len(turns) >= CHECKPOINT_MAX_TURNS:
-                    return                   # manifest cap reached for this chat
+                # v1.2.165: at the cap the OLDEST turn goes (its snapshot folder is removed by
+                # _ui_checkpoint_prune at the next turn start). Refusing the new one, as before,
+                # stopped checkpointing for good after 40 turns - and Revert then undid turn 40.
+                while len(turns) >= CHECKPOINT_MAX_TURNS:
+                    turns.pop(0)
                 turn = {"turn_id": turn_id,
                         "ts": datetime.now().isoformat(timespec="seconds"),
                         "files": []}
@@ -29273,7 +30274,13 @@ class DeskpilotApp:
                         pass      # the safety copy is best-effort; the restore still proceeds
                 tmp = tp.with_name(tp.name + ".deskpilot-restore.tmp")
                 try:
-                    tmp.write_bytes(data)          # BYTES - never write_text (invariant #11)
+                    # BYTES - never write_text (invariant #11). v1.2.163: fsync before the swap,
+                    # as _atomic_write does: without it a crash just after "restored" could leave
+                    # the renamed file with no data on disk - what a restore exists to prevent.
+                    with open(tmp, "wb") as _fh:
+                        _fh.write(data)
+                        _fh.flush()
+                        os.fsync(_fh.fileno())
                     os.replace(tmp, tp)
                 except Exception:
                     # v1.1.56: a failed write used to leave the half-written temp
@@ -29310,8 +30317,9 @@ class DeskpilotApp:
         Posted, never applied inline - self.chats is main-thread-only. Best-effort:
         a failure here must not change the command's result."""
         try:
-            if self._agent_ctx() is not None:
+            if self._agent_ctx() is not None or getattr(_agent_state(), "reviewing", False):  # N2 mark
                 return      # Batch B: an agent's shell ran in its workspace, not the lead's turn
+                            # v1.2.166 (N2): nor did a reviewer's, in its throwaway copy
             cid = self._run_chat_id or ""
             if not cid:
                 return                       # no chat context (e.g. a direct tool call)
@@ -29335,8 +30343,8 @@ class DeskpilotApp:
                 if isinstance(t, dict) and t.get("turn_id") == turn_id:
                     t["shell"] = 1
                     return
-            if len(turns) >= CHECKPOINT_MAX_TURNS:
-                return
+            while len(turns) >= CHECKPOINT_MAX_TURNS:      # v1.2.165: oldest goes, see above
+                turns.pop(0)
             turns.append({"turn_id": turn_id,
                           "ts": datetime.now().isoformat(timespec="seconds"),
                           "files": [], "shell": 1})
@@ -29904,10 +30912,6 @@ class DeskpilotApp:
                 return (f"ERROR: File not found: {p} - edit_local_file never creates "
                         f"files; use write_local_file for that.")
             data = p.read_bytes()
-            if len(data) > EDIT_FILE_MAX:
-                return (f"ERROR: {p.name} is {len(data)} bytes, over the "
-                        f"{EDIT_FILE_MAX}-byte edit limit; split the work into smaller edits "
-                        f"via run_javascript.")
             if b"\x00" in data[:1024]:
                 return (f"ERROR: {p.name} appears to be a binary file. "
                         f"Only text files are supported.")
@@ -29921,8 +30925,11 @@ class DeskpilotApp:
         except Exception as e:
             return f"ERROR: Failed to read file for editing: {e}"
 
-        crlf = "\r\n" in raw_text
-        text = raw_text.replace("\r\n", "\n") if crlf else raw_text
+        # v1.2.161: the DOMINANT ending, as the docstring always said. "Any CRLF at all"
+        # turned a mostly-LF file with one stray CRLF line into an all-CRLF file.
+        _n_crlf = raw_text.count("\r\n")
+        crlf = _n_crlf > 0 and _n_crlf >= raw_text.count("\n") - _n_crlf
+        text = raw_text.replace("\r\n", "\n")
 
         # ── validate ALL edits first, sequentially against a simulation
         # copy so dependent edits (later edits matching earlier edits' output)
@@ -29939,6 +30946,11 @@ class DeskpilotApp:
             if not isinstance(old, str) or not isinstance(new, str):
                 failures.append(f"edit #{i}: old_text/new_text must be strings")
                 continue
+            # v1.2.161: matched against the LF-normalised text, so normalise the edit too.
+            # read_local_file returns a CRLF file's raw "\r\n", and a model that copied
+            # old_text from it exactly got "found 0 time(s)" every time.
+            old = old.replace("\r\n", "\n")
+            new = new.replace("\r\n", "\n")
             if old == "":
                 failures.append(f"edit #{i}: old_text is empty (would match everywhere)")
                 continue
@@ -29969,7 +30981,7 @@ class DeskpilotApp:
 
         self._checkpoint_before_write(p)      # v1.1.45: snapshot BEFORE mutating
         try:
-            _atomic_write(p, out)
+            _atomic_write(p, out, keep_bak=False)   # checkpoint holds the old bytes
         except PermissionError as e:
             return f"ERROR: Access denied (blocked path): {e}"
         except Exception as e:
@@ -30018,9 +31030,9 @@ class DeskpilotApp:
             # or the new ones. (b) the per-path lock, which stops two concurrent
             # writers of the same path racing on the swap. _atomic_write encodes
             # to BYTES itself, so invariant #11 (no newline translation) holds.
-            # The .bak it also writes is redundant with the checkpoint snapshot,
-            # but harmless and consistent with edit_local_file.
-            _atomic_write(p, body)
+            # v1.2.161: no sibling .bak - the checkpoint snapshot above already
+            # holds the previous bytes, and a .bak in the user's folder is clutter.
+            _atomic_write(p, body, keep_bak=False)  # checkpoint holds the old bytes
         except PermissionError as e:
             return f"ERROR: Access denied (blocked path): {e}"
         except Exception as e:
@@ -30433,13 +31445,16 @@ class DeskpilotApp:
         top = project_key(topic) or _note_slug_from_fact(body)
         sib = root / "history" / f"{top}.md"
         rel = f"history/{top}.md"
-        idx_path = project_memory_path(key)
+        # v1.2.165: the FOLDER name (_canon), not its slug: 'freecad_bridge' slugs to
+        # 'freecad-bridge', a folder that does not exist - the duplicate check found nothing and
+        # the MEMORY.md pointer was never written for such projects.
+        idx_path = project_memory_path(_canon)
 
         # B1 + B2: look before writing. A hit in the file we would write to is the
         # idempotence case (say so, change nothing). A hit elsewhere means the fact already
         # has a home, and the answer is to point at it, not to copy it.
         try:
-            hits = memory_note_search(key, body)
+            hits = memory_note_search(_canon, body)
         except Exception:
             hits = []
         for rel_hit, line_no, score in hits:
@@ -30758,6 +31773,10 @@ class DeskpilotApp:
         _own_cid = self._run_chat_id or self.current_chat_id
         self._post(lambda c=canonical, o=(old if renamed else ""), k=_own_cid:
                    self._set_active_project(c, o, chat_id=k))
+        # v1.2.165: memory_note / delegate_task later in THIS turn read _run_project, which was
+        # captured at turn start - they said "no active project" until the next turn.
+        if _own_cid and _own_cid == self._run_chat_id:
+            self._run_project = canonical
 
         bits = [f"Active project: {canonical}"]
         if renamed:
@@ -32853,7 +33872,7 @@ class DeskpilotApp:
             e = tk.Entry(_rowf or inner, width=44, bg=COL["bg_deep"], fg=COL["text"],
                          insertbackground=COL["text"], relief="flat",
                          show="*" if key in ("api_key", "exa_api_key", "firecrawl_api_key", "expert_api_key") else "")
-            e.insert(0, self.settings.get(key, ""))
+            e.insert(0, _tk_entry_text(key, self.settings))   # v1.2.171
             if _rowf is None:
                 e.grid(row=i, column=1, sticky="ew", pady=6, padx=(0, 8))
             entries[key] = e
@@ -33320,13 +34339,13 @@ class DeskpilotApp:
             # UI Font Size: numeric, clamped to 8..20 (invalid input -> default)
             try:
                 fs = int(float(self.settings.get("ui_font_size", FONT_BASE)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 fs = FONT_BASE
             self.settings["ui_font_size"] = max(8, min(20, fs))
             # Max Tokens: numeric, clamped to 0..262144 (invalid input -> server default)
             try:
                 mt = int(float(self.settings.get("max_tokens", 0)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 mt = 0
             self.settings["max_tokens"] = max(0, min(262144, mt))
             # Context window override: 0 restores auto-detection. Clamped to a
@@ -33334,33 +34353,33 @@ class DeskpilotApp:
             # therefore cannot move when compaction decides to fire.
             try:
                 cwo = int(float(str(entries["context_window_override"].get()).strip() or 0))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 cwo = 0
             self.settings["context_window_override"] = max(0, min(64_000_000, cwo))
             # Turn time limit: seconds, clamped 0..TURN_TIME_LIMIT_MAX. 0 (the default) means
             # NO LIMIT - a turn runs until it finishes or the user presses Stop.
             try:
                 tl = int(float(self.settings.get("turn_time_limit", TURN_TIME_LIMIT_DEFAULT)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 tl = TURN_TIME_LIMIT_DEFAULT
             self.settings["turn_time_limit"] = max(0, min(TURN_TIME_LIMIT_MAX, tl))
             # Handoff threshold: numeric percent, clamped to 0..100 (invalid -> default).
             try:
                 hp = int(float(self.settings.get("handoff_threshold_pct", HANDOFF_THRESHOLD_DEFAULT)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 hp = HANDOFF_THRESHOLD_DEFAULT
             self.settings["handoff_threshold_pct"] = max(0, min(100, hp))
             # Handoff re-arm margin: same clamping rule (invalid -> default).
             try:
                 hr = int(float(self.settings.get("handoff_rearm_pct", HANDOFF_REARM_PCT_DEFAULT)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 hr = HANDOFF_REARM_PCT_DEFAULT
             self.settings["handoff_rearm_pct"] = max(0, min(100, hr))
             # Compaction threshold: numeric percent, clamped to 0..95 (invalid -> default).
             # Capped at 95 so the summary call itself always fits in the remaining window.
             try:
                 ct = int(float(self.settings.get("compaction_threshold", COMPACTION_THRESHOLD_DEFAULT)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 ct = COMPACTION_THRESHOLD_DEFAULT
             self.settings["compaction_threshold"] = max(0, min(95, ct))
             # Compaction keep-recent: message count, clamped to 2..COMPACTION_KEEP_RECENT_MAX
@@ -33368,29 +34387,23 @@ class DeskpilotApp:
             # 512K window can keep a whole long agentic turn verbatim.
             try:
                 ck = int(float(self.settings.get("compaction_keep_recent", COMPACTION_KEEP_RECENT_DEFAULT)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 ck = COMPACTION_KEEP_RECENT_DEFAULT
             self.settings["compaction_keep_recent"] = max(2, min(COMPACTION_KEEP_RECENT_MAX, ck))
             # Tool-result eviction window (v1.1.75): count of newest tool results re-sent in
             # full. 0 = OFF (every result stays in the request, the pre-v1.1.75 behaviour).
             # _tool_keep_verbatim() clamps again at read time, so a hand-edited settings file
             # cannot make a request carry an unbounded window.
-            try:
-                _tk = int(float(self.settings.get("tool_keep_verbatim", TOOL_KEEP_VERBATIM_DEFAULT)))
-            except (TypeError, ValueError):
-                _tk = TOOL_KEEP_VERBATIM_DEFAULT
-            self.settings["tool_keep_verbatim"] = max(0, min(TOOL_KEEP_VERBATIM_MAX, _tk))
+            # v1.2.170: the SAME helper the app reads with, so saving here can never change what a
+            # value means (a hand-edited `true` read as the default but saved here as 1).
+            self.settings["tool_keep_verbatim"] = _tool_keep_verbatim(self.settings)
             # Tool-economy nudge interval (v1.1.75): advisory only, never ends a turn.
             # 0 = OFF. Same clamp-again-at-read-time rule.
-            try:
-                _tn = int(float(self.settings.get("tool_nudge_every", TOOL_NUDGE_EVERY_DEFAULT)))
-            except (TypeError, ValueError):
-                _tn = TOOL_NUDGE_EVERY_DEFAULT
-            self.settings["tool_nudge_every"] = max(0, min(TOOL_NUDGE_EVERY_MAX, _tn))
+            self.settings["tool_nudge_every"] = _tool_nudge_every(self.settings)   # v1.2.170
             # Chat render window: message count, clamped to 0..2000 (invalid -> default).
             try:
                 _rw = int(float(self.settings.get("chat_render_window", CHAT_RENDER_WINDOW_DEFAULT)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 _rw = CHAT_RENDER_WINDOW_DEFAULT
             self.settings["chat_render_window"] = max(0, min(2000, _rw))
             # Project memory index budget: same clamp shape as the ledger, and 0 = OFF.
@@ -33399,7 +34412,7 @@ class DeskpilotApp:
             try:
                 _pm = int(float(self.settings.get("project_memory_chars",
                                                   PROJECT_MEMORY_DEFAULT)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 _pm = PROJECT_MEMORY_DEFAULT
             self.settings["project_memory_chars"] = max(0, min(PROJECT_MEMORY_MAX, _pm))
             # Sampling: coerce + clamp each field; blank/garbage -> "" (key omitted from requests).
@@ -34626,8 +35639,13 @@ class DeskpilotApp:
             self._agent_reap_all("", "the app closed")   # agent-team Batch B
         except Exception:
             pass
+        # v1.2.165: BOTH saves always run (an `and` skipped the chats when settings failed), and
+        # the instance lock is held until they are done - released first, a quick relaunch
+        # could start a second copy while this one was still writing the same files.
+        _ok_settings = save_settings(self.settings)
+        _ok_chats = save_chats(self.chats)
         _release_instance_lock(SETTINGS_FILE.parent)   # drop our lock (no-op in --multi / tests)
-        if not (save_settings(self.settings) and save_chats(self.chats)):
+        if not (_ok_settings and _ok_chats):
             try:
                 # Owned via _dlg_parent: root is still alive here (it is destroyed just
                 # below), so this dialog CAN be owned. Unparented it could sit behind the
@@ -34709,10 +35727,28 @@ def _pid_alive(pid: int) -> bool:
     that still has open handles reports a real exit code -> dead), plus an
     image-name check (python / deskpilot / same exe name) guarding against
     PID reuse by an unrelated process.
-    Non-Windows or any failure -> False, so stale locks are always taken over
-    and the user can never be locked out."""
+    POSIX: os.kill(pid, 0) plus a /proc cmdline check (v1.2.161). Any failure
+    -> False, so stale locks are always taken over and the user can never be
+    locked out."""
     if pid <= 0:
         return False
+    if os.name != "nt":
+        # v1.2.161: this used to fall through to ctypes.windll, raise, and return False -
+        # so on Linux every lock looked stale and a second instance took over the same
+        # profile, the two then overwriting each other's chats file.
+        try:
+            os.kill(pid, 0)                  # signal 0: existence check, sends nothing
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True                      # exists, owned by someone else
+        except OSError:
+            return False
+        try:                                 # PID reuse guard, as the Windows branch has
+            cmd = Path("/proc/%d/cmdline" % pid).read_bytes().lower()
+            return b"python" in cmd or b"deskpilot" in cmd or b"web_main" in cmd
+        except OSError:
+            return True                      # no /proc (macOS): assume live, like Windows
     try:
         k32 = ctypes.windll.kernel32
         k32.OpenProcess.restype = ctypes.c_void_p   # 64-bit handles must not truncate
@@ -34890,6 +35926,11 @@ def _run_settings_window_child(data_dir: Path) -> int:
             target = argv[i + 1]
             break
     path = Path(target) if target else SETTINGS_FILE
+    if target:
+        # v1.2.165: the prompt file lives beside the settings file it was handed. Run from source
+        # (Linux), main() resolved the Tk profile, so the Prompt tab edited the wrong SYSTEMPROMPT.md.
+        global DATA_DIR
+        DATA_DIR = path.parent
     try:
         for d in _settings_child_paths():
             if (Path(d) / "settings_window.py").is_file() and d not in sys.path:
