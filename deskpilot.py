@@ -101,6 +101,7 @@ import urllib.parse
 import urllib.request
 import signal
 import stat
+import unicodedata
 import uuid
 import webbrowser
 import xml.etree.ElementTree as ET
@@ -1576,7 +1577,7 @@ class MCPClient:
 # ════════════════════════════════════════════════════════════════════════════
 
 APP_NAME   = "Deskpilot"
-VERSION    = "1.2.175"
+VERSION    = "1.2.179"
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
 # the wire as the HTTP User-Agent ("Deskpilot/1.2.26") and in the MCP handshake's
 # clientInfo.version, so overloading it to label a fork would corrupt both.
@@ -3884,6 +3885,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "agent_review":      True,
     "agent_review_consultant": True,
     "agent_review_shell": True,      # v1.2.165: reviewers run commands in a throwaway copy
+    # v1.2.177: the same two reviewers check the MAIN model's own edits after each turn that
+    # changed files (separate switches from the agent reviews above).
+    "main_review":            True,
+    "main_review_rounds":     2,     # reviews per message from the user (1-10)
+    "main_review_send":       True,  # hand findings to the assistant (it may wake to fix them)
+    "main_review_consultant": True,  # SENDS THE CHANGED CODE to the consultant's provider
+    "main_review_shell":      True,  # reviewers may run commands in a throwaway copy
     "tts_enabled":       False,
     "tool_permissions":  dict(DEFAULT_PERMS),
     # B3: pre-approved `project::command-prefix` pairs for run_shell / run_background. EMPTY
@@ -5561,6 +5569,34 @@ def _searxng_base_url(settings: Dict[str, Any]) -> str:
 _PERM_OFF_WORDS = ("false", "no", "off", "0", "never", "deny", "denied", "disabled", "none")
 
 
+def _perm_text(raw: Any) -> str:
+    """v1.2.178: a permission name or level as it was MEANT, with every invisible character
+    removed wherever it sits: whitespace (NBSP included) and every Unicode "format" character
+    (category Cf - byte-order mark, zero-width space/joiners, word joiner, left-to-right and other
+    direction marks, soft hyphen). v1.2.176 removed a fixed list of six from names only, so a
+    left-to-right mark in a name still missed the real tool (which then fell back to its default,
+    "always" for 26 of 41), and any of them in a VALUE turned "off" into "ask". Neither a tool name
+    nor a level ever contains a space, so removing them all changes no real setting."""
+    return "".join(ch for ch in str(raw) if not ch.isspace() and unicodedata.category(ch) != "Cf")
+
+
+def _clean_perm_key(raw: Any) -> str:
+    """v1.2.176: a hand-edited tool name with stray spaces or invisible characters is read as the
+    name it was meant to be (see _perm_text). v1.2.178: a name made of nothing else is "" - it
+    names no tool, and normalise_perm_map drops it."""
+    return _perm_text(raw)
+
+
+def _perm_level_readable(v: Any) -> bool:
+    """v1.2.176: True when a stored level SAYS something: always/ask/off in any case or spacing,
+    an off-word, False or 0. "true", null and junk are not readable - normalise_perm_level turns
+    them into "ask", which is a valid level, so the result alone cannot tell junk apart."""
+    if isinstance(v, str):
+        w = _perm_text(v).lower()                  # v1.2.178: invisible characters too
+        return w in PERM_CYCLE or w in _PERM_OFF_WORDS
+    return v is False or (isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0)
+
+
 def normalise_perm_level(v: Any, default: str) -> str:
     """v1.2.173: one stored permission level, read FAIL-CLOSED (owner's 1.2.172 test).
 
@@ -5570,7 +5606,7 @@ def normalise_perm_level(v: Any, default: str) -> str:
     anything else unreadable (true, null, junk) is "ask" where the default is "always", else the
     default - an unreadable value can never grant more than "ask"."""
     if isinstance(v, str):
-        w = v.strip().lower()
+        w = _perm_text(v).lower()                  # v1.2.178: "off" + a zero-width space is off
         if w in PERM_CYCLE:
             return w
         if w in _PERM_OFF_WORDS:
@@ -5584,9 +5620,40 @@ def normalise_perm_level(v: Any, default: str) -> str:
 
 def normalise_perm_map(m: dict) -> Dict[str, str]:
     """Every entry of a {tool: level} map through normalise_perm_level. A tool the app does not
-    know (an MCP tool) has default "ask" - what every reader assumes for it."""
-    return {str(k): normalise_perm_level(v, DEFAULT_PERMS.get(str(k), "ask"))
-            for k, v in m.items()}
+    know (an MCP tool) has default "ask" - what every reader assumes for it.
+
+    v1.2.176: the KEY is normalised too (stripped). A hand-edited "fetch_url " - one trailing
+    space - used to survive as a separate key, so the level landed under a name nothing reads,
+    and the fill loop then restored the REAL fetch_url to its default "always". The user meant
+    off and got always: the same fail-open the value fix removed, still reachable through the
+    key. Spaces and invisible characters are removed; a name that is not exactly a built-in tool
+    is then matched to one ignoring case. An exact name (an MCP tool) is never changed."""
+    # v1.2.176: keys are matched against the tools the app KNOWS, so a hand-edited near-miss
+    # ("fetch_url ", "Fetch_Url", a BOM or a zero-width space - see _clean_perm_key) resolves to the real tool instead
+    # of landing under a name nothing reads - which used to let the fill loop restore that tool
+    # to its default "always". Exact names are tried first so MCP tool names stay case-sensitive.
+    # An entry that matches nothing keeps its stripped name (still "ask"), never silently lost.
+    #
+    # COLLISION: two keys that resolve to one tool are no longer last-writer-wins. The STRICTER
+    # level wins, because a duplicate is a hand-editing accident and the safe reading of an
+    # accident is the one that grants least. Without this, {"run_shell": "off", "run_shell ":
+    # "always"} loaded as "always" and the user's "off" disappeared with no warning.
+    rank = {"off": 0, "ask": 1, "always": 2}
+    out: Dict[str, str] = {}
+    for k, v in m.items():
+        key = _clean_perm_key(k)
+        if not key:
+            continue                    # v1.2.178: only invisible characters - names no tool
+        if key not in DEFAULT_PERMS:
+            folded = key.casefold()
+            match = next((n for n in DEFAULT_PERMS if n.casefold() == folded), None)
+            if match:
+                key = match
+        lvl = normalise_perm_level(v, DEFAULT_PERMS.get(key, "ask"))
+        prev = out.get(key)
+        if prev is None or rank.get(lvl, 1) < rank.get(prev, 1):
+            out[key] = lvl
+    return out
 
 
 def _normalise_perm_snapshots(s: Dict[str, Any]) -> None:
@@ -5599,7 +5666,12 @@ def _normalise_perm_snapshots(s: Dict[str, Any]) -> None:
     writes them straight back."""
     if "tools_off_snapshot" in s:
         snap = s["tools_off_snapshot"]
-        if isinstance(snap, dict) and snap:
+        # v1.2.176: a snapshot is kept only when at least one entry holds a READABLE level.
+        # Junk levels normalise to "ask", a valid level, so the check must look at the raw
+        # values: {"made_up": "junk"} or {"run_shell": "true"} painted "Tools off" checked,
+        # and unchecking it wrote that map over the user's tuned levels. Entries are not
+        # filtered by tool name: web_main writes MCP tools into this map on purpose.
+        if isinstance(snap, dict) and any(_perm_level_readable(v) for v in snap.values()):
             s["tools_off_snapshot"] = normalise_perm_map(snap)
         else:
             s.pop("tools_off_snapshot")
@@ -5607,8 +5679,11 @@ def _normalise_perm_snapshots(s: Dict[str, Any]) -> None:
         if key in s:
             g = s[key]
             if isinstance(g, dict):
+                # v1.2.178: a group whose levels are ALL unreadable is dropped, the same rule as
+                # tools_off_snapshot: kept, it would restore "ask" over the user's tuned levels
                 s[key] = {str(n): normalise_perm_map(m) for n, m in g.items()
-                          if isinstance(m, dict)}
+                          if isinstance(m, dict) and
+                          any(_perm_level_readable(v) for v in m.values())}
             else:
                 s.pop(key)
 
@@ -5683,10 +5758,30 @@ def load_settings() -> Dict[str, Any]:
     raw_tp = s.get("tool_permissions")
     if isinstance(raw_tp, dict):
         tp = normalise_perm_map(raw_tp)         # v1.2.173: every tool, MCP ones included
-    elif isinstance(raw_tp, str) and raw_tp in PERM_CYCLE:
-        tp = {name: raw_tp for name in DEFAULT_PERMS}
+    elif isinstance(raw_tp, str) and _perm_text(raw_tp).lower() in PERM_CYCLE:
+        # v1.2.176: the whole-map shorthand used to be tested case-sensitively and without
+        # .strip(), so "Off", " off " and "FALSE" fell through to the `else` below, which
+        # fills every tool with its OWN default - and 26 of 41 default to "always". A user
+        # writing "false"/"0"/"Off" meaning "no permissions" got the most permissive map.
+        # normalise_perm_level already handles case and spacing, so reuse it here.
+        tp = {name: _perm_text(raw_tp).lower() for name in DEFAULT_PERMS}
     elif raw_tp is False:
         tp = {name: "off" for name in DEFAULT_PERMS}   # v1.2.173: "no permissions" means off
+    elif isinstance(raw_tp, (int, float)) and not isinstance(raw_tp, bool) and raw_tp == 0:
+        tp = {name: "off" for name in DEFAULT_PERMS}   # v1.2.176: numeric 0 means off too
+    elif isinstance(raw_tp, str) and _perm_text(raw_tp).lower() in _PERM_OFF_WORDS:
+        tp = {name: "off" for name in DEFAULT_PERMS}   # v1.2.176: "false"/"no"/"0" mean off
+    elif (raw_tp is not None and not isinstance(raw_tp, str)) or \
+            (isinstance(raw_tp, str) and _perm_text(raw_tp)):
+        # v1.2.176: an unreadable whole map ("bogus", "true", True, 1, [], ["off"]) used to fall
+        # to `tp = {}`, and the fill loop then handed 26 of 41 tools "always". It now grants
+        # nothing beyond "ask" - the same rule a single unreadable tool level follows. This is
+        # logged only: it must NOT set SETTINGS_LOAD_FAILURE_NOTE, which makes every Settings
+        # reload refuse ("previous values kept") while the Settings window keeps writing the
+        # same value back. Blank and null mean "not set" and still load the defaults.
+        tp = {name: "ask" for name in DEFAULT_PERMS}
+        print(f"[{APP_NAME}] tool_permissions could not be read "
+              f"({str(raw_tp)[:40]!r}); every tool set to \"ask\"")
     else:
         tp = {}
     for name in DEFAULT_PERMS:
@@ -9849,6 +9944,9 @@ def with_team_roles(tools: List[dict], settings: Any) -> List[dict]:
                  "check_agents(review=<agent>). Do not hire a team member to review another "
                  "agent's work - that is what these are for."
                  % " and ".join("%s (%s)" % (r["name"], r["where"]) for r in revs))
+        if main_review_settings(s_)["on"]:          # v1.2.177
+            text += (" Your OWN file changes are reviewed automatically too, after each turn "
+                     "that changes files; the findings come back as [Review of your own edits].")
     if roles:
         text += ("\n\nTHE USER GAVE THESE AGENTS A ROLE:\n%s\nWhen a job fits one of these roles, "
                  "hire that agent by passing its `name`. For any other job omit `name`: an agent "
@@ -10447,6 +10545,11 @@ def review_section(results: List[dict], note: str, rnd: int,
     if kind == "report":
         lines.append("\nThe findings above are claims in the report the reviewers found false "
                      "or could not confirm. Do not pass those on as facts.")
+    elif kind == "main":                     # v1.2.177: a review of the main model's own edits
+        lines.append("\nThese findings are about YOUR OWN edits. A finding can be wrong: check "
+                     "each one against the code as it is NOW before you change anything, fix the "
+                     "real ones, and say which you rejected and why. Tell the user what you "
+                     "changed because of the review.")
     else:
         lines.append("\nYou decide: apply as is (apply_agent_changes), send the findings back to "
                      "the agent with message_agent to fix in its copy, fix them yourself after "
@@ -11521,6 +11624,452 @@ def sweep_review_scratch(max_age_s: float = REVIEW_SCRATCH_MAX_AGE_S) -> int:
                     n += 1
             except OSError:
                 pass
+    except Exception:
+        pass
+    return n
+
+
+# ---- v1.2.177: review of the MAIN model's own edits (owner, 2026-12-11) ----------------------
+# The review agents used to check only hired agents' work. The main model edits the real files
+# directly - often by writing a script and running it with run_shell - so nothing recorded what it
+# changed. Now, at the end of every turn that changed files, the changed files are frozen into a
+# review folder (before/ and after/ copies plus changes.diff) and the same two reviewers (the main
+# model and the consultant, each in its OWN conversation) check them in the background. Their
+# findings reach the main model the way agent news does: at its next step, or by waking it.
+#
+# What changed is found two ways, and both are needed:
+#   * the file tools (write/edit/apply) already snapshot each file's bytes for Revert;
+#   * everything else (a shell command, a script) is found by comparing the project folder with a
+#     per-project TEXT MIRROR, brought up to date just before the turn's first tool that can change
+#     anything. The first sync copies the project's text files; later ones copy only files whose
+#     size or time changed, so an editing turn usually pays a directory walk and nothing more.
+MAIN_REVIEW_DIR = "_main-review"          # under the Agents folder: one frozen folder per review
+MAIN_REVIEW_MIRROR_DIR = "_mirror"        # under the Agents folder: one text mirror per project
+MAIN_REVIEW_KEEP = 30                     # newest review folders kept; older ones are removed
+MAIN_REVIEW_MAX_FILES = 20000             # a project with more files (after filtering) is not mirrored
+MAIN_REVIEW_MAX_MB = 300                  # nor one whose TEXT files come to more than this
+MAIN_REVIEW_FILE_MAX_MB = 25              # a bigger file is tracked (listed) but never copied
+MAIN_REVIEW_MAX_CHANGED = 200             # files listed in one review; the rest are counted
+MAIN_REVIEW_DIFF_PROMPT_MAX = 40000       # characters of diff put in the reviewer's prompt
+MAIN_REVIEW_DELIVER_MAX = 12000           # characters of findings handed to the main model
+MAIN_REVIEW_ROUNDS_DEFAULT = 2
+MAIN_REVIEW_ROUNDS_MAX = 10
+MAIN_REVIEW_FAIL_RETRY_S = 600            # a project too big to mirror is not walked again sooner
+MAIN_REVIEW_START_GRACE_S = 120           # a slot taken but its thread not started yet (v1.2.179)
+# Tools that cannot change files: they do not trigger the mirror sync (it costs a walk).
+MAIN_REVIEW_NO_SYNC_TOOLS = frozenset(PLAN_ALLOWED_TOOLS) | frozenset(
+    {"delegate_task", "check_agents", "message_agent", "stop_agent", "ask_user_question",
+     "write_plan", "exit_plan_mode"})
+MAIN_REVIEW_BRIEF = (
+    "You are a CODE REVIEWER for DeskPilot. The main assistant has just changed some files for the "
+    "user. Your ONLY job is to find bugs in those changes and REPORT them. You never change "
+    "anything: you have read-only tools (read_local_file, search_files, list_directory), plus "
+    "run_shell in a throwaway copy when your tools list it, and you must not suggest that you made "
+    "or will make an edit.\n\n"
+    + REVIEW_SHELL_NOTE +
+    "Review the AFTER version of each file (after/<path> in your review folder - it is exactly what "
+    "the turn left). The live project may have changed since; read it for callers and context. "
+    "Check the changes against what the user asked: wrong logic, missed cases, crashes, broken "
+    "callers, security problems, and tests that do not test what they claim. Read the changed "
+    "files and the code around them before you judge; do not report style preferences as bugs.\n\n"
+    "Answer with one line per finding, in this exact shape:\n"
+    "- [bug] path/to/file.py:123 - what is wrong - a concrete case that fails\n"
+    "Under each finding, add one or two indented lines starting '  evidence:' that quote the "
+    "code you read (with its line number) or trace the path that fails. A finding with no "
+    "evidence is a guess; read more instead. Spend your tool steps on the "
+    "exact lines before you judge, not on listing folders.\n\n"
+    "Use [bug] for a real defect, [risk] for something likely to break, [nit] for a small issue. "
+    "If you find nothing, answer exactly 'NO FINDINGS' and then one line saying what you checked.")
+
+
+def main_review_settings(settings: Any) -> dict:
+    """The five main-review settings, read safely: {"on", "rounds", "send", "consultant",
+    "shell"}. A junk rounds value is the default; it is clamped to 1..MAIN_REVIEW_ROUNDS_MAX."""
+    s = settings if isinstance(settings, dict) else {}
+    raw = s.get("main_review_rounds", MAIN_REVIEW_ROUNDS_DEFAULT)
+    try:
+        if isinstance(raw, bool):
+            raise ValueError
+        n = int(float(raw))
+    except (TypeError, ValueError, OverflowError):
+        n = MAIN_REVIEW_ROUNDS_DEFAULT
+    return {"on": s.get("main_review", True) is True,
+            "rounds": max(1, min(MAIN_REVIEW_ROUNDS_MAX, n)),
+            "send": s.get("main_review_send", True) is True,
+            "consultant": s.get("main_review_consultant", True) is True,
+            "shell": s.get("main_review_shell", True) is True}
+
+
+def main_review_endpoints(settings: Any) -> Tuple[List[dict], str]:
+    """The reviewers for the main model's edits: review_endpoints, with THIS feature's consultant
+    switch in place of the agent reviews' one (the two are separate settings)."""
+    s = dict(settings) if isinstance(settings, dict) else {}
+    s["agent_review_consultant"] = main_review_settings(s)["consultant"]
+    return review_endpoints(s)
+
+
+def _mr_is_text(path: Path, size: int) -> bool:
+    """True for a file worth diffing: not over MAIN_REVIEW_FILE_MAX_MB and no NUL byte in its
+    first 8 KB. Never raises (an unreadable file is not text)."""
+    if size > MAIN_REVIEW_FILE_MAX_MB * 1e6:
+        return False
+    try:
+        with open(path, "rb") as f:
+            return b"\0" not in f.read(8192)
+    except OSError:
+        return False
+
+
+def _mr_under(path: Any, root: Any) -> bool:
+    """Is `path` the same as or inside `root` (case-insensitive, as elsewhere in this file)?"""
+    try:
+        p = os.path.normcase(str(Path(path).resolve())).lower()
+        r = os.path.normcase(str(Path(root).resolve())).lower()
+    except Exception:
+        return False
+    return p == r or p.startswith(_dir_prefix(r))
+
+
+class MainReviewMirror:
+    """The text mirror of one project folder: the tree as it was before the current turn changed it.
+
+    index: {rel: [size, mtime_ns, kind]} - kind "t" (text, copied into files/) or "b" (binary or too
+    big: tracked so a change is noticed, never copied). `pending` is the token of the turn that
+    synced last and has not been captured yet: a capture for any other token is refused, so a turn
+    can never be blamed for changes another turn made. All methods take `lock`; none raise."""
+
+    def __init__(self, root: Path, store: Path):
+        self.root = Path(root)
+        self.store = Path(store)
+        self.lock = threading.Lock()
+        self.index: Dict[str, list] = {}
+        self.loaded = False
+        self.pending = ""
+        self.error = ""
+        self.failed_t = 0.0
+
+    # ---- internals (lock held) ----
+    def _files_dir(self) -> Path:
+        return self.store / "files"
+
+    def _load(self) -> None:
+        if self.loaded:
+            return
+        self.loaded = True
+        try:
+            got = json.loads((self.store / "_index.json").read_text(encoding="utf-8"))
+            if isinstance(got, dict) and str(got.get("root") or "") == str(self.root):
+                idx = got.get("index")
+                if isinstance(idx, dict):
+                    for rel, v in idx.items():
+                        if isinstance(v, list) and len(v) == 3 and v[2] in ("t", "b"):
+                            if v[2] == "t" and not (self._files_dir() / rel).is_file():
+                                continue            # its copy is gone: sync it again
+                            self.index[str(rel)] = [int(v[0]), int(v[1]), v[2]]
+        except Exception:
+            self.index = {}
+
+    def _save(self) -> None:
+        try:
+            self.store.mkdir(parents=True, exist_ok=True)
+            tmp = self.store / ("_index.%s.tmp" % uuid.uuid4().hex[:8])
+            tmp.write_text(json.dumps({"root": str(self.root), "index": self.index}),
+                           encoding="utf-8")
+            os.replace(str(tmp), str(self.store / "_index.json"))
+        except Exception:
+            pass
+
+    def _walk(self) -> Dict[str, Path]:
+        files = _agent_walk(self.root, agent_gitignore_rules(self.root))
+        # The Agents folder is already skipped by _agent_walk; the store is skipped here as well in
+        # case it was moved somewhere else under the project. Checked once for the folder, not per
+        # file: resolving every path cost ~1 s a walk on a 1,300-file project.
+        if not _mr_under(self.store, self.root):
+            return files
+        try:
+            pre = os.path.relpath(str(self.store.resolve()), str(self.root.resolve()))
+            pre = pre.replace("\\", "/").rstrip("/").casefold() + "/"
+        except Exception:
+            return {r: p for r, p in files.items() if not _mr_under(p, self.store)}
+        return {r: p for r, p in files.items() if not (r.casefold() + "/").startswith(pre)}
+
+    # ---- the two operations ----
+    def sync(self, token: str) -> str:
+        """Bring the mirror up to the tree as it is NOW and mark `token` as the turn it is for.
+        Returns "" or why the project cannot be mirrored (then the turn falls back to the file
+        tools' own snapshots)."""
+        with self.lock:
+            if self.error and time.time() - self.failed_t < MAIN_REVIEW_FAIL_RETRY_S:
+                return self.error
+            self.error = ""
+            self.pending = ""
+            try:
+                if not self.root.is_dir():
+                    raise RuntimeError("the folder %s does not exist" % self.root)
+                if _mr_under(self.root, agent_workspace_root()):
+                    raise RuntimeError("%s is inside the Agents folder" % self.root)
+                self._load()
+                files = self._walk()
+                if len(files) > MAIN_REVIEW_MAX_FILES:
+                    raise RuntimeError("the project has %d files, over the %d-file limit for "
+                                       "tracking" % (len(files), MAIN_REVIEW_MAX_FILES))
+                fdir = self._files_dir()
+                text_total = 0
+                for rel, p in files.items():
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    old = self.index.get(rel)
+                    if old and old[0] == st.st_size and old[1] == st.st_mtime_ns:
+                        if old[2] == "t":
+                            text_total += st.st_size
+                        continue
+                    dst = fdir / rel
+                    if _mr_is_text(p, st.st_size):
+                        text_total += st.st_size
+                        if text_total > MAIN_REVIEW_MAX_MB * 1e6:
+                            raise RuntimeError("the project's text files come to over %d MB"
+                                               % MAIN_REVIEW_MAX_MB)
+                        try:
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(str(p), str(dst))
+                            self.index[rel] = [st.st_size, st.st_mtime_ns, "t"]
+                        except OSError:
+                            # one locked or unreadable file (an open database, a path too long)
+                            # must not switch tracking off for the whole project: it is tracked
+                            # without a copy, like a binary file
+                            self.index[rel] = [st.st_size, st.st_mtime_ns, "b"]
+                    else:
+                        try:
+                            if dst.is_file():
+                                dst.unlink()
+                        except OSError:
+                            pass
+                        self.index[rel] = [st.st_size, st.st_mtime_ns, "b"]
+                for rel in [r for r in self.index if r not in files]:
+                    try:
+                        (fdir / rel).unlink()
+                    except OSError:
+                        pass
+                    del self.index[rel]
+                self._save()
+                self.pending = str(token or "")
+                return ""
+            except Exception as e:                          # noqa: BLE001
+                self.error = str(e) or type(e).__name__
+                self.failed_t = time.time()
+                return self.error
+
+    def discard(self, token: str) -> None:
+        """The turn ended without wanting a review: forget that it synced."""
+        with self.lock:
+            if self.pending == str(token or ""):
+                self.pending = ""
+
+    def capture(self, token: str, dest: Path) -> Tuple[List[dict], str]:
+        """What changed since `token`'s sync, copied into dest/before and dest/after.
+        ([{"rel", "status": changed|added|deleted, "binary"}], error). The mirror itself is NOT
+        updated (the next sync does that), and a token that is not the pending one captures
+        nothing - another turn synced in between, so the difference is not this turn's."""
+        with self.lock:
+            if not token or self.pending != str(token):
+                return [], "another turn started before this one's changes were collected"
+            self.pending = ""
+            out: List[dict] = []
+            try:
+                files = self._walk()
+                fdir = self._files_dir()
+
+                def put(side: str, rel: str, src: Path) -> None:
+                    d = Path(dest) / side / rel
+                    try:
+                        d.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(str(src), str(d))
+                    except OSError:
+                        pass        # a locked file: listed, its side just is not shown
+
+                for rel, p in sorted(files.items()):
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    old = self.index.get(rel)
+                    if old and old[0] == st.st_size and old[1] == st.st_mtime_ns:
+                        continue
+                    text = _mr_is_text(p, st.st_size)
+                    if old is None:
+                        out.append({"rel": rel, "status": "added", "binary": not text})
+                        if text:
+                            put("after", rel, p)
+                        continue
+                    if old[2] == "t" and text:
+                        try:
+                            if (fdir / rel).read_bytes() == p.read_bytes():
+                                continue                # touched, not changed
+                        except OSError:
+                            pass
+                        put("before", rel, fdir / rel)
+                        put("after", rel, p)
+                        out.append({"rel": rel, "status": "changed", "binary": False})
+                    else:
+                        if old[2] == "t":
+                            put("before", rel, fdir / rel)
+                        if text:
+                            put("after", rel, p)
+                        out.append({"rel": rel, "status": "changed",
+                                    "binary": old[2] != "t" or not text})
+                for rel in sorted(r for r in self.index if r not in files):
+                    old = self.index[rel]
+                    if old[2] == "t" and (fdir / rel).is_file():
+                        put("before", rel, fdir / rel)
+                    out.append({"rel": rel, "status": "deleted", "binary": old[2] != "t"})
+                return out, ""
+            except Exception as e:                          # noqa: BLE001
+                return out, "%s: %s" % (type(e).__name__, e)
+
+    def scratch(self, dest: Path, review_dir: Path, changes: List[dict]) -> bool:
+        """A throwaway copy of the project's text as the turn left it, for a reviewer's commands:
+        the mirror (the tree before the turn), with the turn's after/ files laid over it and its
+        deleted files removed. Binary files are not in it. False when it could not be made."""
+        with self.lock:
+            try:
+                fdir = self._files_dir()
+                for rel, v in self.index.items():
+                    if v[2] != "t":
+                        continue
+                    src = fdir / rel
+                    if src.is_file():
+                        d = Path(dest) / rel
+                        d.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(str(src), str(d))
+                for c in changes:
+                    rel = c["rel"]
+                    if rel.startswith("_outside/"):
+                        continue
+                    d = Path(dest) / rel
+                    a = Path(review_dir) / "after" / rel
+                    if c["status"] == "deleted":
+                        try:
+                            d.unlink()
+                        except OSError:
+                            pass
+                    elif a.is_file():
+                        d.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(str(a), str(d))
+                return True
+            except Exception:
+                return False
+
+
+_MR_MIRRORS: Dict[str, MainReviewMirror] = {}
+_MR_GUARD = threading.Lock()
+
+
+def main_review_mirror(root: Any) -> MainReviewMirror:
+    """The one mirror object for a project folder (by its resolved, case-folded path), stored under
+    <Agents folder>/_mirror/<name>-<hash>."""
+    try:
+        rp = Path(root).resolve()
+    except Exception:
+        rp = Path(root)
+    key = os.path.normcase(str(rp)).lower()
+    store = agent_workspace_root() / MAIN_REVIEW_MIRROR_DIR / (
+        _checkpoint_component(rp.name or "root")[:40] + "-" +
+        hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:10])
+    with _MR_GUARD:
+        m = _MR_MIRRORS.get(key)
+        if m is None or m.store != store:
+            m = _MR_MIRRORS[key] = MainReviewMirror(rp, store)
+        return m
+
+
+def main_review_diff(review_dir: Path, changes: List[dict]) -> str:
+    """The unified diff of a frozen review folder (before/ vs after/). Binary and missing sides are
+    named, not diffed. Never raises."""
+    parts = []
+    for c in changes:
+        rel = c["rel"]
+        if c.get("binary"):
+            parts.append("Binary or very large file %s: %s (not shown)\n" % (c["status"], rel))
+            continue
+        b = Path(review_dir) / "before" / rel
+        a = Path(review_dir) / "after" / rel
+        try:
+            bt = b.read_bytes().decode("utf-8", "replace").splitlines() if b.is_file() else []
+            at = a.read_bytes().decode("utf-8", "replace").splitlines() if a.is_file() else []
+        except Exception as e:                              # noqa: BLE001
+            parts.append("%s: could not be read (%s)\n" % (rel, e))
+            continue
+        if c["status"] == "changed" and not b.is_file():
+            parts.append("%s changed, but its earlier version was not kept (too large or not "
+                         "readable) - review after/%s as a whole\n" % (rel, rel))
+            continue
+        try:
+            d = "\n".join(difflib.unified_diff(
+                bt, at, "a/" + rel if c["status"] != "added" else "/dev/null",
+                "b/" + rel if c["status"] != "deleted" else "/dev/null", lineterm=""))
+        except Exception as e:                              # noqa: BLE001
+            d = "%s: the diff failed (%s)" % (rel, e)
+        if d:
+            parts.append(d + "\n")
+        elif c["status"] == "changed":
+            parts.append("%s changed only in line endings, encoding or trailing bytes (no line "
+                         "differs as text)\n" % rel)
+    return "".join(parts)
+
+
+_MR_STATE_RE = re.compile(r"<!-- deskpilot-review: (IN PROGRESS|WAITING) pid=(\d+) -->")
+_MR_OLD_STATE_RE = re.compile(r"^# Review \(round (\d+)\) - (IN PROGRESS|WAITING)\s*$", re.M)
+
+
+def main_review_interrupted_text(rnd: Any, why: str) -> str:
+    return ("# Review (round %s) - INTERRUPTED\n\n%s\nNothing was reviewed: this is NOT a clean "
+            "review. The changed files are still in this folder (before/, after/, changes.diff).\n"
+            % (rnd, why))
+
+
+def main_review_mark_interrupted(base: Optional[Path] = None) -> int:
+    """v1.2.179: a review.md still saying IN PROGRESS or WAITING that another DeskPilot process
+    wrote (the app was closed or killed before it finished) is rewritten as INTERRUPTED. It used to
+    promise a result forever (owner's 1.2.178 test, P4). Returns how many. Never raises."""
+    n = 0
+    try:
+        base = base or (agent_workspace_root() / MAIN_REVIEW_DIR)
+        for d in base.iterdir():
+            f = d / "review.md"
+            try:
+                head = f.read_text(encoding="utf-8", errors="replace")[:4000]
+            except OSError:
+                continue
+            m = _MR_STATE_RE.search(head)
+            if m and int(m.group(2)) == os.getpid():
+                continue                                  # ours: still running or waiting
+            old = _MR_OLD_STATE_RE.search(head)
+            if not m and not old:
+                continue
+            rnd = old.group(1) if old else "?"
+            try:
+                f.write_text(main_review_interrupted_text(
+                    rnd, "DeskPilot was closed before this review finished."), encoding="utf-8")
+                n += 1
+            except OSError:
+                pass
+    except Exception:
+        pass
+    return n
+
+
+def main_review_prune(keep: int = MAIN_REVIEW_KEEP) -> int:
+    """Remove all but the newest `keep` review folders. Returns how many went. Never raises."""
+    n = 0
+    try:
+        base = agent_workspace_root() / MAIN_REVIEW_DIR
+        dirs = sorted((d for d in base.iterdir() if d.is_dir()),
+                      key=lambda d: d.stat().st_mtime, reverse=True)
+        for d in dirs[keep:]:
+            shutil.rmtree(str(d), ignore_errors=True)
+            n += 1
     except Exception:
         pass
     return n
@@ -17964,7 +18513,8 @@ class DeskpilotApp:
 
     # ── Context compaction (C2/C3): in-place summarization ───────────────────────
     def _maybe_compact_context(self, chat_id: str, used: int, total: int,
-                               messages: Optional[List[dict]] = None) -> bool:
+                               messages: Optional[List[dict]] = None, force: bool = False,
+                               why: Optional[dict] = None) -> bool:
         """Summarize the older part of this chat IN PLACE so the turn can keep going.
 
         Called from the worker at a step boundary, BEFORE the mid-turn handoff gate. When
@@ -17992,20 +18542,26 @@ class DeskpilotApp:
         self.chats directly (invariant #4). The persist callback reads chat["messages"] LIVE at
         drain time, so it saves the full local list including any tool results appended after
         compaction; the queued note is posted AFTER it and renders once the record is current."""
-        if self._closed or self._stop_event.is_set():
+        # v1.2.179: force=True is the "Compact now" button (owner, NEXT_UP #1): the same
+        # compaction, run on request - no threshold, window or setting gate. `why` receives the
+        # reason when it declines, so the button can say why nothing happened.
+        why = why if why is not None else {}
+        if self._closed or (self._stop_event.is_set() and not force):
             return False
-        try:
-            threshold = int(float(self.settings.get("compaction_threshold", COMPACTION_THRESHOLD_DEFAULT)))
-        except (TypeError, ValueError, OverflowError):
-            threshold = COMPACTION_THRESHOLD_DEFAULT
-        if threshold <= 0:
-            return False                       # feature explicitly off (Settings -> Compaction threshold % = 0)
-        if total <= 0 or used <= 0:
-            return False                       # no measurable window to gate on (budget ladder owns that path)
-        if (used / total) * 100.0 < float(threshold):
-            return False                       # not yet at the compaction threshold
+        if not force:
+            try:
+                threshold = int(float(self.settings.get("compaction_threshold", COMPACTION_THRESHOLD_DEFAULT)))
+            except (TypeError, ValueError, OverflowError):
+                threshold = COMPACTION_THRESHOLD_DEFAULT
+            if threshold <= 0:
+                return False                       # feature explicitly off (Settings -> Compaction threshold % = 0)
+            if total <= 0 or used <= 0:
+                return False                       # no measurable window to gate on (budget ladder owns that path)
+            if (used / total) * 100.0 < float(threshold):
+                return False                       # not yet at the compaction threshold
         chat = self.chats["chats"].get(chat_id)
         if not chat:
+            why["why"] = "the chat was not found"
             return False
         if messages is None:                     # defensive default; the agentic loop always passes its local list
             messages = chat.get("messages") or []
@@ -18039,6 +18595,8 @@ class DeskpilotApp:
             keep_recent = _frac_cap
         split = _compaction_split_index(messages, keep_recent)
         if split < COMPACTION_MIN_OLD:
+            why["why"] = ("this chat is too short to compact - the most recent messages are always "
+                          "kept word for word, and too few older ones are left to summarize")
             return False                       # not enough old messages to be worth compacting
         # v1.2.50 (M3): and not enough CONTENT in them. Without this, four one-line messages
         # sitting before a huge recent tool dump would still trigger a summariser call that
@@ -18046,6 +18604,8 @@ class DeskpilotApp:
         _old_chars = sum(len(str(m.get("content") or ""))
                          for m in messages[:split] if isinstance(m, dict))
         if _old_chars < COMPACTION_MIN_OLD_CHARS:
+            why["why"] = ("the older messages hold too little text to be worth summarizing - the "
+                          "context is mostly the recent messages, which are always kept")
             return False
         old_msgs = list(messages[:split])
         recent_msgs = list(messages[split:])
@@ -18063,7 +18623,11 @@ class DeskpilotApp:
         _prior_ids = {id(m) for m in prior_summaries}
         new_msgs = [m for m in old_msgs if id(m) not in _prior_ids]
         summary_text = self._generate_compaction_summary(new_msgs, chat)
+        if force and (self._stop_event.is_set() or self._closed):
+            why["why"] = "stopped - nothing was changed"
+            return False                       # v1.2.179: Stop during "Compact now" discards it
         if not summary_text and not prior_summaries:
+            why["why"] = "no summary could be produced"
             return False                       # nothing usable produced -> let the handoff gate handle it
         if prior_summaries:
             # Newest prior summary first inside the block, so the most recent material
@@ -18163,10 +18727,95 @@ class DeskpilotApp:
             _mirror = _mirror[:_cut + 1].rstrip() + _note
         _ledger_append(chat_id, _mirror,
                        tags=[f"compaction{compaction_number}", "auto"], source="compaction")
-        self._post(lambda n=len(old_msgs), k=compaction_number:
-                   self.render_note(f"\U0001F4E6 Context compacted - {n} earlier messages summarized "
-                                    f"(compaction {k}); continuing…"))
+        why["folded"], why["number"] = len(old_msgs), compaction_number
+        if not force:                          # "Compact now" says its own (with the sizes)
+            self._post(lambda n=len(old_msgs), k=compaction_number:
+                       self.render_note(f"\U0001F4E6 Context compacted - {n} earlier messages summarized "
+                                        f"(compaction {k}); continuing…"))
         return True
+
+    # ── v1.2.179: "Compact now" (the Context tab's button) ─────────────────────
+    def compact_now_clicked(self) -> dict:
+        """MAIN THREAD. Compact the open chat right now, whatever the gauge says (owner, NEXT_UP
+        #1). The same _maybe_compact_context as the automatic one (force=True), run on its own
+        thread. _busy is held meanwhile, so nothing can send, revert, wake or switch the turn
+        machinery under it; Stop discards the result. Returns {"ok", "msg"}."""
+        cid = self.current_chat_id
+        if self._closed:
+            return {"ok": False, "msg": ""}
+        if self._busy:
+            msg = "Wait for the assistant to finish (or press Stop) before compacting."
+            self._set_status(msg)
+            return {"ok": False, "msg": msg}
+        chat = self.chats["chats"].get(cid) if cid else None
+        msgs = list((chat or {}).get("messages") or [])
+        if not msgs:
+            msg = "This chat has nothing to compact yet."
+            self._set_status(msg)
+            return {"ok": False, "msg": msg}
+        try:
+            before = int(_outgoing_prompt_tokens(msgs, self.settings) or 0)
+        except Exception:
+            before = 0
+        self._busy = True
+        self._compacting = cid
+        self._stop_event.clear()
+        self._set_status("\U0001F4E6 Compacting this chat… (Stop cancels)")
+        if hasattr(self, "_chrome_dirty"):
+            self._chrome_dirty = True
+        why: dict = {}
+
+        def work() -> None:
+            ok = False
+            try:
+                ok = bool(self._maybe_compact_context(cid, 0, 0, msgs, force=True, why=why))
+            except Exception as e:                              # noqa: BLE001
+                traceback.print_exc()
+                why["why"] = "%s: %s" % (type(e).__name__, str(e)[:200])
+            try:
+                after = int(_outgoing_prompt_tokens(msgs, self.settings) or 0) if ok else before
+            except Exception:
+                after = before
+            self._post(lambda: self._compact_now_done(cid, ok, before, after, why))
+        try:
+            threading.Thread(target=work, name="compact-now", daemon=True).start()
+        except Exception as e:                                  # noqa: BLE001
+            self._compact_now_done(cid, False, before, before,
+                                   {"why": "%s: %s" % (type(e).__name__, e)})
+            return {"ok": False, "msg": str(e)}
+        return {"ok": True, "msg": ""}
+
+    def _compact_now_done(self, cid: str, ok: bool, before: int, after: int, why: dict) -> None:
+        """MAIN THREAD. Release the app and say what happened (sizes are char/4 estimates of the
+        chat's messages, the same figure the gauge shows before the next request measures it)."""
+        self._busy = False
+        self._compacting = None
+        self._stop_event.clear()
+        try:
+            self._flush_pending_client_invalidate()
+        except Exception:
+            pass
+        if ok:
+            text = ("\U0001F4E6 Compacted now - %d earlier messages summarized (compaction %s): "
+                    "messages ~%s \u2192 ~%s tokens. The originals stay readable in this chat's "
+                    "archive." % (why.get("folded", 0), why.get("number", "?"),
+                                  "{:,}".format(before), "{:,}".format(after)))
+            if self.current_chat_id == cid:
+                self._ctx_used = 0             # the old server figure is stale; re-estimate
+        else:
+            text = "\U0001F4E6 Not compacted - %s." % (why.get("why") or "nothing to do")
+        if self.current_chat_id == cid and not self._closed:
+            try:
+                self.render_note(text)
+            except Exception:
+                pass
+        self._set_status(text.split(" The originals")[0][:200])
+        try:
+            self._update_ctx_usage_label()
+        except Exception:
+            pass
+        if hasattr(self, "_chrome_dirty"):
+            self._chrome_dirty = True
 
     def _generate_compaction_summary(self, old_messages: List[dict], chat: dict) -> str:
         """Produce the summary text for a compaction (C3).
@@ -21470,13 +22119,7 @@ class DeskpilotApp:
             return
         self._pending_client_invalidate.clear()
         with self._clients_lock:
-            clients = list(self._clients.values())
-            self._clients.clear()
-        for c in clients:
-            try:
-                c.close()
-            except Exception:
-                pass
+            self._clients.clear()       # v1.2.179: retired, not closed - see _invalidate_clients
 
     def _finish_turn_ui(self, status: Optional[str] = None) -> None:
         """End a turn: persist history, release _busy, restore the Send button.
@@ -21930,14 +22573,14 @@ class DeskpilotApp:
         if self._busy:
             self._pending_client_invalidate.set()
             return
+        # v1.2.179: the old clients are dropped from the cache, NOT closed. _busy only covers the
+        # main chat's turn; reviewers, hired agents and the consultant run in the background with
+        # a client from this cache, and closing it under them failed their next request ("Cannot
+        # send a request, as the client has been closed" - a reviewer lost in the owner's 1.2.178
+        # test). Whoever still holds one finishes with it; the OpenAI client closes its own
+        # connections when it is garbage-collected (SyncHttpxClientWrapper.__del__).
         with self._clients_lock:
-            clients = list(self._clients.values())
             self._clients.clear()
-        for c in clients:
-            try:
-                c.close()
-            except Exception:
-                pass
 
     # ── ask_expert: the consultant ────────────────────────────────────
     def _expert_root(self) -> Path:
@@ -22231,6 +22874,11 @@ class DeskpilotApp:
             # cannot wedge the UI, but it would bury the real error. Never let
             # cleanup noise mask the failure that started the turn.
             try:
+                # v1.2.177: BEFORE the namespace closes - it reads this turn's checkpoints
+                self._mr_turn_end(chat_id)
+            except Exception:
+                traceback.print_exc()
+            try:
                 self._end_turn_checkpoints(chat_id)
             except Exception:
                 traceback.print_exc()
@@ -22305,6 +22953,7 @@ class DeskpilotApp:
         # including the handoff/retry paths. Pruning happens at TURN START, never at turn
         # end, so a turn that fails midway cannot delete anything.
         self._begin_turn_checkpoints(chat_id)
+        self._mr_turn_begin(chat_id, messages)      # v1.2.177: review of the main model's edits
         # ask_expert's per-turn budget resets here, not in send_message: the
         # worker is the only thing that always runs for a turn (the same reason
         # the checkpoint namespace is opened here).
@@ -24220,6 +24869,9 @@ class DeskpilotApp:
                     "%s auto-approved: prefix \u201c%s\u201d (B3 allowlist)" % (n, p)))
             except Exception:
                 pass                 # cosmetic; the approval itself already stands
+        # v1.2.177: the first tool of a turn that may change files brings the project's mirror up
+        # to date, so the review of this turn's edits has the tree as it was before them.
+        self._mr_before_change(name)
         if name.startswith("mcp_") and name not in TOOL_SCHEMAS:
             # Namespaced MCP tools are mcp_<server>_<tool>. The prefix test alone is
             # not enough: a BUILT-IN tool whose name starts with mcp_ would be routed
@@ -25691,7 +26343,10 @@ class DeskpilotApp:
         perm = (self.settings.get("tool_permissions") or {}).get("run_shell", "ask")
         if perm == "off":
             return "off", []
-        if perm == "allow":
+        # v1.2.177: the stored level is "always" (PERM_CYCLE). This compared with "allow", which no
+        # setting ever holds, so with run_shell on Always a reviewer could still run only allowlisted
+        # commands - the opposite of what Settings says. The old tests used "allow" too.
+        if perm in ("always", "allow"):
             return "allow", []
         try:
             pre = [str(x) for x in (parse_shell_allowlist(self.settings.get("shell_allowlist"))
@@ -26809,6 +27464,611 @@ class DeskpilotApp:
         return max(0, over), gone
 
     # ── D2: auto-wake an idle lead ───────────────────────────────────────────────────────
+    # ── v1.2.177: review of the MAIN model's own edits ──────────────────────────────────────
+    # Turn state is kept per WORKER THREAD (a new turn's worker can start before the old one's
+    # `finally` has run, so a single attribute could hand one turn's changes to another). The
+    # checkpoint notes are kept per (chat, turn id): the file tools run on the H5 tool thread,
+    # not on the worker.
+    def _mr_state(self) -> dict:
+        st = getattr(self, "_mr_store", None)
+        if st is None:
+            with _MR_GUARD:
+                st = getattr(self, "_mr_store", None)
+                if st is None:
+                    st = self._mr_store = {"turns": {}, "cp": {}, "rounds": {}, "inbox": {},
+                                           "lock": threading.Lock()}
+                    main_review_mark_interrupted()     # v1.2.179: left by a closed app
+        return st
+
+    def _mr_cp_note(self, cid: str, tid: str, path: str, kind: str) -> None:
+        """Called by _checkpoint_before_write: what the file tools saw before their first write
+        to `path` this turn - "new" (no file), "slot" (bytes saved), "big", or "err"."""
+        try:
+            st = self._mr_state()
+            with st["lock"]:
+                st["cp"].setdefault((cid, tid), {}).setdefault(str(path), kind)
+        except Exception:
+            pass
+
+    def _mr_turn_begin(self, chat_id: str, messages: List[dict]) -> None:
+        """WORKER, at turn start. A turn started by the user (not an automated update) starts a
+        new count of review rounds for this chat."""
+        try:
+            st = self._mr_state()
+            last = messages[-1] if messages else None
+            user = isinstance(last, dict) and last.get("role") == "user" \
+                and not last.get("teamauto")
+            with st["lock"]:
+                st["turns"][threading.get_ident()] = {
+                    "cid": str(chat_id or ""), "tok": uuid.uuid4().hex[:12], "synced": False,
+                    "mirror": None, "mirror_err": "", "t": time.time(),
+                    # the project as this turn started (a later turn may change _run_project)
+                    "project": str(getattr(self, "_run_project", "") or "")}
+                if user:
+                    st["rounds"][str(chat_id or "")] = 0
+        except Exception:
+            pass
+
+    def _mr_root(self) -> Optional[Path]:
+        """The folder whose changes are tracked: the chat's project folder (DeskPilot's own source
+        folder for DeskPilot work), else the File Workspace, else none."""
+        proj = str(getattr(self, "_run_project", "") or "")
+        try:
+            if proj:
+                d = project_dir(proj)
+                if d.is_dir():
+                    return d
+                if agent_is_self_project(proj):
+                    return Path(agent_self_source())
+            ws = str((self.settings or {}).get("file_workspace") or "").strip()
+            if ws:
+                p = Path(os.path.expanduser(ws))
+                if p.is_dir():
+                    return p
+        except Exception:
+            pass
+        return None
+
+    def _mr_before_change(self, name: str) -> None:
+        """WORKER, from _execute_tool, just before a tool that may change files runs. The first
+        such tool of a turn brings the project's mirror up to date, so the mirror holds the tree
+        as it was BEFORE this turn changed anything. Never raises, never blocks the tool."""
+        try:
+            if name in MAIN_REVIEW_NO_SYNC_TOOLS or self._agent_ctx() is not None:
+                return
+            st = self._mr_state()
+            t = st["turns"].get(threading.get_ident())
+            if not t:
+                return
+            t.setdefault("tools", set()).add(name)
+            if t["synced"]:
+                return
+            t["synced"] = True
+            if not main_review_settings(self.settings)["on"]:
+                return
+            root = self._mr_root()
+            if root is None:
+                t["mirror_err"] = ("no project folder or File Workspace is set, so changes made by "
+                                   "commands could not be tracked")
+                return
+            m = main_review_mirror(root)
+            if not (m.store / "_index.json").exists():
+                # the first sync copies the project's text files once (seconds on a big project)
+                self._post(lambda r=str(root): self._set_status(
+                    "\U0001F50D Preparing the review copy of %s (first time only)\u2026" % r))
+            err = m.sync(t["tok"])
+            if err:
+                t["mirror_err"] = "changes made by commands could not be tracked: %s" % err
+            else:
+                t["mirror"] = m
+        except Exception as e:                                  # noqa: BLE001
+            try:
+                t["mirror_err"] = "tracking failed: %s" % e     # type: ignore[index]
+            except Exception:
+                pass
+
+    def _mr_turn_end(self, chat_id: str) -> None:
+        """WORKER, in _chat_worker's finally, before the checkpoint namespace closes. Collects what
+        this turn changed into a frozen review folder and asks the main thread to start the
+        review. Never raises."""
+        try:
+            st = self._mr_state()
+            with st["lock"]:
+                t = st["turns"].pop(threading.get_ident(), None)
+            cid = str(chat_id or "")
+            tid = ""
+            try:
+                tid = self._turn_id(cid)
+            except Exception:
+                pass
+            with st["lock"]:
+                cp = st["cp"].pop((cid, tid), {}) if tid else {}
+            if not t or t["cid"] != cid or not t["synced"]:
+                return
+            m = t.get("mirror")
+            cfg = main_review_settings(self.settings)
+            # Applying an agent's work only: its own reviewers already checked those changes.
+            only_apply = (t.get("tools") or set()) <= {"apply_agent_changes"}
+            if not cfg["on"] or self._closed or only_apply:
+                if m:
+                    m.discard(t["tok"])
+                return
+            with st["lock"]:
+                done = int(st["rounds"].get(cid, 0))
+            dest = agent_workspace_root() / MAIN_REVIEW_DIR / (
+                "%s-%s-%s" % (_checkpoint_component(cid)[:24],
+                              datetime.now().strftime("%Y%m%d-%H%M%S"), t["tok"][:6]))
+            changes: List[dict] = []
+            note = t.get("mirror_err") or ""
+            if m:
+                changes, err = m.capture(t["tok"], dest)
+                if err:
+                    note = (note + "; " if note else "") + err
+            # Files the file tools changed OUTSIDE the mirrored folder (or all of them, when there
+            # is no mirror): their before-bytes come from the turn's checkpoint.
+            seen = {os.path.normcase(str((m.root / c["rel"]).resolve())).lower()
+                    for c in changes} if m else set()
+            for path, kind in sorted(cp.items()):
+                p = Path(path)
+                try:
+                    key = os.path.normcase(str(p.resolve())).lower()
+                except Exception:
+                    key = path.lower()
+                if key in seen:
+                    continue                    # the mirror already has it
+                seen.add(key)
+                if m and _mr_under(p, m.root):
+                    # inside the project but not mirrored (an ignored or excluded folder)
+                    try:
+                        rel = Path(os.path.relpath(str(p.resolve()), str(m.root.resolve()))
+                                   ).as_posix()
+                    except Exception:
+                        rel = "_outside/" + "/".join(_checkpoint_rel_parts(p))
+                else:
+                    rel = "_outside/" + "/".join(_checkpoint_rel_parts(p))
+                before = None
+                if kind == "slot":
+                    try:
+                        before = _checkpoint_slot(cid, tid, p).read_bytes()
+                    except OSError:
+                        before = None
+                try:
+                    after = p.read_bytes() if p.is_file() else None
+                except OSError:
+                    after = None
+                if kind == "slot" and before is not None and before == after:
+                    continue
+                if kind == "new" and after is None:
+                    continue
+                status = "added" if kind == "new" else ("deleted" if after is None else "changed")
+                binary = any(x is not None and (b"\0" in x[:8192] or
+                                                len(x) > MAIN_REVIEW_FILE_MAX_MB * 1e6)
+                             for x in (before, after))
+                for side, data in (("before", before), ("after", after)):
+                    if data is not None and not binary:
+                        q = dest / side / rel
+                        q.parent.mkdir(parents=True, exist_ok=True)
+                        q.write_bytes(data)
+                changes.append({"rel": rel, "status": status, "binary": binary,
+                                "path": str(p)})
+            if not changes:
+                shutil.rmtree(str(dest), ignore_errors=True)
+                return
+            if done >= cfg["rounds"]:
+                shutil.rmtree(str(dest), ignore_errors=True)
+                self._post(lambda c=cid, n=len(changes), r=cfg["rounds"]: self._mr_note(
+                    c, "\U0001F50D %d changed file(s) were not reviewed: this message already had "
+                    "%d review round(s) (Settings > Agents > Review rounds per message)." % (n, r)))
+                return
+            with st["lock"]:
+                st["rounds"][cid] = done + 1
+            rec = {"cid": cid, "tok": t["tok"], "dir": str(dest), "changes": changes,
+                   "root": str(m.root) if m else "", "note": note, "round": done + 1,
+                   "stopped": bool(self._stop_event.is_set()), "t": t["t"],
+                   "project": t.get("project") or "",
+                   "mirror": m}
+            self._post(lambda r=rec: self._mr_launch(r))
+        except Exception:
+            traceback.print_exc()
+
+    def _mr_launch(self, rec: dict) -> None:
+        """MAIN THREAD (it reads the chat). Gather what the user asked and what the assistant said,
+        then run the reviewers on their own thread."""
+        try:
+            chat = (self.chats.get("chats") or {}).get(rec["cid"])
+            msgs = list((chat or {}).get("messages") or [])
+            ask, auto, reply = "", "", ""
+            for m in reversed(msgs):
+                if not isinstance(m, dict):
+                    continue
+                c = m.get("content")
+                c = c if isinstance(c, str) else " ".join(
+                    str(x.get("text") or "") for x in (c or []) if isinstance(x, dict))
+                if m.get("role") == "assistant" and not reply and c.strip():
+                    reply = c
+                if m.get("role") == "user":
+                    if m.get("teamauto"):
+                        auto = auto or c
+                    else:
+                        ask = c
+                        break
+            rec["ask"], rec["auto"], rec["reply"] = ask, auto, reply
+            revs, rnote = main_review_endpoints(self.settings)
+            rec["revs"], rec["rnote"] = revs, rnote
+            # v1.2.178: ONE review per chat at a time. Overlapping turns used to start a review each
+            # (three at once = six reviewer sessions on the user's server, 11-15+ minutes each).
+            # A newer one now waits for the running one and starts when it finishes.
+            st = self._mr_state()
+            with st["lock"]:
+                run = st.setdefault("running", {})
+                cur = run.get(rec["cid"])
+                if self._mr_slot_busy(cur):
+                    st.setdefault("queue", {}).setdefault(rec["cid"], []).append(rec)
+                    queued = True
+                else:
+                    run[rec["cid"]] = {"tok": rec["tok"], "t": time.time(), "th": None,
+                                       "rec": rec}
+                    queued = False
+            if queued:
+                self._mr_status_file(rec, "WAITING")
+                self._mr_note(rec["cid"], "\U0001F50D The assistant's latest edits (%d file(s), "
+                              "round %d) will be reviewed when the review still running for this "
+                              "chat finishes" % (len(rec["changes"]), rec["round"]))
+                return
+            self._mr_try_start(rec)
+        except Exception:
+            traceback.print_exc()
+
+    @staticmethod
+    def _mr_slot_busy(cur: Any) -> bool:
+        """v1.2.179: a chat's review slot is taken while its review THREAD is alive - however long
+        it runs. 1.2.178 freed it after 3 hours by the clock, so a long review and the next one ran
+        together (owner's test, P3), and a review whose thread had died held it for 3 hours. A slot
+        whose thread has not been started yet is held for MAIN_REVIEW_START_GRACE_S."""
+        if not isinstance(cur, dict):
+            return False
+        th = cur.get("th")
+        if th is not None:
+            return th.is_alive()
+        return time.time() - float(cur.get("t") or 0) < MAIN_REVIEW_START_GRACE_S
+
+    def _mr_try_start(self, rec: dict) -> bool:
+        """MAIN THREAD. Start `rec` (its slot is already taken). If it cannot start, review.md and
+        the chat say so, the slot is freed and the next waiting review is tried (owner's 1.2.178
+        test, P2: a failed start left WAITING forever and the chat blocked)."""
+        try:
+            self._mr_start(rec)
+            return True
+        except Exception as e:                                   # noqa: BLE001
+            traceback.print_exc()
+            why = "%s: %s" % (type(e).__name__, str(e)[:200])
+            self._mr_status_file(rec, "NOT STARTED", why)
+            try:
+                self._mr_note(rec["cid"], "\U0001F50D The review of the assistant's edits (round "
+                              "%s) could not start - %s" % (rec.get("round", "?"), why))
+            except Exception:
+                pass
+            self._mr_next(rec["cid"], rec["tok"])
+            return False
+
+    def _mr_on_close(self) -> None:
+        """v1.2.179: on close, every running or waiting review's review.md says INTERRUPTED (their
+        threads die with the app; it used to say IN PROGRESS forever - P4). Never raises."""
+        try:
+            st = self._mr_state()
+            with st["lock"]:
+                recs = [c.get("rec") for c in (st.get("running") or {}).values()
+                        if isinstance(c, dict)]
+                for q in (st.get("queue") or {}).values():
+                    recs.extend(q)
+                    q.clear()
+            for r in recs:
+                if isinstance(r, dict):
+                    self._mr_status_file(r, "INTERRUPTED")
+        except Exception:
+            traceback.print_exc()
+
+    def _mr_status_file(self, rec: dict, state: str, detail: str = "") -> None:
+        """v1.2.178: review.md says the review is under way (or waiting) until the findings replace
+        it. Before this, a running review left no review.md at all, and the assistant took
+        "still running" for "lost" (owner's 1.2.177 test). Never raises."""
+        try:
+            d = Path(rec["dir"])
+            d.mkdir(parents=True, exist_ok=True)
+            who = " and ".join(r["name"] for r in (rec.get("revs") or [])) or "the reviewers"
+            final = {"SKIPPED": "Automatic review of the assistant's edits was turned off before "
+                                "this review started.",
+                     "NOT STARTED": "The review could not start: %s" % (detail or "unknown error"),
+                     "INTERRUPTED": "DeskPilot was closed before this review finished."}
+            if state in final:                         # v1.2.179: it will never run - say so
+                (d / "review.md").write_text(main_review_interrupted_text(
+                    rec.get("round", "?"), final[state]).replace(
+                        "- INTERRUPTED", "- " + state, 1), encoding="utf-8")
+                return
+            if state == "WAITING":
+                why = ("Waiting: another review of this chat is still running. This one starts "
+                       "when it finishes.")
+            else:
+                why = ("Started %s by %s. Reviewers read the code and may run tests, so this can "
+                       "take many minutes." % (datetime.now().strftime("%H:%M:%S"), who))
+            (d / "review.md").write_text(
+                "# Review (round %d) - %s\n\n%s\nThis file is replaced by the findings when the "
+                "review finishes. It is NOT finished yet - do not read its absence of findings as "
+                "a clean review.\n" % (rec["round"], "IN PROGRESS" if state != "WAITING"
+                                       else "WAITING", why) +
+                "\n<!-- deskpilot-review: %s pid=%d -->\n" % (
+                    "WAITING" if state == "WAITING" else "IN PROGRESS", os.getpid()),
+                encoding="utf-8")
+        except Exception:
+            pass
+
+    def _mr_start(self, rec: dict) -> None:
+        """MAIN THREAD. Mark review.md as in progress, say so, and run the reviewers."""
+        names = " and ".join(r["name"] for r in (rec.get("revs") or []))
+        self._mr_status_file(rec, "IN PROGRESS")
+        self._mr_note(rec["cid"], "\U0001F50D Reviewing the assistant's edits (%d file(s), "
+                      "round %d) - %s, in the background"
+                      % (len(rec["changes"]), rec["round"], names))
+        th = threading.Thread(target=self._mr_run, args=(rec,), name="main-review", daemon=True)
+        st = self._mr_state()
+        with st["lock"]:
+            cur = (st.get("running") or {}).get(rec["cid"])
+            if isinstance(cur, dict) and cur.get("tok") == rec["tok"]:
+                cur["th"] = th
+        th.start()
+
+    def _mr_next(self, chat_id: str, tok: str) -> None:
+        """MAIN THREAD. The review `tok` of this chat ended: start the next one waiting, if any.
+        v1.2.179: one that cannot start is reported and the one after it is tried (_mr_try_start);
+        waiting ones dropped because the feature was turned off say so (P5)."""
+        nxt, dropped, closed = None, [], bool(getattr(self, "_closed", False))
+        try:
+            st = self._mr_state()
+            with st["lock"]:
+                run = st.setdefault("running", {})
+                cur = run.get(chat_id)
+                if isinstance(cur, dict) and cur.get("tok") == tok:
+                    run.pop(chat_id, None)
+                if chat_id not in run:
+                    q = st.setdefault("queue", {}).get(chat_id) or []
+                    if q and (closed or not main_review_settings(self.settings)["on"]):
+                        dropped = list(q)        # switched off (or closing) while they waited
+                        q.clear()
+                    if q:
+                        nxt = q.pop(0)
+                        run[chat_id] = {"tok": nxt["tok"], "t": time.time(), "th": None,
+                                        "rec": nxt}
+        except Exception:
+            traceback.print_exc()
+            return
+        for r in dropped:
+            self._mr_status_file(r, "INTERRUPTED" if closed else "SKIPPED")
+        if dropped and not closed:
+            try:
+                self._mr_note(chat_id, "\U0001F50D %d waiting review(s) of the assistant's edits "
+                              "were skipped - automatic review was turned off" % len(dropped))
+            except Exception:
+                pass
+        if nxt is not None:
+            self._mr_try_start(nxt)
+
+    def _mr_prompt(self, rec: dict, diff: str) -> str:
+        lines = ["# What the user asked", "", (rec.get("ask") or "(not found)")[:6000], ""]
+        if rec.get("auto"):
+            lines += ["# This turn was answering an automated update (for example an earlier "
+                      "review)", "", rec["auto"][:3000], ""]
+        lines += ["# What the assistant said when it finished", "",
+                  (rec.get("reply") or "(no text)")[:6000], "",
+                  "# Where the work is", "",
+                  "The project folder (live - it may have changed since): %s"
+                  % (rec.get("root") or "(none tracked)"),
+                  "Your review folder: %s" % rec["dir"],
+                  "  before/<path>  each changed file as it was before the turn",
+                  "  after/<path>   each changed file as the turn left it - review THIS version",
+                  "  changes.diff   the whole diff",
+                  "Files outside the project folder are under before/_outside/ and "
+                  "after/_outside/.", "", "# Changed files", ""]
+        for c in rec["changes"][:MAIN_REVIEW_MAX_CHANGED]:
+            lines.append("- %s %s%s%s" % (c["status"], c["rel"],
+                                          " (binary or very large: not copied)"
+                                          if c.get("binary") else "",
+                                          (" = %s" % c["path"]) if c.get("path") else ""))
+        if len(rec["changes"]) > MAIN_REVIEW_MAX_CHANGED:
+            lines.append("- ... and %d more" % (len(rec["changes"]) - MAIN_REVIEW_MAX_CHANGED))
+        if rec.get("note"):
+            lines += ["", "NOTE: %s. Only files written with the file tools are included for "
+                      "anything that was not tracked." % rec["note"]]
+        cut = diff[:MAIN_REVIEW_DIFF_PROMPT_MAX]
+        lines += ["", "# The diff", "", cut]
+        if len(diff) > len(cut):
+            lines.append("\n[... the diff is cut here; read changes.diff or the after/ files for "
+                         "the rest]")
+        return "\n".join(lines)
+
+    def _mr_run(self, rec: dict) -> None:
+        """REVIEW THREAD. v1.2.178: a wrapper that guarantees the main thread hears the review
+        ended - the next review of the chat waits for that."""
+        try:
+            self._mr_run_body(rec)
+        except Exception as e:                                  # noqa: BLE001
+            traceback.print_exc()
+            rec2 = {k: v for k, v in rec.items() if k != "mirror"}
+            rec2.update({"section": "\n\n# Review (round %d) - could not run: %s: %s" % (
+                rec.get("round", 0), type(e).__name__, str(e)[:300]), "findings": 0,
+                "said": "review failed (%s)" % type(e).__name__, "failed": 1, "asked": 1})
+            try:
+                (Path(rec["dir"]) / "review.md").write_text(rec2["section"].strip() + "\n",
+                                                            encoding="utf-8")
+            except Exception:
+                pass
+            self._post(lambda r=rec2: self._mr_done(r))
+
+    def _mr_run_body(self, rec: dict) -> None:
+        """Diff, run the reviewers side by side, write review.md, hand the result to the main
+        thread."""
+        rdir = Path(rec["dir"])
+        revs = rec.get("revs") or []
+        results: List[Optional[dict]] = [None] * len(revs)
+        section, total, said = "", 0, "review failed"
+        try:
+            diff = main_review_diff(rdir, rec["changes"])
+            try:
+                (rdir).mkdir(parents=True, exist_ok=True)
+                (rdir / "changes.diff").write_text(diff, encoding="utf-8")
+            except OSError:
+                pass
+            prompt = self._mr_prompt(rec, diff)
+            cfg = main_review_settings(self.settings)
+            inline = {"changed": [("after/" + c["rel"], "", "") for c in rec["changes"]
+                                  if c["status"] == "changed" and not c.get("binary")],
+                      "added": [("after/" + c["rel"], "", "") for c in rec["changes"]
+                                if c["status"] == "added" and not c.get("binary")]}
+
+            def one(i, rv):
+                t0 = time.time()
+                scratch = ""
+                try:
+                    m = rec.get("mirror")
+                    if cfg["shell"] and m is not None and self._review_shell_gate(
+                            rec.get("project") or "")[0] not in ("off", "none"):
+                        sweep_review_scratch()
+                        sd = agent_workspace_root() / ("_review-main-%s-%d" % (rec["tok"][:6], i))
+                        if m.scratch(sd, rdir, rec["changes"]):
+                            scratch = str(sd)
+                        else:
+                            remove_review_scratch(str(sd))
+                    results[i] = self._review_one(rv, prompt, str(rdir), inline,
+                                                  MAIN_REVIEW_BRIEF, scratch,
+                                                  project=rec.get("project") or "")
+                finally:
+                    if scratch:
+                        remove_review_scratch(str(scratch))   # main review
+                if isinstance(results[i], dict):
+                    results[i]["dur"] = time.time() - t0
+            ths = [threading.Thread(target=one, args=(i, rv), daemon=True)
+                   for i, rv in enumerate(revs)]
+            for th in ths:
+                th.start()
+            for th in ths:
+                th.join()
+        except Exception as e:                                  # noqa: BLE001
+            results = [r or {"name": rv["name"], "where": rv["where"],
+                             "error": "%s: %s" % (type(e).__name__, e)}
+                       for r, rv in zip(results, revs)]
+        try:
+            section, total = review_section([r or {} for r in results], rec.get("rnote") or "",
+                                            rec["round"], "main")
+            said = review_outcome(total, sum(1 for r in results if not r or r.get("error")),
+                                  len(revs))
+        except Exception as e:                                  # noqa: BLE001
+            section = "\n\n# Review (round %d) - could not be written: %s: %s" % (
+                rec["round"], type(e).__name__, str(e)[:300])
+            said = "review failed (%s)" % type(e).__name__
+        try:
+            (rdir / "review.md").write_text(section.strip() + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        main_review_prune()
+        failed = sum(1 for r in results if not r or r.get("error"))
+        rec2 = {k: v for k, v in rec.items() if k != "mirror"}
+        rec2.update({"section": section, "findings": total, "said": said,
+                     "failed": failed, "asked": len(revs), "t_done": time.time(),
+                     "after_sha": {c["rel"]: _file_sha(rdir / "after" / c["rel"])
+                                   for c in rec["changes"] if c["status"] != "deleted"}})
+        self._post(lambda r=rec2: self._mr_done(r))
+
+    def _mr_done(self, rec: dict) -> None:
+        """MAIN THREAD. Show the result, hand findings to the main model (Settings decide), then
+        start the chat's next waiting review."""
+        try:
+            self._mr_done_body(rec)
+        finally:
+            self._mr_next(str(rec.get("cid") or ""), str(rec.get("tok") or ""))
+
+    def _mr_done_body(self, rec: dict) -> None:
+        try:
+            cfg = main_review_settings(self.settings)
+            n, said = int(rec.get("findings") or 0), str(rec.get("said") or "")
+            failed_all = rec.get("asked") and rec.get("failed", 0) >= rec.get("asked")
+            head = "\U0001F50D Review of the assistant's edits (round %d): %s" % (rec["round"], said)
+            body = ""
+            if n or failed_all:
+                body = "\n" + str(rec.get("section") or "").strip()[:6000]
+            if rec.get("note"):
+                body += "\n(%s)" % str(rec["note"])[:300]
+            self._mr_note(rec["cid"], head + body + "\n(full review: %s)" % (
+                Path(rec["dir"]) / "review.md"), status=head)
+            # Only findings go to the assistant. A review that failed has nothing for it to fix,
+            # and waking it for that would only spend a turn (the user sees the failure above).
+            if not cfg["send"] or not n:
+                return
+            st = self._mr_state()
+            with st["lock"]:
+                st["inbox"].setdefault(rec["cid"], []).append(rec)
+            if not rec.get("stopped"):
+                self._agent_autowake_request(rec["cid"])
+        except Exception:
+            traceback.print_exc()
+
+    def _mr_note(self, chat_id: str, text: str, status: str = "") -> None:
+        """MAIN THREAD. A review note goes into the transcript only when ITS chat is on screen -
+        render_note writes into whatever chat is showing. Otherwise the status line says which
+        chat it was about (the findings still reach the assistant through the inbox)."""
+        try:
+            if str(getattr(self, "current_chat_id", "") or "") == str(chat_id or ""):
+                self.render_note(text)
+                if status:
+                    self._set_status(status)
+                return
+            title = str(((self.chats.get("chats") or {}).get(chat_id) or {}).get("title") or "")
+            self._set_status("%s (in \u201c%s\u201d)" % ((status or text).split("\n")[0][:160],
+                                                         title[:40] or "another chat"))
+        except Exception:
+            pass
+
+    def _mr_inbox_pending(self, chat_id: str) -> bool:
+        try:
+            st = self._mr_state()
+            with st["lock"]:
+                return bool(st["inbox"].get(str(chat_id or "")))
+        except Exception:
+            return False
+
+    def _mr_inbox_take(self, chat_id: str) -> str:
+        """The finished reviews of this chat's edits the main model has not been given yet, as one
+        block for the team update. Names the files that have changed since each review."""
+        try:
+            st = self._mr_state()
+            with st["lock"]:
+                recs = st["inbox"].pop(str(chat_id or ""), [])
+        except Exception:
+            return ""
+        out = []
+        for rec in recs:
+            moved = []
+            root = rec.get("root") or ""
+            for c in rec.get("changes") or []:
+                if c["status"] == "deleted":
+                    continue
+                live = Path(c["path"]) if c.get("path") else (Path(root) / c["rel"] if root
+                                                               else None)
+                if live is None:
+                    continue
+                want = (rec.get("after_sha") or {}).get(c["rel"], "")
+                if want and _file_sha(live) != want:
+                    moved.append(c["rel"])
+            sec = str(rec.get("section") or "").strip()
+            if len(sec) > MAIN_REVIEW_DELIVER_MAX:
+                sec = sec[:MAIN_REVIEW_DELIVER_MAX] + "\n[... cut - read the full review file]"
+            out.append("[Review of your own edits — automated, not from the user]\n"
+                       "Round %d, %s, of the %d file(s) you changed in an earlier turn. Full "
+                       "review: %s\n%s%s"
+                       % (rec["round"], rec.get("said") or "",
+                          len(rec.get("changes") or []), Path(rec["dir"]) / "review.md", sec,
+                          ("\nCHANGED SINCE THIS REVIEW (read them again before acting): %s"
+                           % ", ".join(moved[:30])) if moved else ""))
+        return "\n\n".join(out)
+
     def _agent_autowake_request(self, chat_id: str) -> None:
         """ANY THREAD. Ask for a lead turn in `chat_id` because its team has news (a question,
         or the last working agent finished). Only RECORDED here; _agent_autowake_try fires it on
@@ -26947,14 +28207,16 @@ class DeskpilotApp:
         A state change (queued -> running -> finished) repaints at once; activity alone is
         throttled to AGENT_TICK_MIN_S, so a busy agent cannot put a chrome rebuild on the
         50 ms pump. Runs on the pump thread, which is the reader of _chrome_dirty."""
-        reg = getattr(self, "_agent_jobs", None)
-        if not reg:
-            return
+        # v1.2.177: BEFORE the empty-roster return - a review of the main model's own edits is
+        # news for the lead even when no agent was ever hired.
         if getattr(self, "_autowake_want", None):
             try:
                 self._agent_autowake_try()     # Batch D (D2): cheap when nothing is pending
             except Exception:
                 pass
+        reg = getattr(self, "_agent_jobs", None)
+        if not reg:
+            return
         try:
             jobs = list(reg.values())
         except Exception:
@@ -27078,13 +28340,14 @@ class DeskpilotApp:
                 lines.append("- %s \"%s\" %s after %s (%d step(s)) - %s"
                              % (j.id, j.name, j.state.upper(), _agent_dur(j.elapsed()), j.steps,
                                 (j.error or "no report")[:160]))
+        mr = self._mr_inbox_take(chat_id)          # v1.2.177: reviews of the lead's own edits
         if not lines:
-            return ""
+            return mr
         lines.insert(0, "[Team update — automated, not from the user]")
         if fins:
             lines.append("Call check_agents to read the report%s before you rely on %s."
                          % (("s", "them") if len(fins) > 1 else ("", "it")))
-        return "\n".join(lines)
+        return "\n".join(lines) + ("\n\n" + mr if mr else "")
 
     def _agent_inbox_pending(self, chat_id: str) -> bool:
         """Batch D: is there news the LEAD should act on - a finished report it has not been told
@@ -27103,7 +28366,7 @@ class DeskpilotApp:
                 if j.hung and any(e.get("kind") == "hung" and not e.get("notified")
                                   for e in j.events):
                     return True
-        return False
+        return self._mr_inbox_pending(chat_id)      # v1.2.177: a review of the lead's own edits
 
     # ── the three tools ──────────────────────────────────────────────────────────────────
     def _agent_mode_folder(self, mode: Any, folder: Any) -> Tuple[str, str, str]:
@@ -30159,12 +31422,14 @@ class DeskpilotApp:
                 return
             self._cp_done.add(dedup)         # set BEFORE the work: a failure must not retry
             if not p.is_file():
+                self._mr_cp_note(cid, tid, key, "new")     # v1.2.177
                 # The file did not exist before this turn: restoring means DELETING it.
                 self._post(lambda c=cid, t=tid, e={"path": key, "existed": False}:
                            self._ui_add_checkpoint(c, t, e))
                 return
             data = p.read_bytes()
             if len(data) > CHECKPOINT_MAX_FILE_BYTES:
+                self._mr_cp_note(cid, tid, key, "big")     # v1.2.177
                 self._post(lambda c=cid, t=tid,
                            e={"path": key, "existed": True, "skipped": "too large"}:
                            self._ui_add_checkpoint(c, t, e))
@@ -30173,6 +31438,7 @@ class DeskpilotApp:
             slot.parent.mkdir(parents=True, exist_ok=True)
             # BYTES, not write_text: a checkpoint that mangles newlines is worse than none.
             slot.write_bytes(data)
+            self._mr_cp_note(cid, tid, key, "slot")        # v1.2.177
             self._post(lambda c=cid, t=tid, e={"path": key,
                                                "existed": True,
                                                "cp": str(slot),
@@ -30181,6 +31447,10 @@ class DeskpilotApp:
                        self._ui_add_checkpoint(c, t, e))
         except Exception as e:
             self._cp_last_error = "%s: %s" % (type(e).__name__, e)
+            try:
+                self._mr_cp_note(cid, tid, key, "err")     # v1.2.177  # noqa: F821
+            except Exception:
+                pass
             print(f"[{APP_NAME}] Checkpoint for {p} failed: {e}")
             return
 
@@ -32504,7 +33774,13 @@ class DeskpilotApp:
         except tk.TclError:
             pass
         saved = str(self.settings.get("prompt_preview_geometry") or "")
-        top.geometry(saved if saved else "900x640")
+        # v1.2.176: a hand-edited "false" here is a bad Tk geometry specifier and raised
+        # TclError, so the System Prompt preview never opened. The calls above are already
+        # guarded; this one was not. Fall back to the default size rather than dying.
+        try:
+            top.geometry(saved if saved else "900x640")
+        except tk.TclError:
+            top.geometry("900x640")
         top.configure(bg=COL["bg_main"])
 
         hdr = tk.Label(top, bg=COL["bg_main"], fg=COL["text_dim"], font=F(9), justify="left")
@@ -35633,6 +36909,7 @@ class DeskpilotApp:
             self._bg_reap_all()
         except Exception:
             pass                       # shutdown must not be blocked by a stuck child
+        self._mr_on_close()            # v1.2.179: running/waiting reviews say INTERRUPTED
         try:
             # agent-team Batch E: rows first, while the agents are still in their real states
             self._agent_close_rows()

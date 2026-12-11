@@ -177,6 +177,38 @@ SECTIONS = [
                            "there to approve others); Off runs nothing. Off here = reviewers only "
                            "read."),
              ]},
+            # v1.2.177: the same reviewers, checking the assistant's OWN edits
+            {"id": "mainreview", "title": "Review the assistant's edits", "fields": [
+                 dict(key="main_review", label="Review the assistant's own edits", type="bool",
+                      default=True,
+                      help="After each turn that changes files, reviewers check the changes.",
+                      more="The changed files are copied to a review folder (before and after) "
+                           "and checked in the background by Reviewer-<model> on the assistant's "
+                           "own model and, when set up, the consultant - each in its own "
+                           "conversation. Changes made by commands and scripts are found too, by "
+                           "comparing the project folder with a copy of its text files taken "
+                           "before the turn. They only report; they never change anything."),
+                 dict(key="main_review_rounds", label="Review rounds per message", type="int",
+                      default=2, min=1, max=10, unit="rounds",
+                      help="Reviews per message you send; fixes after that are not reviewed.",
+                      more="The first review checks what the assistant did for your message. If "
+                           "it fixes the findings, that fix is reviewed too, and so on, up to this "
+                           "many reviews. Your next message starts a new count."),
+                 dict(key="main_review_send", label="Send findings to the assistant",
+                      type="bool", default=True,
+                      help="Off = you see the findings; the assistant does not.",
+                      more="On: findings reach the assistant at its next step, or wake it to fix "
+                           "them when it is idle (auto-wake and its hourly limit apply). Off: the "
+                           "review is shown to you only."),
+                 dict(key="main_review_consultant", label="Use the consultant as second reviewer",
+                      type="bool", default=True,
+                      help="SENDS THE CHANGED CODE to the consultant's provider."),
+                 dict(key="main_review_shell", label="Reviewers may run commands",
+                      type="bool", default=True,
+                      help="In a throwaway copy of the project's text files, deleted afterwards.",
+                      more="run_shell's own setting still applies: Ask runs only commands on the "
+                           "project's shell allowlist; Off runs nothing."),
+             ]},
             {"id": "agentteam", "title": "Working together", "fields": [
                  dict(key="agent_notify", label="Nudge me when an agent needs me", type="bool",
                       default=True,

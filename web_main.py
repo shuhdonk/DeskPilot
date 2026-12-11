@@ -1881,6 +1881,12 @@ class Api:
         return r if isinstance(r, dict) else {"ok": False, "state": "error", "diff": "",
                                               "note": "the app did not answer"}
 
+    def compact_now(self) -> dict:
+        """v1.2.179: the Context tab's "Compact now" (owner, NEXT_UP #1). Delegates to the app's
+        compact_now_clicked, which runs the same compaction as the automatic one."""
+        r = self._call(lambda: self.w.compact_now_clicked())
+        return self._state_or(r)
+
     def revert_turn(self) -> dict:
         """Undo the most recent checkpointed turn.
 

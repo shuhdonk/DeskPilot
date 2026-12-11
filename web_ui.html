@@ -456,6 +456,7 @@ select{font-family:inherit; font-size:inherit}
 
 /* ── Context tab: donut, figures, segment legend, stacked bar ──────────────────────────── */
 .ctx-top{ display:flex; align-items:center; gap:16px; padding:4px 2px 14px; }
+.ctx-act{ display:flex; justify-content:flex-end; padding:0 2px 12px; }
 /* conic-gradient rather than SVG: it scales with --fs, needs no dependency, and the arc is one
    custom property. The track is the remaining angle in the same gradient. */
 .donut{ width:calc(var(--fs) * 6.2); height:calc(var(--fs) * 6.2); flex:none; border-radius:50%;
@@ -2273,6 +2274,13 @@ function renderContext() {
        + '<span class="num">' + pK(inTok) + "</span></div>";
   }
   h += "</div></div>";
+  /* v1.2.179 (owner, NEXT_UP #1): compact this chat now, whatever the gauge says - the same
+     summary the automatic compaction makes. Off while a turn (or a compaction) runs, and when the
+     chat has nothing in it yet. */
+  h += '<div class="ctx-act"><button class="p-btn" id="compactNow" title="Summarize the older '
+     + "part of this chat now, the same way automatic compaction does. The most recent messages "
+     + "stay word for word and the originals stay readable in this chat's archive. Stop cancels "
+     + 'it."' + ((S.busy || !used) ? " disabled" : "") + ">\u{1F4E6} Compact now</button></div>";
 
   if (!c.total) {
     h += '<div class="p-empty">No request has been sent in this conversation yet, so there is '
@@ -3587,6 +3595,11 @@ function initPanel() {
     const _sel = window.getSelection();
     if (_sel && !_sel.isCollapsed && $("panelBody").contains(_sel.anchorNode)
         && !(e.target.closest && e.target.closest("button, a, input, summary"))) return;
+    if (e.target.closest && e.target.closest("#compactNow")) {   // v1.2.179: Context tab
+      const cb = e.target.closest("#compactNow");
+      if (!cb.disabled) { cb.disabled = true; call("compact_now"); }
+      return;
+    }
     /* Batch D: the agent window's own controls, matched BEFORE the card lookup (like the Shell
        tab's stop) - otherwise a click on Send or Allow would re-open the card instead. */
     if (e.target.closest && e.target.closest(".acomp textarea")) return;
