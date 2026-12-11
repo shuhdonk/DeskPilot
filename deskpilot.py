@@ -1577,7 +1577,7 @@ class MCPClient:
 # ════════════════════════════════════════════════════════════════════════════
 
 APP_NAME   = "Deskpilot"
-VERSION    = "1.2.179"
+VERSION    = "1.2.180"
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
 # the wire as the HTTP User-Agent ("Deskpilot/1.2.26") and in the MCP handshake's
 # clientInfo.version, so overloading it to label a fork would corrupt both.
@@ -16974,6 +16974,7 @@ class DeskpilotApp:
         self._steer_queue: List[Any] = []
         self._steer_lock = threading.Lock()
         self._closed = False
+        self._compacting: Optional[str] = None   # v1.2.179: chat id while "Compact now" runs
         self._polling = False        # re-entrancy guard for _poll_ui_queue (see its docstring)
         self._stick_bottom = True
         self._run_chat_id: Optional[str] = None
@@ -18738,8 +18739,11 @@ class DeskpilotApp:
     def compact_now_clicked(self) -> dict:
         """MAIN THREAD. Compact the open chat right now, whatever the gauge says (owner, NEXT_UP
         #1). The same _maybe_compact_context as the automatic one (force=True), run on its own
-        thread. _busy is held meanwhile, so nothing can send, revert, wake or switch the turn
-        machinery under it; Stop discards the result. Returns {"ok", "msg"}."""
+        thread. _busy is held meanwhile (no new turn, no Revert, no auto-wake) and a message
+        sent meanwhile is refused but kept in the box; you may still switch chats, and the result
+        is then reported on the status line. Stop or deleting the chat discards the result -
+        once the summary request returns, since a request in flight cannot be interrupted.
+        Returns {"ok", "msg"}."""
         cid = self.current_chat_id
         if self._closed:
             return {"ok": False, "msg": ""}
@@ -18759,6 +18763,7 @@ class DeskpilotApp:
             before = 0
         self._busy = True
         self._compacting = cid
+        self._run_chat_id = cid        # this chat owns the run: deleting it stops the compaction
         self._stop_event.clear()
         self._set_status("\U0001F4E6 Compacting this chat… (Stop cancels)")
         if hasattr(self, "_chrome_dirty"):
@@ -22437,6 +22442,13 @@ class DeskpilotApp:
         # looking at a different chat, queueing there would inject into a conversation
         # they are not watching (and the worker only ever drains for its own chat), so
         # the old refuse-to-send behaviour is kept for that case.
+        if getattr(self, "_compacting", None):
+            # v1.2.179 (Julie's review): "Compact now" holds _busy with no worker to drain the
+            # steering queue, so the message used to be queued, the box cleared, and the next
+            # turn's _steer_clear() threw it away. Refuse instead; the text stays in the box.
+            self._set_status("\U0001F4E6 Compacting this chat - send again when it finishes "
+                             "(or press Stop)")
+            return
         if self._busy and self._viewing_run_chat():
             n = self._steer_enqueue(content)
             if n < 0:
