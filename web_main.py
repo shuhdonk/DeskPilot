@@ -1458,6 +1458,10 @@ class Api:
             # keeps cancelling free - nothing is destroyed until send_message() actually runs.
             idx = replace_index if isinstance(replace_index, int) else None
             self.w._replace_index = idx
+            # v1.2.181: capture what the user typed BEFORE send_message(), which clears the
+            # composer on success. Reading it afterwards compared against "" and reported
+            # every normal send as refused, so the page put the text back each time.
+            _typed = self.w.input_text.get("1.0", "end-1c").strip()
             if idx is not None and attachments:
                 # Kept if send_message() bails early: staged attachments that stay VISIBLE in the
                 # composer are honest, silently rolled-back ones are not.
@@ -1476,9 +1480,27 @@ class Api:
                 # those, the NEXT ordinary send would rewind the chat - silent data loss on an
                 # unrelated turn. Clearing here is required, not defensive.
                 self.w._replace_index = None
-            return True
+            # v1.2.181: the page clears its composer BEFORE this call (web_ui.html doSend does
+            # `ta.value = ""` then call("send")), so a refusal inside send_message() left the
+            # typed text nowhere. Report whether the message left the box so doSend can put it
+            # back.
+            # v1.2.182: decided by the BOX, not the chat. Every path that takes the message empties
+            # input_text - the normal send AND the steering queue (a message sent during a turn,
+            # which is NOT appended to the chat until the next step). Every refusal returns before
+            # that. 1.2.181 asked "is it the chat's last message?", so every message sent during a
+            # turn read as refused and the page put it back: Enter seemed to do nothing (owner).
+            try:
+                _sent = (not _typed) or not self.w.input_text.get("1.0", "end-1c").strip()
+            except Exception:
+                _sent = True        # unknown -> do not fight the user for their text
+            return {"sent": _sent}
         r = self._call(go)
-        return r if isinstance(r, dict) and r.get("error") else self._state()
+        if isinstance(r, dict) and r.get("error"):
+            return r
+        st = self._state()
+        if isinstance(r, dict) and "sent" in r:
+            st["sent"] = bool(r["sent"])
+        return st
 
     def edit_last_message(self) -> dict:
         """C10: what the last user message says, and what resending would discard.

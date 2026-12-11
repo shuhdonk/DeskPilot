@@ -1577,7 +1577,7 @@ class MCPClient:
 # ════════════════════════════════════════════════════════════════════════════
 
 APP_NAME   = "Deskpilot"
-VERSION    = "1.2.180"
+VERSION    = "1.2.182"
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
 # the wire as the HTTP User-Agent ("Deskpilot/1.2.26") and in the MCP handshake's
 # clientInfo.version, so overloading it to label a fork would corrupt both.
@@ -16231,6 +16231,35 @@ def _reply_finish_reason(resp: Any) -> str:
         return ""
 
 
+class _SummaryStopped(Exception):
+    """v1.2.181: Stop was pressed while a compaction summary request was in flight."""
+
+
+def _call_until_stopped(fn: Any, stop: threading.Event, poll_s: float = 0.2) -> Any:
+    """v1.2.181: run fn() on a helper thread and return its result - or raise _SummaryStopped as
+    soon as `stop` is set. A request already sent cannot be cancelled, so it is ABANDONED: it
+    finishes on its own and its answer is dropped (the client is not closed under it, see
+    _invalidate_clients). Before this, Stop during "Compact now" waited for every request of the
+    summary's retry ladder (owner's 1.2.180 test). fn's own exception is re-raised here."""
+    box: Dict[str, Any] = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            box["r"] = fn()
+        except BaseException as e:                       # noqa: BLE001
+            box["e"] = e
+        finally:
+            done.set()
+    threading.Thread(target=run, name="summary-request", daemon=True).start()
+    while not done.wait(poll_s):
+        if stop.is_set():
+            raise _SummaryStopped()
+    if "e" in box:
+        raise box["e"]
+    return box.get("r")
+
+
 def _create_summary_reply(client: Any, kwargs: Dict[str, Any]) -> Any:
     """Non-streaming create, retrying once WITHOUT max_tokens if the server rejects it.
 
@@ -18624,9 +18653,9 @@ class DeskpilotApp:
         _prior_ids = {id(m) for m in prior_summaries}
         new_msgs = [m for m in old_msgs if id(m) not in _prior_ids]
         summary_text = self._generate_compaction_summary(new_msgs, chat)
-        if force and (self._stop_event.is_set() or self._closed):
+        if self._stop_event.is_set() or self._closed:
             why["why"] = "stopped - nothing was changed"
-            return False                       # v1.2.179: Stop during "Compact now" discards it
+            return False                       # v1.2.179/181: Stop discards it (automatic one too)
         if not summary_text and not prior_summaries:
             why["why"] = "no summary could be produced"
             return False                       # nothing usable produced -> let the handoff gate handle it
@@ -18869,6 +18898,8 @@ class DeskpilotApp:
         # pass; flipped off below if this server does not know the extension.
         thinking_off_ok = True
         while client is not None:
+            if self._stop_event.is_set():
+                return ""          # v1.2.181: Stop ends the ladder; the caller discards the result
             body, dropped = _clip_transcript_to_budget(transcript, budget)
             # M4 (SOW): ask for STRUCTURE, not prose. A paragraph loses exactly what a resumed
             # session needs most - the open questions, the file list, and what step the work was
@@ -18917,7 +18948,11 @@ class DeskpilotApp:
             if thinking_off_ok:
                 kwargs["extra_body"] = {"enable_thinking": False}
             try:
-                resp = _create_summary_reply(client, kwargs)
+                try:
+                    resp = _call_until_stopped(
+                        lambda k=dict(kwargs): _create_summary_reply(client, k), self._stop_event)
+                except _SummaryStopped:
+                    return ""      # v1.2.181: abandoned mid-request; nothing is applied
                 summary = (resp.choices[0].message.content or "").strip()
                 if summary:
                     return summary
@@ -18983,6 +19018,8 @@ class DeskpilotApp:
         # summary, and silently accepting that was how this went unnoticed for 50 releases.
         # An overflow is EXPECTED here (that is why the ladder exists), so it is a warning;
         # anything else (auth, connection, empty reply) means something is genuinely wrong.
+        if self._stop_event.is_set():
+            return ""     # v1.2.181: stopped - no "FAILED" warning, no digest; nothing is applied
         if client is None:
             pass          # no client at all: the caller's own path reports this
         elif not is_context_overflow_error(last_err):

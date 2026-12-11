@@ -4636,8 +4636,20 @@ function doSend() {
   quotes.length = 0; renderQuotes();
   pendingEdit = null; renderEditBar();
   ta.value = ""; autosize(); stick = true;
-  if (rep) call("send", msg, rep.index, rep.attachments);
-  else call("send", msg);
+  /* v1.2.181: put the text BACK if the app refused the send. The composer is cleared above
+     before the bridge call, so a refusal inside send_message (compacting, steering queue
+     full, another chat running) used to leave the typed message nowhere - the app-side
+     buffer was untouched, but the page had already discarded it. */
+  const restore = (r) => {
+    if (r && r.sent === false) {
+      ta.value = msg; autosize(); stick = true;
+      const i = ta.value.length;
+      try { ta.setSelectionRange(i, i); } catch (e) {}
+      ta.focus();
+    }
+  };
+  if (rep) call("send", msg, rep.index, rep.attachments).then(restore);
+  else call("send", msg).then(restore);
 }
 $("send").onclick = doSend;
 $("stop").onclick = () => call("stop");
