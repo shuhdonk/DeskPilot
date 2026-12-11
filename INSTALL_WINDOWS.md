@@ -60,7 +60,7 @@ Optional. Lets DeskPilot run agents in the background while you keep chatting.
 
 | Setting | Value |
 |---|---|
-| DeskPilot source folder | your `deskpilot_web` folder |
+| DeskPilot source folder | your DeskPilot source folder (the one with `deskpilot.py` in it) |
 | Agents folder | any writable folder, e.g. `C:\DeskPilotAgents` |
 
 The installed build keeps its source inside the executable, so there is nothing on disk for

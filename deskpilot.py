@@ -1577,7 +1577,7 @@ class MCPClient:
 # ════════════════════════════════════════════════════════════════════════════
 
 APP_NAME   = "Deskpilot"
-VERSION    = "1.2.183"
+VERSION    = "1.2.185"
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
 # the wire as the HTTP User-Agent ("Deskpilot/1.2.26") and in the MCP handshake's
 # clientInfo.version, so overloading it to label a fork would corrupt both.
@@ -10453,7 +10453,8 @@ def review_texts(report: Any) -> Dict[str, Tuple[str, str]]:
         head, _, body = ch.partition("\n")
         if k == len(chunks) - 1:
             # the block's own closing lines follow the last reviewer's answer
-            for mark in ("\nRaised by BOTH reviewers:", "\nONLY ", "\nYou decide:", "\n\n("):
+            for mark in ("\nRaised by BOTH reviewers:", "\nONLY ", "\nYou decide:", "\n\n(",
+                         "\nThese findings are about YOUR OWN edits"):     # v1.2.184
                 i = body.find(mark)
                 if i >= 0:
                     body = body[:i]
@@ -27897,7 +27898,7 @@ class DeskpilotApp:
         try:
             res = res if isinstance(res, dict) else {"error": "no result"}
             text = str(res.get("text") or "")
-            n = len(re.findall(r"(?m)^\s*-\s*\[(?:bug|risk|nit)\]", text))
+            n = sum(review_findings(text).values())    # v1.2.184: the app's own counter
             if res.get("error"):
                 summary, state = "failed: %s" % str(res["error"])[:200], "error"
             else:
@@ -27932,12 +27933,19 @@ class DeskpilotApp:
             if not base.is_dir():
                 return              # no review has ever run here: nothing from before to list
             pre = _checkpoint_component(cid)[:24] + "-"
-            dirs = sorted((d for d in base.iterdir() if d.is_dir() and d.name.startswith(pre)),
-                          key=lambda d: d.stat().st_mtime, reverse=True)[:MAIN_REVIEW_SHOW_KEEP]
+
+            def _mt(p: Path) -> float:
+                try:                          # v1.2.184: the prune may delete one mid-scan
+                    return p.stat().st_mtime
+                except OSError:
+                    return -1.0
+            dirs = sorted(((d, _mt(d)) for d in base.iterdir()
+                           if d.name.startswith(pre) and d.is_dir()),
+                          key=lambda x: x[1], reverse=True)[:MAIN_REVIEW_SHOW_KEEP]
             found = []
-            for d in dirs:
+            for d, mt in dirs:
                 tok6 = d.name.rsplit("-", 1)[-1]
-                if tok6 in known:
+                if tok6 in known or mt < 0:
                     continue
                 try:
                     body = (d / "review.md").read_text(encoding="utf-8", errors="replace")
@@ -27947,25 +27955,35 @@ class DeskpilotApp:
                 if not m:
                     continue
                 head = m.group(2).strip()
+                # v1.2.184: a crashed review ("could not run" / "could not be written") is a
+                # failure, not a green Done
+                failed = head.startswith(("NOT STARTED", "could not run", "could not be written"))
                 state = ("interrupted" if head.startswith(("INTERRUPTED", "IN PROGRESS", "WAITING"))
                          else "skipped" if head.startswith("SKIPPED")
-                         else "error" if head.startswith("NOT STARTED") else "done")
+                         else "error" if failed else "done")
+                why = head.split(":", 1)[1].strip()[:200] if failed and ":" in head else ""
+                wheres = {a.strip(): b.strip() for a, b in
+                          re.findall(r"(?m)^## (.+?) \(([^)]*)\) - ", body)}
                 revs = []
                 for name, (summ, txt) in review_texts("\n\n" + body).items():
-                    revs.append({"name": name, "where": "", "model": "",
+                    revs.append({"name": name, "where": wheres.get(name, ""), "model": "",
                                  "state": "error" if "FAILED" in summ else "ok", "dur": None,
                                  "summary": summ.replace("FAILED:", "failed:").strip(),
                                  "text": txt, "tokens": 0})
                 if not revs:
-                    revs = [{"name": "Review", "where": "", "model": "", "state": "", "dur": None,
-                             "summary": "", "text": "", "tokens": 0}]
+                    revs = [{"name": "Review", "where": "", "model": "",
+                             "state": "error" if failed else "", "dur": None,
+                             "summary": ("failed: " + why) if failed else "", "text": "",
+                             "tokens": 0}]
                 rnd = m.group(1)
                 found.append({"tok": "disk-" + d.name, "round": int(rnd) if rnd.isdigit() else 1,
-                              "n": 0, "dir": str(d), "t0": 0.0, "t_end": d.stat().st_mtime,
-                              "state": state, "why": "", "revs": revs, "disk": True})
+                              "n": 0, "dir": str(d), "t0": 0.0, "t_end": mt,
+                              "state": state, "why": why, "revs": revs, "disk": True})
             with st["lock"]:
                 lst = st.setdefault("shown", {}).setdefault(cid, [])
-                for f in reversed(found):          # oldest first, like the live ones
+                # `found` is newest first; the list is oldest first (the panel reverses it), so
+                # each one goes in FRONT of the newer ones (v1.2.184: it was reversed twice)
+                for f in found:
                     lst.insert(0, f)
                 fin = [x for x in lst if x.get("state") not in ("queued", "reviewing")]
                 for x in fin[:-MAIN_REVIEW_SHOW_KEEP]:
@@ -28037,8 +28055,9 @@ class DeskpilotApp:
         if not st:
             return False
         try:
-            return any(x.get("state") == "reviewing" for lst in st.get("shown", {}).values()
-                       for x in lst)
+            with st["lock"]:                  # v1.2.184: _mr_disp adds chats from other threads
+                return any(x.get("state") == "reviewing" for lst in st.get("shown", {}).values()
+                           for x in lst)
         except Exception:
             return False
 

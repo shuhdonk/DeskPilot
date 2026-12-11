@@ -3292,7 +3292,7 @@ function reviewerCardHtml(x, where, secs) {
   const waiting = x.state === 'queued', gone = x.state === 'interrupted' || x.state === 'skipped';
   const stTxt = reving ? 'Reviewing' : waiting ? 'Waiting' : x.state === 'interrupted' ? 'Interrupted'
     : x.state === 'skipped' ? 'Skipped' : (bad ? 'Failed' : 'Done');
-  const stCls = reving ? 'live' : waiting ? 'idle' : (bad || gone ? 'error' : 'ok');
+  const stCls = reving ? 'live' : waiting ? 'wait' : (bad || gone ? 'error' : 'ok');
   const sum = reving ? 'Reading the changes\u2026' : (x.summary || '');
   const foot = [x.where ? where(x.where === "the consultant" ? 'consultant' : 'main') : '',
                 x.model || '', typeof x.dur === 'number' ? secs(x.dur) : '',
