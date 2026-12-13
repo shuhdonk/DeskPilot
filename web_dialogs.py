@@ -30,7 +30,34 @@ import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
+
+
+class EditClipboard:
+    """Clipboard operations shared by DeskPilot's secondary editor windows."""
+
+    def copy_text(self, text: str) -> dict:
+        return {"ok": bool(_win_clipboard_set(str(text)))}
+
+    def paste_text(self) -> dict:
+        return {"text": _win_clipboard_get() or ""}
+
+
+def with_edit_menu(html: str) -> str:
+    """Load the same menu as the main shell, without composer-specific features."""
+    script = (Path(__file__).resolve().parent / "ui" / "edit_menu.js").read_text("utf8")
+    prefix = """<script>(() => {
+      const api = () => window.pywebview?.api;
+      const toast = message => {
+        const note = document.createElement("div");
+        note.style.cssText = "position:fixed;bottom:12px;left:12px;background:#252936;color:white;padding:10px;z-index:2147483647";
+        note.textContent = message;
+        (document.querySelector("dialog[open]") || document.body).appendChild(note);
+        setTimeout(() => note.remove(), 2500);
+      };
+    """
+    return html.replace("</body>", prefix + script + "\n})();</script></body>", 1)
 
 # v1.2.151: this module used to bind the Win32 clipboard at IMPORT time, which made
 # `import web_dialogs` raise AttributeError on Linux (ctypes has no windll there) - and
@@ -319,7 +346,7 @@ class FileDialogRouter:
             return ""
         try:
             res = w.create_file_dialog(self.SAVE, file_types=self._types(filetypes),
-                                       directory=initialdir or "")
+                                       save_filename=k.get("initialfile", ""), directory=initialdir or "")
         except Exception as e:
             _warn("save dialog failed: %s: %s" % (type(e).__name__, e))
             return ""
@@ -411,6 +438,8 @@ class DialogRouter:
             self._pending.pop(key, None)
             val = self._answers.pop(key, None)
         if not got:
+            if kind == "workflow":
+                self._push("dismissWorkflow", {"key": key})
             # Nobody answered (timeout, cancel, or the indefinite wait was cut short by Stop).
             # `default` is the caller's safe answer, and for a permission prompt the caller passes
             # False - never grant on a timeout.

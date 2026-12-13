@@ -230,17 +230,18 @@ Fish: swap `activate` for `activate.fish`.
 
 # Where your data lives
 
-Everything stays in `~/deskpilot`:
+DeskPilot normally stores your profile in `$XDG_DATA_HOME/DeskpilotWeb` or `~/.local/share/DeskpilotWeb`. Older profiles may use `~/DeskpilotWeb`.
 
 | File | Contents |
 |---|---|
-| `deskpilot_chats.json` | conversations |
+| `deskpilot_chats.sqlite3` | conversations |
+| `deskpilot_chats.json` | chat history mirror |
 | `deskpilot_settings.json` | settings, including API keys |
 | `SYSTEMPROMPT.md` | instructions sent with every request |
 | `generated_images/` | images the app created |
 | `backups/` | automatic backups of the two JSON files |
 
-To uninstall, delete the folder. Copy the two JSON files out first if you want your history.
+Close DeskPilot and back up the entire profile before removing any data. Removing the application folder leaves the separate profile in place.
 
 ---
 

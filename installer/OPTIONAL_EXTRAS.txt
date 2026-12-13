@@ -1,0 +1,104 @@
+Deskpilot - optional extras
+===========================
+
+Deskpilot works as-is after this install: chat, tools, file editing, web
+search, MCP servers and chat history all run with nothing else to install.
+
+Everything below is OPTIONAL. Each one unlocks a feature that is simply
+unavailable (or slower) until you add it. Nothing here is required, and the
+app tells you what is missing when you try to use the feature.
+
+Paths below use two folders:
+  DATA  =  %LOCALAPPDATA%\DeskpilotWeb       (your settings, history, models)
+  APP   =  the folder you installed into     (normally C:\Users\<you>\AppData\Local\Programs\Deskpilot)
+
+
+1. Voice input (dictation) - mic button
+   ---------------------------------------------------------------
+   NOT NEEDED FOR A FIRST TRY: the model downloads by itself the first time
+   you press the mic.
+
+   - Without a supported NVIDIA GPU it fetches "base.en" (~140 MB) and runs on
+     the CPU. Works, but accuracy is limited.
+   - With a supported NVIDIA GPU it fetches "large-v3-turbo" (~1.5 GB), which
+     is much more accurate and actually faster.
+
+   Models are cached in:  DATA\whisper_models
+   To pre-seed them (e.g. an offline machine), copy that whole folder there.
+
+
+2. GPU acceleration for dictation - NVIDIA cuBLAS  (~736 MB)
+   ---------------------------------------------------------------
+   Only affects the mic. Without it, dictation falls back to CPU mode
+   automatically - it still works, just less accurately.
+
+   Easiest way (needs Python on the machine):
+       pip install nvidia-cublas-cu12
+
+   No Python? Download the wheel from PyPI (it is just a zip - 528 MB) and copy
+   its nvidia\cublas\bin\*.dll files into the folder below.
+
+   Or place the files by hand so they are next to the app:
+       APP\nvidia\cublas\bin\   (cublas64_12.dll, cublasLt64_12.dll, nvblas64_12.dll)
+
+   Requires an NVIDIA GPU and a current driver.
+
+
+3. Voice output (text-to-speech) - speaker button  (~115 MB)
+   ---------------------------------------------------------------
+   These are NOT downloaded automatically. Drop both files into:
+       DATA\kokoro_models
+           kokoro-v1.0.int8.onnx     (88 MB)
+           voices-v1.0.bin           (27 MB)
+
+   Source: the kokoro-onnx project releases (Hugging Face).
+   Until they are there, the speaker button reports that the model is missing.
+
+
+4. Local image generation - FLUX / SDXL  (~43 GB, big GPU required)
+   ---------------------------------------------------------------
+   Deliberately not part of the installer: it is far too large.
+
+   Needs its own folder with a script and a private Python environment:
+       APP\ai-imagegen\generate.py
+       APP\ai-imagegen\.venv\Scripts\python.exe
+
+   Realistically needs ~16 GB of VRAM (this was built on an RTX 5090).
+   Without it, the image tool returns a clear "not found" message and
+   everything else is unaffected.
+
+
+5. Node.js - only for MCP servers launched with "npx"
+   ---------------------------------------------------------------
+   Already included in this install, so you do not need to install Node
+   separately. Deskpilot finds the bundled copy automatically.
+
+   If you already have Node system-wide, that one is used instead.
+
+
+6. The AI model itself
+   ---------------------------------------------------------------
+   Deskpilot does not bundle a model. Point it at one you run yourself:
+
+   - Local:   llama.cpp, LM Studio, Ollama, or similar, then set
+              Settings -> Server URL, e.g.  http://localhost:8080/v1
+   - Remote:  any OpenAI-compatible endpoint (a machine on your network, or
+              a hosted API key).
+
+   This is the one thing you must configure before first use.
+
+
+7. Optional: allow Windows to start Deskpilot when you log in
+   ---------------------------------------------------------------
+   Press Win+R, type  shell:startup, Enter, then copy the DeskPilot shortcut
+   from the Start Menu into that folder.
+
+
+Troubleshooting
+   ---------------------------------------------------------------
+   - Windows SmartScreen ("protected your PC") on first run: the installer is
+     not code-signed. Choose "More info" then "Run anyway".
+   - Antivirus flagging the exe: DeskPilot is packaged with PyInstaller, which
+     some scanners treat with suspicion. Report it as a false positive if so.
+   - Your settings, chats and downloaded models all live in DATA, so
+     uninstalling the app does not delete your history.

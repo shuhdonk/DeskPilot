@@ -711,7 +711,7 @@ class HtmlRenderer:
             if html == '<div class="blank"></div>':
                 pending_blank.append(html)
                 continue
-            if r != role:
+            if r != role or (r == "user" and html.startswith('<div class="user_hdr"')):
                 flush()
                 parts.extend(pending_blank)   # spacing belongs BETWEEN turns, not inside one
                 del pending_blank[:]
@@ -783,6 +783,11 @@ class HtmlRenderer:
             cls += " clickable"
         # data-quote is what the selection popover keys on: a selection may only be quoted when
         # it starts AND ends inside one such element, so the attribute has to sit on the block.
+        if tag == "user_hdr":
+            for t in ln["tags"]:
+                if t.startswith("prompt_source:"):
+                    attr += ' data-prompt="%s"' % html.escape(t.partition(":")[2], quote=True)
+                    break
         if tag in _QUOTABLE:
             attr += ' data-quote="1"'
         return '<%s class="%s"%s>%s</%s>' % (el, cls, attr, inner, el)

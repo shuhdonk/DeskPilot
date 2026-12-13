@@ -85,7 +85,8 @@ Inside `DeskpilotWeb`:
 
 | File | Contents |
 |---|---|
-| `deskpilot_chats.json` | conversations |
+| `deskpilot_chats.sqlite3` | conversations |
+| `deskpilot_chats.json` | chat history mirror |
 | `deskpilot_settings.json` | settings, including API keys |
 | `SYSTEMPROMPT.md` | instructions sent with every request |
 | `generated_images/` | images the app created |

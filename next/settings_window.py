@@ -332,7 +332,10 @@ def _url_error(url: str) -> str:
     return "" if _origin(url)[1] else "That address has no server name in it."
 
 
-class Api:
+from web_dialogs import EditClipboard, with_edit_menu
+
+
+class Api(EditClipboard):
     """The JS-facing surface. Every method is synchronous and returns plain data."""
 
     def __init__(self, window, settings: Dict[str, Any], path: Path):
@@ -345,6 +348,7 @@ class Api:
         # better to save what was typed than to guess without evidence.
         self._model_entries: List[dict] = []
         # v1.2.156: what the page has typed but not saved, for the window's X button.
+        self._owner_request = None
         self._unsaved = False
         self._closing_ok = False
         self._ask_unanswered = False
@@ -1420,6 +1424,64 @@ class Api:
             return self.prompt_get()
 
     # ── browse ──────────────────────────────────────────────────────────────
+    def set_basic(self, basic: bool) -> dict:
+        with self._lock:
+            _fresh(self)
+            self._settings["settings_basic"] = bool(basic)
+            return {"ok": self._persist()}
+
+    def configuration(self, action: str) -> dict:
+        """Only transfer typed preferences. Never transfer endpoints, secrets or permissions."""
+        import webview
+        from settings_schema import FIELDS
+        keys = {k for k, f in FIELDS.items()
+                if not f.get("panel") and f["type"] in ("int", "float", "sampler", "bool")
+                and k not in ("allow_local_network", "agent_review_shell", "main_review_shell")}
+        if action not in ("export", "import"):
+            return {"error": "Unknown configuration action."}
+        writing = action == "export"
+        try:
+            opts = dict(file_types=("JSON (*.json)",))
+            if writing:
+                opts["save_filename"] = "DeskPilot-preferences.json"
+            result = self._win.create_file_dialog(webview.SAVE_DIALOG if writing else webview.OPEN_DIALOG, **opts)
+            if not result:
+                return {"cancelled": True}
+            path = Path(result[0] if isinstance(result, (tuple, list)) else result)
+            if path.resolve() == self._path.resolve():
+                return {"error": "Choose a separate preferences file."}
+            if writing:
+                with self._lock:
+                    _fresh(self)
+                    values = build_payload(self._settings)["values"]
+                values = {k: values[k] for k in sorted(keys)}
+            else:
+                if path.stat().st_size > 256000:
+                    raise ValueError("Preferences file is too large.")
+                raw = json.loads(path.read_text(encoding="utf-8-sig"))
+                if not isinstance(raw, dict) or raw.get("format") != "DeskPilot-preferences-1":
+                    raise ValueError("Choose an exported DeskPilot preferences file.")
+                values = raw.get("values")
+                if not isinstance(values, dict) or not values or set(values) - keys:
+                    raise ValueError("This file includes unsupported settings or contains no preferences.")
+            checked = {}
+            for k, v in values.items():
+                if FIELDS[k]["type"] == "bool" and not isinstance(v, bool):
+                    raise ValueError("Expected a switch value for " + k)
+                if FIELDS[k]["type"] != "bool" and (isinstance(v, bool) or not isinstance(v, (int, float, str))):
+                    raise ValueError("Expected a number for " + k)
+                value, error = coerce(k, v)
+                if error:
+                    raise ValueError(error)
+                checked[k] = "" if value is None else value
+            if writing:
+                text = json.dumps(dict(format="DeskPilot-preferences-1", values=checked), indent=2, allow_nan=False)
+                app._atomic_write(path, text, keep_bak=False)
+                return {"path": str(path)}
+            return {"values": checked}
+        except Exception as exc:
+            return {"error": str(exc)[:260]}
+
     def pick_folder(self, label: str, current: str) -> str:
         import webview
         try:
@@ -1460,6 +1522,10 @@ class Api:
             return True
         self._ask_unanswered = True
         return False
+
+    def cancel_exit(self) -> None:
+        if self._owner_request is not None:
+            self._owner_request.unlink(missing_ok=True)
 
     def close_now(self) -> None:
         self._closing_ok = True
@@ -1519,9 +1585,10 @@ def run(settings_path: Optional[Path] = None, *, isolated: bool = True,
     settings = load_settings(read)
 
     html_path = _HERE / "settings_ui.html"
-    html = html_path.read_text(encoding="utf-8")
+    html = with_edit_menu(html_path.read_text(encoding="utf-8"))
 
     payload = build_payload(settings)
+    payload["basic"] = bool(settings.get("settings_basic"))
     html = html.replace("__PAYLOAD__", json.dumps(payload, ensure_ascii=False)
                         .replace("</", "<\\/"))
 
@@ -1543,6 +1610,7 @@ def run(settings_path: Optional[Path] = None, *, isolated: bool = True,
         # cleared on `shown` below, which is why the window is not permanently
         # unlosable any more.
         on_top=True,
+        text_select=True,
         js_api=api,
     )
     api._win = win
@@ -1581,6 +1649,34 @@ def run(settings_path: Optional[Path] = None, *, isolated: bool = True,
         return False
 
     win.events.closing += _on_closing
+
+    token = os.environ.pop("DESKPILOT_EDITOR_TOKEN", "")
+    if not isolated and len(token) == 32 and all(c in "0123456789abcdef" for c in token):
+        request = write.parent / (".settings-" + token)
+        api._owner_request = request
+        focus = request.with_suffix(".focus")
+        def watch_owner():
+            prompted = False
+            while not api._closing_ok:
+                time.sleep(.2)
+                exiting = request.exists()
+                if not exiting:
+                    prompted = False
+                if not focus.exists() and (not exiting or prompted):
+                    continue
+                focus.unlink(missing_ok=True)
+                try:
+                    win.restore()
+                    win.show()
+                except Exception:
+                    pass
+                if exiting and not prompted:
+                    try:
+                        prompted = bool(win.evaluate_js(
+                            "typeof askClose === 'function' && (askClose(true), true)"))
+                    except Exception:
+                        pass
+        win.events.loaded += lambda: threading.Thread(target=watch_owner, daemon=True).start()
 
     webview.start(debug=False)
     return 0

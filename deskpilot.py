@@ -70,6 +70,7 @@
 from __future__ import annotations
 
 import atexit
+import desktop_runtime as runtime
 import base64
 import collections
 import ctypes
@@ -88,6 +89,7 @@ import itertools
 import re
 import shutil
 import sqlite3
+import memory_hub as memories
 import socket
 import subprocess
 import sys
@@ -160,9 +162,14 @@ def _openai_available() -> bool:
 
 # ── Optional dependencies (graceful degradation) ─────────────────────────────
 try:
-    from pypdf import PdfReader
-except Exception:            # pragma: no cover
-    PdfReader = None         # type: ignore
+    if importlib.util.find_spec("pypdf") is None:
+        raise ImportError
+    def PdfReader(*args, **kwargs):
+        from pypdf import PdfReader as constructor
+        return constructor(*args, **kwargs)
+except (ImportError, ValueError):
+    PdfReader = None
+
 try:
     from PIL import ImageGrab
 except Exception:            # pragma: no cover
@@ -172,9 +179,14 @@ try:
 except Exception:            # pragma: no cover
     _PILImage = None         # type: ignore
 try:
-    from kokoro_onnx import Kokoro      # local TTS engine (kokoro-onnx)
-except Exception:            # pragma: no cover
-    Kokoro = None            # type: ignore
+    if importlib.util.find_spec("kokoro_onnx") is None:
+        raise ImportError
+    def Kokoro(*args, **kwargs):
+        from kokoro_onnx import Kokoro as constructor
+        return constructor(*args, **kwargs)
+except (ImportError, ValueError):
+    Kokoro = None
+
 try:
     import sounddevice       # TTS playback (+ optional mic capture)
 except Exception:            # pragma: no cover
@@ -184,9 +196,14 @@ try:
 except Exception:            # pragma: no cover
     sr = None                # type: ignore
 try:
-    from faster_whisper import WhisperModel   # local dictation - keeps audio on this machine
-except Exception:            # pragma: no cover
-    WhisperModel = None      # type: ignore
+    if importlib.util.find_spec("faster_whisper") is None:
+        raise ImportError
+    def WhisperModel(*args, **kwargs):
+        from faster_whisper import WhisperModel as constructor
+        return constructor(*args, **kwargs)
+except (ImportError, ValueError):
+    WhisperModel = None
+
 try:
     from spellchecker import SpellChecker     # chat-box spell check (v1.1.78)
 except Exception:            # pragma: no cover
@@ -922,6 +939,12 @@ def tool_description(name: str) -> str:
 ASK_OPTIONS_MAX = 4          # ask_user_question: choices offered as buttons
 
 
+def _tool_off_text(name: str) -> str:
+    return (f"ERROR: Tool '{name}' is Off in permissions. No approval was requested. "
+            "The tool did not run. Do not retry this call or attempt the same action "
+            "through another tool. Explain the disabled permission if it blocks the task.")
+
+
 def _denial_text(name: str) -> str:
     """What the model is told when the user refuses a tool call (SOW batch 5, B2).
 
@@ -1577,7 +1600,7 @@ class MCPClient:
 # ════════════════════════════════════════════════════════════════════════════
 
 APP_NAME   = "Deskpilot"
-VERSION    = "1.2.185"
+VERSION    = "1.2.207"
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
 # the wire as the HTTP User-Agent ("Deskpilot/1.2.26") and in the MCP handshake's
 # clientInfo.version, so overloading it to label a fork would corrupt both.
@@ -1829,22 +1852,22 @@ MARKER_NUDGE = (
 )
 
 
-def _completion_marker(settings: dict) -> str:
-    """The token the operator prompt tells the model to end with, or "" if none applies.
-
-    Empty means "do not check", which is the whole point of routing it through
-    effective_custom_prompt(): that already returns "" when the Prompt toggle is off,
-    so a user who turned the persona off is never nudged about a rule they removed.
-    Studio is the other case - it drops the persona envelope in BOTH modes - so the
-    marker was never sent and its absence proves nothing. Callers check the mode.
-    """
-    try:
-        p = effective_custom_prompt(settings)
-    except Exception:
+def _completion_marker(settings: dict, used_tools=False) -> str:
+    """Keep explicit completion instructions in existing prompts working."""
+    mode=settings.get("completion_mode","prompt")
+    if mode=="always" or (mode=="tools" and used_tools):
+        return "DONE"
+    if mode!="prompt":
         return ""
-    if not p.strip():
-        return ""
-    return "DONE" if "DONE" in p else ""
+    prompt=effective_custom_prompt(settings) or ""
+    for line in prompt.splitlines():
+        if re.search(r"(?i)\b(?:do not|don't|never|avoid|optional|example|no need|not required)\b",line):
+            continue
+        if re.search(r"(?i:\b(?:end|finish|close|terminate|conclude|sign off)\b[^.!?\n]{0,70}\b(?:with|using)(?: the)?(?: word| marker| token)?|"
+                     r"\b(?:append|output|print|write|say|emit|include)\b(?: the)?(?: word| marker| token)?|"
+                     r"\b(?:completion|end|final) marker\s*(?:is|:|=))\s*[\x60'\"*]*DONE\b",line):
+            return "DONE"
+    return ""
 
 
 def _reply_ends_with_marker(text: str, marker: str) -> bool:
@@ -1858,7 +1881,7 @@ def _reply_ends_with_marker(text: str, marker: str) -> bool:
     t = (text or "").rstrip()
     while t and t[-1] in "`*'\"\u201d\u2019)]}.!?:;- \t\r\n":
         t = t[:-1].rstrip()
-    return t.endswith(marker)
+    return bool(re.search(r"(?<!\w)"+re.escape(marker)+r"$",t))
 
 # v1.2.22: does this reply read as a promise that was never kept?
 # The signal is a trailing colon: the model set up the thing it was about to show
@@ -2383,6 +2406,7 @@ TOOLS: List[tuple] = [
     ("remember",             "🧷 Remember"),
     ("read_ledger",          "📓 Ledger"),
     ("set_project",          "📁 Project"),
+    ("search_memory",        "Memory search"),
     ("memory_note",          "🗒 Note"),
     ("set_clipboard",        "📋 Set"),
     ("transcribe_audio",     "🎧 Audio"),
@@ -2420,6 +2444,9 @@ TOOL_GROUPS = (
 
 # ── OpenAI-compatible tool schemas ───────────────────────────────────────────
 TOOL_SCHEMAS: Dict[str, dict] = {
+    "search_memory": {"type":"function","function":{"name":"search_memory",
+        "description":"Find relevant project knowledge, decisions and lessons. Returns short excerpts with source paths.",
+        "parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
     "memory_note": {
         "type": "function",
         "function": {
@@ -2427,7 +2454,7 @@ TOOL_SCHEMAS: Dict[str, dict] = {
             # The description carries the routing decision: ledger vs MEMORY.md vs
             # a sibling file. All three look similar from inside a turn, and picking
             # wrong is what produced the churn.
-            "description": ("Record ONE durable project fact and keep the project index pointing at it, in a single call: the fact is appended to projects/<project>/history/<topic>.md and a one-line pointer is inserted into that project MEMORY.md. Use it for anything a later session working on THIS project must know: a decision and why, a constraint, an exact value or command that worked, a failure mode not to repeat. Prefer it over editing MEMORY.md directly, because detail goes in the sibling and the index only ever gains one row per TOPIC, so it cannot blow the injection budget with prose. It refuses to write a duplicate and reports where the fact already lives. Requires an active project (set_project first, or pass project=). NOT for: session status, progress narratives or build/test results; facts that outlive one project (use remember() with global=true); multi-paragraph writeups (use write_local_file, then note the path)."),
+            "description": ("Record ONE durable project fact and keep the project index pointing at it, in a single call: the fact is appended to projects/<project>/history/<topic>.md and a one-line pointer is inserted into that project MEMORY.md. Use it for anything a later session working on THIS project must know: a decision and why, a constraint, an exact value or command that worked, a failure mode not to repeat. Prefer it over editing MEMORY.md directly, because detail goes in the sibling and the index only ever gains one row per TOPIC, so it cannot blow the injection budget with prose. It refuses to write a duplicate and reports where the fact already lives. Report the returned Pointer status exactly. Automatic maintenance and backups are separate from requested facts. Requires an active project (set_project first, or pass project=). NOT for: session status, progress narratives or build/test results; facts that outlive one project (use remember() with global=true); multi-paragraph writeups (use write_local_file, then note the path)."),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -2436,7 +2463,7 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                     "topic": {"type": "string",
                               "description": ("Slug for the sibling file, e.g. compaction writes history/compaction.md. Reusing an existing topic adds NO index row. Empty derives one from the fact.")},
                     "pointer": {"type": "string",
-                                "description": ("Optional index row text, max " + str(MEMORY_NOTE_POINTER_MAX) + " chars. Defaults to the first sentence of the fact; a paragraph is refused.")},
+                                "description": ("Optional index row text, max " + str(MEMORY_NOTE_POINTER_MAX) + " chars. Defaults to a short topic label. Keep details in the fact.")},
                     "section": {"type": "string",
                                 "description": ("Optional heading to open as a new ## section in the sibling file before the fact.")},
                     "project": {"type": "string",
@@ -3090,8 +3117,8 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                 "type": "object",
                 "properties": {
                     "chat_id": {"type": "string",
-                                "description": ("Which chat's ledger. Omit for the CURRENT "
-                                                "chat. Pass \"*\" for the global ledger "
+                                "description": ("Omit or use 'current' for the calling chat. "
+                                                "Pass a specific chat ID or \"*\" for the global ledger "
                                                 "alone.")},
                     "tag": {"type": "string",
                             "description": "Only entries carrying this tag."},
@@ -3348,7 +3375,8 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                                                  "offline the agent carries on with the main "
                                                  "model and tells you.")},
                     "tasks": {"type": "array",
-                              "description": ("Run SEVERAL children AT ONCE instead of "
+                              "description": ('A title alone is insufficient. Example: [{"task":"Review tests","mode":"read","endpoint":"consultant"}]. '
+                                          "Run SEVERAL children AT ONCE instead of "
                                               "one. Each item is an object with a "
                                               "'task' string and optionally its own "
                                               "'context' and 'endpoint'. Use this when "
@@ -3359,9 +3387,9 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                                               "`tasks` is present, `task`/`endpoint`/"
                                               "`name` at the top level are ignored and "
                                               "`context` is the shared default."),
-                              "items": {"type": "object",
+                              "items": {"type": "object", "required": ["task"],
                                         "properties": {
-                                            "task": {"type": "string"},
+                                            "task": {"type": "string", "minLength": 1},
                                             "context": {"type": "string"},
                                             "endpoint": {"type": "string"},
                                             "name": {"type": "string"},
@@ -3371,7 +3399,7 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                                             "folder": {"type": "string"}}}},
                     "name": {"type": "string",
                              "description": ("Optional: which team member to hire: Julie, "
-                                             "Shawn, Sydney, Stretchy, Ollie, Lucie, "
+                                             "Shawn, Sydney, Stretchy, Ollie, Lucy, "
                                              "Freddy, Butter or Kitty. Pass it when the "
                                              "job fits a role the user gave that agent. "
                                              "Omit it for any other job: a free agent "
@@ -3728,6 +3756,7 @@ DEFAULT_PERMS = {
     # B7: only ever appends inside projects/<slug>/, so asking every time would
     # re-create the interruption overhead this tool exists to remove. Same posture
     # as set_project and remember.
+    "search_memory":         "always",
     "memory_note":           "always",
     "set_clipboard":         "ask",
     "transcribe_audio":      "ask",
@@ -3832,6 +3861,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "compaction_threshold": COMPACTION_THRESHOLD_DEFAULT,   # auto-compact context at this % usage (0 = off); C1
     "compaction_keep_recent": COMPACTION_KEEP_RECENT_DEFAULT,  # most-recent message entries kept verbatim; C1
     "tool_keep_verbatim": TOOL_KEEP_VERBATIM_DEFAULT,  # newest tool results sent in full; older ones stubbed (0 = off)
+    "completion_mode": "prompt",  # prompt, off, tools or always
     "tool_nudge_every": TOOL_NUDGE_EVERY_DEFAULT,      # advisory efficiency note every N tool steps (0 = off; never ends a turn)
     "chat_render_window": CHAT_RENDER_WINDOW_DEFAULT,  # message entries rendered per chat view (0 = all); v1.1.36
     "project_memory_chars": PROJECT_MEMORY_DEFAULT,  # chars of the workspace MEMORY.md index injected each request (0 = off); v1.1.66
@@ -3842,6 +3872,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "spellcheck_words": [],       # user's "Add to dictionary" words, persisted; v1.1.78
     "sampling_defaults": dict(SAMPLING_DEFAULTS),  # sampler params applied to EVERY chat (Settings -> Sampling)
     "show_sampling_note": True,   # render one "what was actually sent" note per user prompt
+    "notify_reply": True, "notify_agent": True, "notify_error": True, "notify_review": True,
+    "settings_basic": False,
     "notify_sound": True,         # faint beep when a dialog opens while the window is in background
     # Studio mode (v1.1.77). The per-chat checkbox is the switch; these two govern
     # HOW MUCH it strips. Both default ON because that is the point of the mode -
@@ -3923,6 +3955,12 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
 
 IMAGE_EXTS   = {".png", ".jpg", ".jpeg"}
 TEXT_EXTS    = {".txt", ".md", ".json", ".csv", ".py", ".js", ".html", ".xml", ".log", ".yml", ".yaml", ".ini", ".toml"}
+TEXT_EXTS.update("""
+    .gd .gdshader .tscn .tres .godot .cs .csproj .sln .shader .glsl .vert .frag .hlsl .wgsl
+    .c .cc .cpp .cxx .h .hpp .rs .go .java .kt .swift .lua .rb .php .sh .ps1 .bat .cmd .sql
+    .ts .tsx .jsx .mjs .cjs .vue .svelte .css .scss .sass .less .svg .htm .jsonc .jsonl .cfg
+    .ini .conf .rst .mdx .dart .r .zig .gml .asm .cmake .properties .gradle .graphql
+""".split())
 
 # Signatures of anti-bot / JavaScript challenge pages (DataDome, Cloudflare, ...).
 # fetch_url cannot execute JS, so such sites only ever serve their "verify you are
@@ -4462,7 +4500,7 @@ def _expand_image_ref(p: dict) -> dict:
 #             messages in a row (strict chat templates reject that). Sent appended to that
 #             message's content; frozen on the message, so the KV prefix cache holds.
 #   teamauto - marks a standalone [Team update] message appended mid-turn.
-APP_LOCAL_MSG_KEYS = ("ts", "steered", "tnote", "finish_reason", "dur", "toks", "unans",
+APP_LOCAL_MSG_KEYS = ("dp_model", "ts", "steered", "tnote", "finish_reason", "dur", "toks", "unans",
                       "team", "teamauto")
 
 
@@ -5493,6 +5531,10 @@ def resolve_data_dir() -> Path:
             candidates.append(Path(local) / APP_NAME)
         except Exception:
             pass
+    if not local:
+        if (BASE_DIR / "deskpilot_settings.json").exists() or (BASE_DIR / "deskpilot_chats.json").exists():
+            candidates.append(BASE_DIR)
+        candidates.append(runtime.profile_root(APP_NAME))
     candidates.append(BASE_DIR)
     for cand in candidates:
         try:
@@ -6797,7 +6839,38 @@ def _chats_from_legacy_list(raw: list) -> Dict[str, Any]:
     return {"order": order, "chats": chats}
 
 
+_store = None
+
+
+def _active_store():
+    return _store if _store is not None and _store.path == Path(CHATS_FILE) else None
+
+
+def _history_stamp():
+    store = _active_store()
+    if store and store.revision:
+        return store.revision
+    return str(int(Path(CHATS_FILE).stat().st_mtime)) if Path(CHATS_FILE).exists() else None
+
+
 def load_chats() -> Dict[str, Any]:
+    global LOAD_FAILURE_NOTE
+    LOAD_FAILURE_NOTE = None
+    store = _active_store()
+    def validated():
+        data = _load_json_chats()
+        if LOAD_FAILURE_NOTE:
+            raise ValueError("Unreadable conversation history")
+        return data
+    data = store.load(validated) if store else _load_json_chats()
+    try:
+        _migrate_inline_images(data)
+    except Exception as exc:
+        runtime.event("history.images_failed", exc)
+    return data
+
+
+def _load_json_chats() -> Dict[str, Any]:
     global LOAD_FAILURE_NOTE
     LOAD_FAILURE_NOTE = None
     data = {"order": [], "chats": {}}
@@ -6818,18 +6891,14 @@ def load_chats() -> Dict[str, Any]:
         elif isinstance(parsed, dict) and isinstance(parsed.get("chats"), dict):
             chats = parsed["chats"]
             order = [c for c in (parsed.get("order") or []) if c in chats]
-            for cid in chats:                        # keep any unlisted chats too
-                if cid not in order:
+            listed = set(order)
+            for cid in chats:
+                if cid not in listed:
                     order.append(cid)
             data = {"order": order, "chats": chats}
         else:
             # Valid JSON, wrong shape: still bytes that must not be clobbered.
             _preserve_unreadable(CHATS_FILE, "unexpected top-level shape", raw_bytes)
-    try:
-        _migrate_inline_images(data)    # one-time shrink of legacy base64 images (no-op after run)
-    except Exception as e:
-        # A corrupt history must never block startup: keep the data as loaded.
-        print(f"[{APP_NAME}] Inline-image migration skipped: {e}")
     return data
 
 
@@ -6848,9 +6917,14 @@ def save_chats(chats: Dict[str, Any]) -> bool:
                   f"empty store: {LOAD_FAILURE_NOTE}")
             return False
     try:
-        _atomic_write(CHATS_FILE, json.dumps(chats, indent=1, ensure_ascii=False))
+        store = _active_store()
+        if store:
+            store.save(chats)
+        else:
+            _atomic_write(CHATS_FILE, json.dumps(chats, indent=1, ensure_ascii=False))
         return True
     except Exception as e:
+        runtime.event("history.save_failed", e)
         print(f"[Deskpilot] Failed to save chats: {e}")
         return False
 
@@ -7237,8 +7311,7 @@ def build_search_index(chats: Dict[str, Any]) -> tuple:
             con.executemany("INSERT INTO msgs_new VALUES(?,?,?,?,?,?)", rows)
             con.execute("DROP TABLE IF EXISTS msgs")
             con.execute("ALTER TABLE msgs_new RENAME TO msgs")
-            stamp = str(int((Path(CHATS_FILE).stat().st_mtime if Path(CHATS_FILE).exists()
-                             else time.time())))
+            stamp = _history_stamp() or str(int(time.time()))
             con.execute("INSERT OR REPLACE INTO meta VALUES('built_from_mtime',?)", (stamp,))
             con.execute("INSERT OR REPLACE INTO meta VALUES('rows',?)", (str(len(rows)),))
             con.execute("INSERT OR REPLACE INTO meta VALUES('chats',?)",
@@ -7291,7 +7364,7 @@ def search_index_is_stale(chats: Dict[str, Any]) -> bool:
             return True
         if got.get("chats") != want:
             return True
-        stamp = str(int(Path(CHATS_FILE).stat().st_mtime)) if Path(CHATS_FILE).exists() else None
+        stamp = _history_stamp()
         if stamp is None:
             return True
         return got.get("built_from_mtime") != stamp
@@ -7523,6 +7596,7 @@ def _ledger_read_raw(chat_id: str) -> List[dict]:
 _LEDGER_LAST_ERROR: Optional[str] = None
 
 
+@memories.locked
 def _ledger_append(chat_id: str, text: str, tags: Optional[List[str]] = None,
                    source: str = "model") -> Optional[dict]:
     """Append one entry. Returns the stored entry, or None when nothing was written.
@@ -8909,7 +8983,7 @@ PLAN_ALLOWED_TOOLS = frozenset({
     # reading the web
     "searxng_search", "exa_search", "firecrawl_scrape", "fetch_url",
     # reading the app's own memory
-    "search_chats", "read_archive", "read_ledger",
+    "search_chats", "read_archive", "read_ledger", "search_memory",
     # reading the screen, the clipboard, audio
     "capture_screen", "get_clipboard_text", "transcribe_audio",
     # reading what an MCP server ADVERTISES. Its callable tools are not here: an
@@ -9307,7 +9381,7 @@ class _AgentJob:
                  "wake", "progress_step", "stop_to", "idle_since", "task_from",
                  # Batch E: the phase clock, the hung flag, restart lineage
                  "phase", "phase_since", "phase_what", "signal_t", "chunks", "cpu_known",
-                 "hung", "hung_since", "restarted_to", "restart_of", "endpoint_req",
+                 "hung", "hung_since", "restarted_to", "restart_of", "endpoint_req", "lead_endpoint", "routed_to", "outside_project",
                  # Batch F: its workspace, known as soon as it is made (rows, apply)
                  "ws_path",
                  # Batch G: its running bill (all tasks), and the team notes it was last given
@@ -9323,10 +9397,11 @@ class _AgentJob:
                  "team_note",
                  # v1.2.148: its card (title, role it was hired with, files not applied yet), and
                  # the model that was offline, so it runs on the main model ("" = none)
-                 "title", "role", "pending_n", "fell_back", "fell_why")
+                 "title", "role", "pending_n", "fell_back", "fell_why", "workflow")
 
     def __init__(self, jid: str, chat_id: str, name: str, task: str, context: str,
                  endpoint: str, ctx: AgentContext):
+        self.workflow = None
         self.id = jid
         self.chat_id = chat_id
         self.name = name
@@ -9395,6 +9470,7 @@ class _AgentJob:
         self.hung_since = 0.0
         self.restarted_to = ""            # the job id that replaced it (restart)
         self.restart_of = ""              # the uid it replaced
+        self.lead_endpoint, self.routed_to, self.outside_project = endpoint, "", False
         self.endpoint_req = endpoint      # the endpoint ASKED for (a restart asks again)
         self.ws_path = ""
         # H4: {} = never reviewed; {"state": "reviewing" | "done", "round", "findings", ...}.
@@ -9488,10 +9564,90 @@ def agent_auto_name(task: str, n: int) -> str:
     return "%s-%d" % (stem[:28], int(n))
 
 
+class AgentReply(str):
+    """Preserve the provider's finish reason through the existing request tuple."""
+    def __new__(cls, text, finish=None):
+        reply = super().__new__(cls, text or "")
+        reply.finish = str(finish or "").lower()
+        return reply
+
+
+def agent_route_label(job):
+    requested = job.lead_endpoint or "omitted"
+    actual = job.routed_to or ("pending" if job.state in ("running", "queued") else "none")
+    return "Requested endpoint: %s | Actual endpoint: %s" % (requested, actual)
+
+
+def agent_review_path(project, raw):
+    """Default reviewer reads to the project. Keep explicit workspace paths usable."""
+    root = project_dir(project).resolve()
+    base = default_workspace_root().resolve()
+    path = Path(os.path.expanduser(str(raw or ".")))
+    if not path.is_absolute():
+        # A named projects/... path is an intentional workspace-relative reference.
+        direct = base / path
+        path = direct if direct.is_relative_to(root.parent) else root / path
+    if path in (base, root.parent):
+        path = root
+    return str(path), not path.resolve().is_relative_to(root)
+
+
+def agent_report_issue(text):
+    reason = getattr(text, "finish", "")
+    if reason in ("length", "max_tokens", "max_output_tokens"):
+        return "the provider reached its output limit"
+    if reason in ("tool_calls", "function_call"):
+        return "the provider indicated a tool call without a usable request"
+    if reason in ("content_filter", "error"):
+        return "the provider stopped the response (%s)" % reason
+    body = (text or "").strip()
+    if not body:
+        return "no final answer was returned"
+    # Some local templates emit raw tool syntax in the text channel. Never
+    # execute it. Ignore quoted examples in fenced code and inline literals.
+    prose = re.sub(r"```.*?```|`[^`\n]+`", "", body, flags=re.S)
+    if re.search(r"<(?:tool_calls?|function_call|arg_key)(?=[:\s>])|<\|tool_call(?:s)?_begin\|>", prose, re.I):
+        return "a tool request appeared as plain text and was not executed"
+    if re.match(r"^<(think|analysis|reasoning)>", body, re.I):
+        if not re.sub(r"^<(think|analysis|reasoning)>.*?</\1>", "", body, flags=re.I | re.S).strip() or \
+                not re.search(r"</(?:think|analysis|reasoning)>", body, re.I):
+            return "only a reasoning block was returned"
+    return ""
+
+
+def agent_compact_history(msgs):
+    """Reduce old complete tool rounds, preserving instructions and the newest exchange."""
+    starts = [i for i,m in enumerate(msgs) if m.get("role") == "assistant" and m.get("tool_calls")]
+    if len(starts) < 2:
+        return False
+    out, excerpts = [], []
+    for i, msg in enumerate(msgs):
+        if i < starts[-1] and msg.get("role") == "assistant" and msg.get("tool_calls"):
+            continue
+        if i < starts[-1] and msg.get("role") == "tool":
+            excerpts.append("%s: %s" % (msg.get("name", "tool"), str(msg.get("content") or "")[:180]))
+            continue
+        if excerpts:
+            out.append({"role":"assistant", "content":"[Earlier tool results shortened. Recheck details as needed.]\n"
+                        + "\n".join(excerpts[-6:])})
+            excerpts.clear()
+        out.append(msg)
+    if agent_estimate_tokens(out) >= agent_estimate_tokens(msgs):
+        return False
+    msgs[:] = out
+    return True
+
+
+def agent_outcome(state):
+    return {"incomplete": "Incomplete report", "context_full": "Context full",
+            "too_big": "Task too large", "steps": "Step limit", "capped": "Token limit",
+            "timeout": "Time limit"}.get(state, "")
+
+
 def agent_result_state(res: dict) -> str:
     """Map a child result's internal state onto the three terminal job states."""
     s = str((res or {}).get("state") or "error")
-    if s in ("done", "capped") and str((res or {}).get("report") or "").strip():
+    if s == "done" and str((res or {}).get("report") or "").strip():
         return "done"
     if s == "stopped":
         return "cancelled"
@@ -9788,6 +9944,7 @@ TOOL_TITLES = {
     "get_clipboard_text": ("Read the clipboard",), "set_clipboard": ("Copied to the clipboard",),
     "transcribe_audio": ("Transcribed %s", "path", "base"),
     "search_chats": ("Searched old chats for \u201c%s\u201d", "query"),
+    "search_memory": ("Searched project memory", "", "", "query"),
     "read_archive": ("Read an older part of a chat",), "read_ledger": ("Read the work log",),
     "remember": ("Saved a memory", "", "", "text"), "memory_note": ("Saved a project note", "", "", "fact"),
     "set_project": ("Set the project to %s", "name"), "list_skills": ("Listed the skills",),
@@ -9861,7 +10018,8 @@ def agent_team(settings: Any) -> Dict[str, dict]:
     for k, v in (raw.items() if isinstance(raw, dict) else ()):
         nm = agent_name_canon(k)
         if nm and isinstance(v, dict):
-            rows.setdefault(nm, v)
+            if nm not in rows or k == nm:
+                rows[nm] = v
     out = {}
     for nm in AGENT_NAMES:
         r = rows.get(nm) or {}
@@ -10145,8 +10303,8 @@ def agent_team_notes_delete_chat(chat_id: Any) -> None:
 
 
 def _agent_jobobj_new(proc) -> int:
-    """Windows: a job object holding `proc` (and every process it starts afterwards), used only
-    to READ the tree's CPU time. Not kill-on-close: closing it must not change what the command
+    """Windows job for CPU sampling and explicit cancellation of the child tree.
+    No kill-on-close flag. Closing it after normal completion must not change what the command
     leaves behind. Returns the handle, 0 when unavailable (other OS, or any call failed)."""
     if os.name != "nt":
         return 0
@@ -10189,6 +10347,20 @@ def _agent_jobobj_cpu(handle: int) -> Optional[float]:
         return (info.TotalUserTime + info.TotalKernelTime) / 1e7     # 100 ns units
     except Exception:
         return None
+
+
+def _agent_cancel_command(proc, handle: int) -> None:
+    """Stop only this agent's command. Job membership survives loss of the shell."""
+    if handle and os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            if ctypes.windll.kernel32.TerminateJobObject(wintypes.HANDLE(handle), 1):
+                proc.wait(timeout=2)
+                return
+        except Exception:
+            pass
+    _kill_process(proc)
 
 
 def _agent_jobobj_close(handle: int) -> None:
@@ -10322,7 +10494,7 @@ def agent_workspace_root() -> Path:
 # The owner chose the names. A worker takes the first free one, in this order, and works in
 # <agents folder>\<Name>. A name is busy while its agent is on ANY chat's roster, so two agents
 # never share a folder. Reviewers (H4) are "Reviewer-<model>" and get no folder: they never write.
-AGENT_NAMES = ("Julie", "Shawn", "Sydney", "Stretchy", "Ollie", "Lucie", "Freddy", "Butter",
+AGENT_NAMES = ("Julie", "Shawn", "Sydney", "Stretchy", "Ollie", "Lucy", "Freddy", "Butter",
                "Kitty")
 # A name's folder that still holds an earlier agent's work is MOVED here before the name is
 # reused - never deleted - so a retired agent's unapplied changes survive (apply finds them by
@@ -10336,6 +10508,8 @@ _AGENTS_DIR_ERROR = ""             # why the configured folder was refused ("" =
 def agent_name_canon(name: Any) -> str:
     """The team name `name` means (case-insensitive), or "" when it is not one of AGENT_NAMES."""
     n = str(name or "").strip().lower()
+    if n == "lucie":  # preserve saved role and endpoint assignments
+        n = "lucy"
     return next((x for x in AGENT_NAMES if x.lower() == n), "")
 
 
@@ -11619,7 +11793,7 @@ def sweep_review_scratch(max_age_s: float = REVIEW_SCRATCH_MAX_AGE_S) -> int:
     n = 0
     try:
         now = time.time()
-        for d in agent_workspace_root().glob("_review-*"):
+        for d in (p for root in {agent_workspace_root(), main_review_storage()} for p in root.glob("_review-*")):
             try:
                 if d.is_dir() and now - d.stat().st_mtime > max_age_s and remove_review_scratch(str(d)):
                     n += 1
@@ -11968,15 +12142,26 @@ _MR_MIRRORS: Dict[str, MainReviewMirror] = {}
 _MR_GUARD = threading.Lock()
 
 
+def main_review_storage() -> Path:
+    """Keep review snapshots out of another workspace's configured Agents folder."""
+    agents = agent_workspace_root()
+    if _ACTIVE_FILE_WORKSPACE and _AGENTS_DIR_OVERRIDE:
+        workspace = default_workspace_root().resolve()
+        if not agents.resolve().is_relative_to(workspace):
+            scope = memories.digest(os.path.normcase(str(workspace)).encode())[:20]
+            return GEN_DIR.parent / "review-workspaces" / scope
+    return agents
+
+
 def main_review_mirror(root: Any) -> MainReviewMirror:
     """The one mirror object for a project folder (by its resolved, case-folded path), stored under
-    <Agents folder>/_mirror/<name>-<hash>."""
+    the active review storage folder under _mirror/<name>-<hash>."""
     try:
         rp = Path(root).resolve()
     except Exception:
         rp = Path(root)
     key = os.path.normcase(str(rp)).lower()
-    store = agent_workspace_root() / MAIN_REVIEW_MIRROR_DIR / (
+    store = main_review_storage() / MAIN_REVIEW_MIRROR_DIR / (
         _checkpoint_component(rp.name or "root")[:40] + "-" +
         hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:10])
     with _MR_GUARD:
@@ -11992,6 +12177,8 @@ def main_review_diff(review_dir: Path, changes: List[dict]) -> str:
     parts = []
     for c in changes:
         rel = c["rel"]
+        if c.get("origin"):
+            parts.append("# %s - %s\n" % (rel, c["origin"]))
         if c.get("binary"):
             parts.append("Binary or very large file %s: %s (not shown)\n" % (c["status"], rel))
             continue
@@ -12037,7 +12224,7 @@ def main_review_mark_interrupted(base: Optional[Path] = None) -> int:
     promise a result forever (owner's 1.2.178 test, P4). Returns how many. Never raises."""
     n = 0
     try:
-        base = base or (agent_workspace_root() / MAIN_REVIEW_DIR)
+        base = base or (main_review_storage() / MAIN_REVIEW_DIR)
         for d in base.iterdir():
             f = d / "review.md"
             try:
@@ -12066,7 +12253,7 @@ def main_review_prune(keep: int = MAIN_REVIEW_KEEP) -> int:
     """Remove all but the newest `keep` review folders. Returns how many went. Never raises."""
     n = 0
     try:
-        base = agent_workspace_root() / MAIN_REVIEW_DIR
+        base = main_review_storage() / MAIN_REVIEW_DIR
         dirs = sorted((d for d in base.iterdir() if d.is_dir()),
                       key=lambda d: d.stat().st_mtime, reverse=True)
         for d in dirs[keep:]:
@@ -12825,19 +13012,52 @@ def _agent_create(client, kw: dict, timeout):
                     hook()
                 except Exception:
                     pass
-            text, usage = _probe_reply_text(resp, include_reasoning=True)
-            return text, _probe_tool_calls(resp), _usage_dict(usage), ""
+            text, usage = _probe_reply_text(resp)
+            choice = (getattr(resp, "choices", None) or [None])[0]
+            return AgentReply(text, getattr(choice, "finish_reason", None)), _probe_tool_calls(resp), _usage_dict(usage), ""
         return _agent_stream_collect(resp, hook)
     return "", [], None, "request failed"
+
+
+def _repeating_arguments(raw, added):
+    """Sample bounded tails every 512 chars. Require sustained exact cycles."""
+    if len(raw) < 8192 or len(raw) // 512 == (len(raw) - added) // 512:
+        return False
+    tail = raw[-16384:]
+    period = (tail + tail).find(tail, 1)
+    if period * 8 <= len(tail):
+        return True
+    # A partial final cycle or a non-repeating JSON prefix.
+    end = len(tail)
+    anchor = tail[-128:]
+    pos = tail.rfind(anchor, 0, end - 1)
+    if pos < 0:
+        return False
+    size = end - 128 - pos
+    return size * 8 <= 8192 and tail[-8192:-size] == tail[-8192 + size:]
+
+
+def _tool_batch_problem(calls, finish):
+    if not calls:
+        return ""
+    if finish in ("length", "content_filter", "error", "interrupted", "repetition"):
+        return "finish_reason=" + finish
+    for call in calls:
+        try:
+            raw = call.get("arguments") or "{}"
+            if not call.get("name") or not isinstance(json.loads(raw), dict):
+                return "missing tool name or invalid argument object"
+        except (ValueError, TypeError, RecursionError):
+            return "incomplete or malformed JSON"
+    return ""
 
 
 def _agent_stream_collect(resp, hook=None):
     """Assemble a streamed completion: (text, tool_calls, usage, error). Never raises.
 
     Tool-call fragments arrive keyed by `index`: the id and name usually come once, the
-    arguments in pieces. Reasoning text is kept only as the fallback when there is no content,
-    the same rule _probe_reply_text applies to a whole reply."""
-    content, reasoning = [], []
+    arguments in pieces. Reasoning alone cannot serve as a report."""
+    content, finish = [], None
     slots: Dict[int, Dict[str, str]] = {}
     usage = None
     try:
@@ -12856,15 +13076,13 @@ def _agent_stream_collect(resp, hook=None):
             if u is not None:
                 usage = _usage_dict(u) or usage
             for c in (getattr(ch, "choices", None) or []):
+                finish = getattr(c, "finish_reason", None) or finish
                 d = getattr(c, "delta", None)
                 if d is None:
                     continue
                 t = getattr(d, "content", None)
                 if t:
                     content.append(str(t))
-                r = getattr(d, "reasoning_content", None) or getattr(d, "reasoning", None)
-                if r and isinstance(r, str):
-                    reasoning.append(r)
                 for i, tc in enumerate(getattr(d, "tool_calls", None) or []):
                     idx = getattr(tc, "index", None)
                     idx = i if idx is None else int(idx)
@@ -12877,11 +13095,18 @@ def _agent_stream_collect(resp, hook=None):
                             s["name"] = str(fn.name)
                         if getattr(fn, "arguments", None):
                             s["arguments"] += str(fn.arguments)
+                        if _repeating_arguments(s["arguments"], len(str(fn.arguments))):
+                            try:
+                                resp.close()
+                            except Exception:
+                                pass
+                            return AgentReply("", "repetition"), [], usage, ""
     except Exception as exc:
         return "", [], usage, "the reply stream broke: %s" % str(exc)[:360]
-    text = "".join(content)
-    if not text.strip() and reasoning:
-        text = "".join(reasoning)
+    problem = _tool_batch_problem(list(slots.values()), finish)
+    if problem:
+        return AgentReply("", "partial_tool: " + problem), [], usage, ""
+    text = AgentReply("".join(content), finish)
     calls = [{"id": s["id"] or "call_%d" % k, "name": s["name"], "arguments": s["arguments"]}
              for k, s in sorted(slots.items()) if s["name"]]
     return text, calls, usage, ""
@@ -13779,14 +14004,13 @@ def _note_norm(s) -> str:
 
 def _note_slug_from_fact(fact: str) -> str:
     """Fallback topic when the caller did not name one: first few words, keyed."""
-    words = re.findall(r"[a-zA-Z0-9]+", str(fact or ""))[:3]
+    topic = re.sub(r"\b[A-Za-z]+-\d+\b", "", str(fact or ""))
+    words = re.findall(r"[a-zA-Z0-9]+", topic)[:3]
     return project_key("-".join(words)) or "notes"
 
 
 def _note_first_sentence(text: str) -> str:
-    """The default pointer: the leading sentence, whitespace-flattened, capped. A pointer
-    is a label, so if the first sentence is itself too long it is truncated with a marker
-    rather than silently becoming a paragraph in the index."""
+    """Recognize legacy first-sentence pointers when recovering a label."""
     flat = re.sub(r"\s+", " ", str(text or "")).strip()
     m = re.split(r"(?<=[.!?])\s+", flat, maxsplit=1)
     s = (m[0] if m else flat).strip()
@@ -13800,8 +14024,7 @@ def memory_note_search(project: str, fact: str) -> list:
 
     Returns [(rel_path, line_no, score)] best-first. Substring on the normalised text
     scores 1.0; otherwise a Jaccard token overlap per paragraph, kept at or above
-    MEMORY_NOTE_SIMILAR. Bounded by MEMORY_NOTE_SCAN_MAX bytes so a large history/ cannot
-    make a note call hang.
+    MEMORY_NOTE_SIMILAR. Check the full project, including files beyond the old scan limit.
 
     The score is RETURNED rather than swallowed: an 0.82 near-match is a judgement the
     model should make with the file:line in front of it, not a silent accept or reject.
@@ -13813,7 +14036,7 @@ def memory_note_search(project: str, fact: str) -> list:
         if not want or not root.is_dir():
             return out
         wt = set(want.split())
-        budget = MEMORY_NOTE_SCAN_MAX
+        # Scan all paragraphs on durable writes, even beyond the old alphabetical cutoff.
         # MEMORY.md is EXCLUDED: a pointer row there is by design a truncated copy of a
         # fact, so treating it as the fact's home would make the second note on any
         # topic report "already recorded in MEMORY.md" and misdirect the reader.
@@ -13821,15 +14044,13 @@ def memory_note_search(project: str, fact: str) -> list:
                             if p.name != PROJECT_MEMORY_NAME]
                        + list((root / "history").glob("*.md")))
         for f in files:
+            if not f.resolve().is_relative_to(root.resolve()) or f.is_symlink():
+                continue
             try:
                 txt = f.read_text(encoding="utf-8", errors="replace")
             except Exception:
                 continue
-            budget -= len(txt)
-            if budget < 0:
-                out.append(("<scan stopped: project markdown exceeds %d chars>"
-                            % MEMORY_NOTE_SCAN_MAX, 0, 0.0))
-                break
+
             # Walk paragraphs while tracking the line each one starts on. re.split() would
             # lose the offsets, and a wrong line number is worse than none: the model would
             # open the file and not find the text.
@@ -13867,7 +14088,7 @@ def memory_note_index_edit(text: str, rel_target: str, pointer: str) -> tuple:
             'created'    (a new row was inserted)
             'no-file'    (empty text; the caller reports rather than inventing an index)
 
-    The section is created immediately after the H1 if absent, carrying its own table
+    The section is created after the opening description if absent, carrying its own table
     header. Two measured reasons: (a) 4 of 7 indexes are table-dominant and 3
     bullet-dominant, so parsing someone else's table means supporting every shape; (b) both
     injection paths keep the HEAD and drop the TAIL when over budget, so a bottom-appended
@@ -13881,7 +14102,7 @@ def memory_note_index_edit(text: str, rel_target: str, pointer: str) -> tuple:
     if not str(text or "").strip():
         return text, "no-file"
     ls = text.split("\n")
-    esc = str(pointer or "").replace("|", "\\|").strip()
+    esc = re.sub(r"\s+", " ", str(pointer or "")).replace("|", "\\|").strip()
     if len(esc) > MEMORY_NOTE_POINTER_MAX:
         # Truncation is announced, never silent: a row that reads as a complete pointer
         # while quietly missing its tail is worse than one that admits it was cut.
@@ -13902,16 +14123,18 @@ def memory_note_index_edit(text: str, rel_target: str, pointer: str) -> tuple:
         # section's table and drop a row in the wrong place.
         seen = -1
         for i in range(si + 1, len(ls)):
+            if re.match(r"^#{1,6}\s",ls[i]):
+                break
             if ls[i].strip().startswith("|"):
                 seen = i
             elif seen >= 0:
                 break
         if seen >= 0:
-            ls.insert(seen + 1, row)
+            ls[seen+1:seen+1] = [row] + ([""] if seen+1<len(ls) and ls[seen+1].strip() else [])
             return "\n".join(ls), "created"
         # Section exists but was hand-edited into having no table: rebuild under it
         # rather than abandoning the pointer.
-        ls[si + 1:si + 1] = ["", "| Where | What |", "|---|---|", row]
+        ls[si + 1:si + 1] = ["", "| Where | What |", "|---|---|", row, ""]
         return "\n".join(ls), "created"
 
     at = 0
@@ -13922,7 +14145,17 @@ def memory_note_index_edit(text: str, rel_target: str, pointer: str) -> tuple:
     sec = [MEMORY_NOTE_SECTION, "",
            "<!-- pointers only; the detail lives in the file named. Written by memory_note. -->",
            "", "| Where | What |", "|---|---|", row]
-    ls[at:at] = [""] + sec
+    # Keep the opening paragraph with its H1, including index identifiers.
+    if at or ls:
+        first = at
+        while first < len(ls) and not ls[first].strip():
+            first += 1
+        end = first
+        while end < len(ls) and ls[end].strip() and not re.match(r"^\s*(?:#|\||[-*+] |<!--|~~~|\x60{3})", ls[end]):
+            end += 1
+        if 0 < end-first and len("\n".join(ls[first:end])) <= 800:
+            at = end
+    ls[at:at] = ([""] if at else []) + sec + ([""] if at == len(ls) or ls[at].strip() else [])
     return "\n".join(ls), "created"
 
 
@@ -13949,7 +14182,7 @@ def _active_project_block(name: str, budget: int = PROJECT_MEMORY_PROJECT_MAX) -
     slices a row in half and an incomplete rule reads as a real one.
     """
     name = str(name or "").strip()
-    if not name:
+    if not name or budget<=0:
         return ""
     try:
         p = project_memory_path(name)
@@ -14029,7 +14262,7 @@ def _agents_md_block(workspace: Any, budget: int = AGENTS_MD_MAX) -> str:
 
 
 def _injected_context(settings: Any, project: Any, studio: str, workspace: Any,
-                      plan: bool = False) -> str:
+                      plan: bool = False, indexes=None) -> str:
     """Everything that rides BESIDE SYSTEMPROMPT.md, assembled ONE way.
 
     Extracted because the two surfaces that need it each built it themselves and had DRIFTED: the
@@ -14047,8 +14280,14 @@ def _injected_context(settings: Any, project: Any, studio: str, workspace: Any,
         txt = _project_memory_text(settings or {})
         if txt:
             parts.append(txt)
+            if indexes is not None:
+                indexes["workspace_index"]=txt
     if studio != "pure":
-        for blk in (_active_project_block(project), _agents_md_block(workspace)):
+        from project_hub import project_brief
+        project_index=_active_project_block(project, memories.options(settings)["project"])
+        if indexes is not None:
+            indexes["project_index"]=project_index
+        for blk in (project_brief(project), project_index, _agents_md_block(workspace)):
             if blk:
                 parts.append(blk)
     # Batch 7: the plan brief goes LAST on purpose. It is the block that appears
@@ -14085,6 +14324,7 @@ def _handoff_system_message(settings: Any, chat: Any, model: str) -> Optional[di
     if base is None:
         return None
     block = _injected_context(settings, chat_project(chat), "off", ws, plan=False)
+    base, block = memories.filter_prompt(settings, chat_project(chat), (settings or {}).get("server_url",""), base, block)
     if not block:
         return base
     return {"role": "system",
@@ -14143,7 +14383,7 @@ def memory_budget_note(path, settings: dict) -> str:
             if p == project_memory_file(s).resolve():
                 budget, kind = idx_budget, "workspace index"
             elif p.parent.parent == projects_root() and p.parent.is_dir():
-                budget, kind = int(PROJECT_MEMORY_PROJECT_MAX), "project memory"
+                budget, kind = memories.options(s)["project"], "project memory"
             else:
                 return ""              # projects/<name>/history/MEMORY.md etc.
         except Exception:
@@ -16357,6 +16597,38 @@ def is_context_overflow_error(msg: str) -> bool:
     return False
 
 
+def _request_parts(request, names, indexes, excerpts):
+    """Estimate components of the final outgoing request, without retaining user text."""
+    messages=request.get("messages", [])
+    system="\n".join(str(m.get("content") or "") for m in messages if m.get("role")=="system")
+    seg=_ctx_segment_sizes({"role":"system","content":system},request.get("tools"),messages,names)
+    if not seg:
+        return {}
+    span=_sp_block_span(system,"memory")
+    if span:
+        indexes=dict(indexes,workspace_index=system[slice(*span)])
+    for key in ("workspace_index","project_index"):
+        value=indexes.get(key)
+        seg[key]=min(seg["system"],len(value)//4) if value and value in system else 0
+        seg["system"]-=seg[key]
+    non_system=[m for m in messages if m.get("role")!="system"]
+    last=next((i for i in reversed(range(len(non_system))) if non_system[i].get("role")=="user"),None)
+    latest=non_system[last] if last is not None else {}
+    size=estimate_prompt_tokens([latest])
+    seg["recall"]=min(size,len(excerpts)//4) if excerpts and excerpts in str(latest.get("content")) else 0
+    seg["current_input"]=max(0,size-seg["recall"])
+    seg["messages"]=max(0,seg["messages"]-size)
+    return seg
+
+
+def _elapsed_label(seconds):
+    if seconds < .001:
+        return "<1 ms"
+    if seconds < 1:
+        return f"{seconds*1000:.0f} ms"
+    return f"{seconds:.1f}s"
+
+
 def compute_speed_readout(usage: Optional[dict], full_content: str, full_reasoning: str,
                           tool_acc: dict, t0: float, first_token_t: Optional[float],
                           last_token_t: Optional[float], turn_total: int = 0) -> Optional[str]:
@@ -16371,29 +16643,22 @@ def compute_speed_readout(usage: Optional[dict], full_content: str, full_reasoni
     tokens are added on top (exact usage count when known, char-based live
     estimate while streaming). It resets to 0 at the start of each new prompt.
     Returns None when there is nothing meaningful to display."""
-    ttft = (first_token_t - t0) if first_token_t else 0.0
-    span_ok = bool(first_token_t and last_token_t)
-
-    if usage and usage.get("completion_tokens"):
-        toks = int(usage["completion_tokens"])
-        total_toks = max(0, int(turn_total or 0)) + toks
-        if toks >= 2 and span_ok:
-            rate = (toks - 1) / max(0.05, last_token_t - first_token_t)
-            return f"⚡ {rate:.1f} tok/s · {total_toks} tok · TTFT {ttft:.1f}s"
-        return f"⚡ {total_toks} tok · TTFT {ttft:.1f}s"
-
-    if full_content or full_reasoning or tool_acc:
-        # Tool-call argument characters count toward the estimate too, so a pure
-        # tool-call step (no visible text) still produces a readout.
-        tool_chars = sum(len(tc.get("args", "")) for tc in tool_acc.values())
-        est = max(1, (len(full_content) + len(full_reasoning) + tool_chars) // 4)
-        total_est = max(0, int(turn_total or 0)) + est
-        if est >= 2 and span_ok:
-            rate = (est - 1) / max(0.05, last_token_t - first_token_t)
-            return f"⚡ ~{rate:.1f} tok/s (≈{total_est} tok) · TTFT {ttft:.1f}s"
-        return f"⚡ ≈{total_est} tok · TTFT {ttft:.1f}s"
-
-    return None
+    actual = (usage or {}).get("completion_tokens")
+    chars = len(full_content)+len(full_reasoning)+sum(len(tc.get("args","")) for tc in tool_acc.values())
+    if not actual and not chars:
+        return None
+    tokens=int(actual) if actual else max(1,chars//4)
+    prefix="" if actual else "~"
+    parts=[]
+    if first_token_t is not None:
+        span=(last_token_t or first_token_t)-first_token_t
+        # A single buffered chunk has no observable decode interval.
+        if tokens>=2 and span>=.1:
+            parts.append(f"{prefix}{(tokens-1)/span:.1f} tok/s")
+    parts.append(f"{prefix}{max(0,int(turn_total or 0))+tokens} tok")
+    if first_token_t is not None:
+        parts.append("TTFT "+_elapsed_label(max(0,first_token_t-t0)))
+    return " \u00b7 ".join(parts)
 
 
 def estimate_prompt_tokens(messages: List[dict]) -> int:
@@ -16704,7 +16969,8 @@ def turn_meta(t0: Optional[float], usage: Optional[dict]) -> dict:
     out: dict = {}
     if t0:
         try:
-            out["dur"] = round(max(0.0, time.time() - float(t0)), 1)
+            elapsed = max(0.0, time.time() - float(t0))
+            out["dur"] = round(elapsed, 3 if elapsed < 1 else 1)
         except (TypeError, ValueError):
             pass
     try:
@@ -16733,7 +16999,7 @@ def turn_footer_text(msg: Optional[dict]) -> str:
     bits = []
     d = msg.get("dur")
     if isinstance(d, (int, float)) and not isinstance(d, bool) and d >= 0:
-        bits.append("took %.0fs" % d if d < 10 else "took %.1fs" % d)
+        bits.append("took " + (_elapsed_label(d) if d else "under 0.1s"))
     t = msg.get("toks")
     if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0:
         bits.append("%.1fk tok" % (t / 1000.0) if t >= 1000 else "%d tok" % int(t))
@@ -17053,6 +17319,7 @@ class DeskpilotApp:
         self._accordions: Dict[str, dict] = {}
         self._pending_tool_output: Optional[str] = None   # sid of the "running" tool-output section
         self._attachments: List[Path] = []
+        self._chat_drafts = {}
         self._perm_combos: Dict[str, tuple] = {}   # tool -> (chip label, state) - name kept for the UI tests
         self._mic_active = False
         self._mic_phrases = 0          # phrases transcribed this session (shown in the status line)
@@ -18757,6 +19024,7 @@ class DeskpilotApp:
             # kept text would end mid-sentence ("...the retry ladder") - which reads like
             # an arbitrary cut rather than a clean one.
             _mirror = _mirror[:_cut + 1].rstrip() + _note
+        memories.suggest(self.settings, chat_project(chat), "Compaction "+chat_id, summary_text)
         _ledger_append(chat_id, _mirror,
                        tags=[f"compaction{compaction_number}", "auto"], source="compaction")
         why["folded"], why["number"] = len(old_msgs), compaction_number
@@ -19632,6 +19900,7 @@ class DeskpilotApp:
             # Deliberately NOT send_message(): the input box is empty and that path would
             # append a second user message. Start the worker on the seeded history instead
             # - same button/busy bookkeeping as any turn, so _finish_turn_ui still owns it.
+            self._steer_clear()
             self._busy = True
             self._stop_event.clear()
             self.send_btn.configure(text="\u23f9 Stop", bg=COL["danger"], activebackground=COL["stop_hover"],
@@ -19648,6 +19917,13 @@ class DeskpilotApp:
             threading.Thread(target=self._chat_worker,
                              args=(cid, list(fresh["messages"])), daemon=True).start()
 
+    def _endpoint_readout(self, conn, state):
+        """Only show results for the connection that actually made the request."""
+        if all(self.settings.get(k) == conn.get(k) for k in ("server_url", "api_key", "model_name")):
+            self._endpoint_status = state
+            self._endpoint_revision = getattr(self, "_endpoint_revision", 0) + 1
+            self._chrome_dirty = True
+
     def _refresh_ctx_topbar(self) -> None:
         """Background-fetch {server_url}/models and refresh the top-bar context
         readout. Non-blocking; called on startup, after settings changes, and at the
@@ -19657,6 +19933,19 @@ class DeskpilotApp:
         When /models reports no window, the engine's own admin endpoints are probed
         on the SAME worker thread - never the main thread - and the result is
         carried into the same _post so the gauge is updated once, not twice."""
+        conn = {k: self.settings.get(k) for k in PROFILE_KEYS}
+        identity = tuple(conn.get(k) for k in ("server_url", "api_key", "model_name"))
+        if identity != getattr(self, "_endpoint_identity", None):
+            self._endpoint_identity = identity
+            self._endpoint_status = "Unknown" if _ctx_override(self.settings) else "Checking"
+            self._listed_models = []
+            self._lab_info = {}
+            self._served_by = ""
+            self._ctx_learned = self._ctx_total = 0
+            self._ctx_source = ""
+            self._chrome_dirty = True
+        revision = getattr(self, "_endpoint_revision", 0)
+        ticket = self._ctx_ticket = object()
         url = (self.settings.get("server_url") or "").strip()
         if not url:
             return
@@ -19664,7 +19953,8 @@ class DeskpilotApp:
         want = (self.settings.get("model_name") or "").strip()
         if _ctx_override(self.settings):
             # A manual override is authoritative; no need to ask the server.
-            self._post(lambda: self._update_ctx_topbar([]), key="ctx_topbar")
+            self._post(lambda: self._update_ctx_topbar([]) if self._ctx_ticket is ticket else None,
+                       key="ctx_topbar")
             return
 
         routing = str(self.settings.get("provider_routing") or "")
@@ -19680,7 +19970,17 @@ class DeskpilotApp:
             probe = None
             if not any(_entry_context_length(m) for m in info):
                 probe = probe_server_context(url, key, want_model=want)
-            self._post(lambda: self._update_ctx_topbar(info, probe))
+            def apply():
+                if self._ctx_ticket is not ticket:
+                    return
+                self._lab_info = {str(m["id"]): m for m in info if isinstance(m, dict) and m.get("id")}
+                self._listed_models = list(dict.fromkeys(str(m["id"]) for m in info
+                                                         if isinstance(m, dict) and m.get("id")))
+                if revision == getattr(self, "_endpoint_revision", 0):
+                    self._endpoint_readout(conn, "Connected" if info or probe else "Unverified")
+                self._update_ctx_topbar(info, probe)
+                self._chrome_dirty = True
+            self._post(apply)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -19912,6 +20212,7 @@ class DeskpilotApp:
         except Exception:
             pass
         agent_team_notes_delete_chat(cid)    # Batch G: its project-less team notes too
+        getattr(self, "_chat_drafts", {}).pop(cid, None)
         self.chats["chats"].pop(cid, None)
         if cid in self.chats["order"]:
             self.chats["order"].remove(cid)
@@ -20073,8 +20374,24 @@ class DeskpilotApp:
             # selection in place.
             self._sync_list_selection(cid)
             return
+        if cid != self.current_chat_id and hasattr(self, "_chat_drafts"):
+            # Web keeps the actual draft in its textarea. Its Python box is a send buffer.
+            web = getattr(self, "_web_composer", False)
+            old = self.current_chat_id
+            if old in self.chats["chats"]:
+                text = "" if web else self.input_text.get("1.0", "end-1c")
+                if text or self._attachments:
+                    self._chat_drafts[old] = (text, self._attachments)
+            text, self._attachments = self._chat_drafts.pop(cid, ("", []))
+            self.input_text.delete("1.0", "end")
+            if text:
+                self.input_text.insert("1.0", text)
+            self._composer_nonempty = bool(text)
+            self._render_chips()
         self.current_chat_id = cid
         self._sync_list_selection(cid)
+        if hasattr(getattr(self, "_productivity", None), "opened"):
+            self._productivity.opened(cid)
         # C12: opening a chat IS how the user acknowledges its finished turn, so the marker clears
         # here and nowhere else. Guarded on equality so viewing chat B never wipes A's marker.
         if self._turn_done_unseen == cid:
@@ -20719,7 +21036,15 @@ class DeskpilotApp:
 
     def render_user_message(self, content: Any, ts: Optional[str] = None) -> None:
         self.chat_text.insert("end", "\n")
-        self.chat_text.insert("end", "You", ["user_hdr"])
+        tags = ["user_hdr"]
+        if hasattr(self.chat_text, "runs"):
+            # Copy the source, including Markdown syntax consumed by render_inline.
+            raw = content if isinstance(content, str) else "\n".join(
+                str(part.get("text") or "") for part in (content or [])
+                if isinstance(part, dict) and part.get("type") == "text")
+            if raw:
+                tags.append("prompt_source:" + json.dumps(raw))
+        self.chat_text.insert("end", "You", tags)
         t = fmt_msg_time(ts)
         if t:
             self.chat_text.insert("end", f"  {t}", ["dim"])
@@ -20795,6 +21120,8 @@ class DeskpilotApp:
     def render_error(self, text: str) -> None:
         if self._closed:
             return
+        if hasattr(self, "_productivity"):
+            self._productivity.notify("Error", getattr(self, "_run_chat_id", None) or self.current_chat_id, text)
         self.chat_text.insert("end", "\n⚠ " + text.replace("\n", " ")[:600] + "\n", ["error"])
         self._autoscroll()
 
@@ -20962,6 +21289,14 @@ class DeskpilotApp:
         if not self._viewing_run_chat():
             return
         ok = not result.startswith("ERROR")
+        outcome = "\u2713" if ok else "\u2717"
+        if name=="workflow":
+            if result.startswith("ERROR: Declined"):
+                outcome="Declined"
+            elif result.startswith("ERROR: Invalid"):
+                outcome="Invalid request"
+            elif result.startswith("Workflow queued"):
+                outcome="Queued"
         lines = (result or "").splitlines()[:15]
         total = len((result or "").splitlines())
         body = "\n".join(lines)
@@ -20972,7 +21307,7 @@ class DeskpilotApp:
         self._pending_tool_output = None
         info = self._accordions.get(sid or "")
         if not info or "b0" not in info:      # defensive fallback (no start section)
-            title = f"📤 Tool Output · {name}" + ("  ✓" if ok else "  ✗")
+            title = f"\U0001f4e4 Tool Output \xb7 {name}  {outcome}"
             sid2 = self._add_accordion(title, COL["success"] if ok else COL["danger"], expanded=False)
             self.chat_text.insert("end", (body or "(empty)") + "\n", [sid2 + "_body", "code_block"])
             self._autoscroll()
@@ -20986,7 +21321,7 @@ class DeskpilotApp:
         if info.get("g0"):
             try:
                 self.chat_text.delete(info["g0"], f"{info['g0']}+1c")
-                self.chat_text.insert(info["g0"], "✓" if ok else "✗")
+                self.chat_text.insert(info["g0"], outcome, sid + "_hdr")
             except tk.TclError:
                 pass
         try:
@@ -21729,6 +22064,8 @@ class DeskpilotApp:
             # the drain would hide a callback that then blocks for minutes, and that is
             # exactly the case we want to catch.
             self._main_beat = time.monotonic()
+            # Let the desktop repaint during bursts. Always finish a callback before yielding.
+            deadline = self._main_beat + .012 if getattr(self, "_pump", None) and not self._pump_stop.is_set() else None
             while True:
                 try:
                     fn = self._ui_queue.get_nowait()
@@ -21741,6 +22078,9 @@ class DeskpilotApp:
                 except Exception:
                     import traceback
                     traceback.print_exc()
+                    runtime.event("desktop.callback_failed", sys.exc_info()[1])
+                if deadline and time.monotonic() >= deadline:
+                    break
             try:
                 self._ui_queue_depth = self._ui_queue.qsize()
             except Exception:
@@ -21907,6 +22247,10 @@ class DeskpilotApp:
         Taken after _ui_finish_active_md has flushed the step's text, so discarding
         back to it removes the accordions and keeps the prose - which is exactly the
         split the history rollback makes."""
+        # The model stream is complete. Never charge a tool or approval wait to reasoning.
+        if self._viewing_run_chat():
+            self._collapse_reasoning_sections()
+            self._reasoning_sid = None
         self._ui_mark_step_render()
         self._tool_phase_render_mark = self._step_render_mark
 
@@ -22135,8 +22479,40 @@ class DeskpilotApp:
             save_chats(self.chats)
             self._last_chats_save = now
 
+    def _keep_late_messages(self) -> int:
+        """UI thread, after the last worker sync. Never read the visible chat's composer."""
+        cid = self._run_chat_id
+        chat = self.chats["chats"].get(cid)
+        if self._closed or not chat or not getattr(self, "_steer_queue", None):
+            return 0
+        waiting = self._steer_drain()
+        for content in waiting:
+            chat["messages"].append({"role": "user", "content": content, "steered": 1,
+                                     "ts": datetime.now().isoformat(timespec="seconds"),
+                                     "tnote": build_time_note()})
+        if waiting:
+            save_chats(self.chats)
+            for content in waiting:
+                self._render_steered_message(content)
+        return len(waiting)
+
     def _ui_turn_complete(self, full_content: str) -> None:
         self._ui_finish_active_md()
+        # A final answer has no next tool boundary. Start a fresh worker only after
+        # the previous checkpoint namespace closed. Keep the original run's ownership.
+        if not self._stop_event.is_set() and self._keep_late_messages():
+            cid = self._run_chat_id
+            self._set_status("Following up on queued messages")
+            try:
+                threading.Thread(target=self._chat_worker,
+                                 args=(cid, list(self.chats["chats"][cid]["messages"])),
+                                 daemon=True).start()
+            except Exception:
+                self._finish_turn_ui(status="Follow-up saved but could not start")
+                raise
+            return
+        if hasattr(self, "_productivity") and not self._stop_event.is_set():
+            self._productivity.notify("Reply", self._run_chat_id, full_content or "Reply finished")
         self._finish_turn_ui()
         self._maybe_trigger_handoff()   # auto-summary once context usage crosses the threshold
         if self.settings.get("tts_enabled"):
@@ -22172,6 +22548,8 @@ class DeskpilotApp:
         context handoff); without it the bar reads "Ready"."""
         if self._closed:
             return
+        if getattr(self, "_steer_queue", None) and self._keep_late_messages():
+            status = "Queued messages saved in the chat. Retry to continue."
         # Unanswered permission prompts are stamped onto this turn's last assistant message BEFORE
         # the save below. ⚠ Order matters: save_chats is this function's first statement, so
         # stamping after it would miss the write and only reach disk on some later save.
@@ -22433,6 +22811,8 @@ class DeskpilotApp:
         tool_calls message and its tool results breaks tool_call_id pairing)."""
         with self._steer_lock:
             out, self._steer_queue = list(self._steer_queue), []
+            if out:
+                self._chrome_dirty = True
         return out
 
     def _steer_clear(self) -> None:
@@ -22440,8 +22820,10 @@ class DeskpilotApp:
         an aborted turn can never leak into the next one."""
         with self._steer_lock:
             self._steer_queue = []
+            self._chrome_dirty = True
 
-    def send_message(self) -> None:
+    def send_message(self) -> bool:
+        """True only when a turn or steering queue accepted the message."""
         # If dictation is running, stop it and wait briefly for the last captured
         # phrase to land in the input box before reading + sending.
         if self._mic_active:
@@ -22452,11 +22834,14 @@ class DeskpilotApp:
         # Interrupt any in-flight TTS playback before starting a new turn.
         self.stop_tts()
         if _openai_class() is None:
-            return
+            return False
         raw = self.input_text.get("1.0", "end-1c").strip()
         atts = list(self._attachments)
         if not raw and not atts:
-            return
+            return False
+        if self._busy and (self._stop_event.is_set() or getattr(self, "_replace_index", None) is not None):
+            self._set_status("Wait for the current turn to finish before sending")
+            return False
 
         # build the user message content (string, or multimodal parts list)
         if atts:
@@ -22487,23 +22872,23 @@ class DeskpilotApp:
             # turn's _steer_clear() threw it away. Refuse instead; the text stays in the box.
             self._set_status("\U0001F4E6 Compacting this chat - send again when it finishes "
                              "(or press Stop)")
-            return
+            return False
         if self._busy and self._viewing_run_chat():
             n = self._steer_enqueue(content)
             if n < 0:
                 self._set_status(f"⚙ Steering queue is full ({MAX_STEER_QUEUE}) - "
                                  "wait for the current step or press Stop")
-                return
+                return False
             self.input_text.delete("1.0", "end")
             self._spell_clear()      # emptied box must not keep underlines or stale hits
             self._attachments.clear()
             self._render_chips()
             self._set_status(f"⚙ Queued for the next step ({n} waiting)")
-            return
+            return True
         if self._busy:
             self._set_status("⚙ A turn is already running in another chat - "
                              "open that chat to steer it, or press Stop")
-            return
+            return False
 
         chat = self.current_chat()
         if chat is None:                        # fresh launch state: no thread selected yet
@@ -22511,7 +22896,7 @@ class DeskpilotApp:
             chat = self.current_chat()
         if not self._apply_pending_edit(chat, getattr(self, "_replace_index", None)):
             self._replace_index = None
-            return
+            return False
         self._replace_index = None
         _ts = datetime.now().isoformat(timespec="seconds")
         chat["messages"].append({"role": "user", "content": content, "ts": _ts,
@@ -22553,6 +22938,7 @@ class DeskpilotApp:
         messages = list(chat["messages"])
         self._refresh_ctx_topbar()   # pick up server-side context changes (e.g. after a model restart)
         threading.Thread(target=self._chat_worker, args=(cid, messages), daemon=True).start()
+        return True
 
     def stop_generation(self) -> None:
         """User pressed Stop: abort the in-flight turn at the next check point.
@@ -22899,16 +23285,13 @@ class DeskpilotApp:
         returns silently until the app is restarted. The inner loop's own
         error paths post _finish_turn_ui themselves; this net catches what
         they cannot, on the abnormal-exit path only (no double-finish)."""
+        # Clear old steering on the UI thread BEFORE launching, never after Send is enabled.
+        completed = []
+        lab = getattr(self, "_lab", None)
         try:
-            # v1.1.52 (#10): the ONE choke point every turn passes through, so the
-            # steering queue can never carry a stale message into a new turn - a
-            # per-caller clear would be missed by any future turn-start path.
-            # v1.1.68: INSIDE the try. It used to sit above it, so an exception
-            # here (a missing _steer_lock, a future refactor) escaped the whole
-            # function with _busy stuck True - the exact wedge this net exists to
-            # prevent, reachable only because the guarded call was outside the guard.
-            self._steer_clear()
-            self._chat_worker_inner(chat_id, messages)
+            if lab:
+                lab.begin(chat_id, messages)
+            self._chat_worker_inner(chat_id, messages, completed)
         except Exception as e:
             traceback.print_exc()
             self._post(lambda m=str(e): self.render_error(
@@ -22924,6 +23307,8 @@ class DeskpilotApp:
             # so even on the clean path. _busy is already cleared by then, so it
             # cannot wedge the UI, but it would bury the real error. Never let
             # cleanup noise mask the failure that started the turn.
+            if lab:
+                lab.end()
             try:
                 # v1.2.177: BEFORE the namespace closes - it reads this turn's checkpoints
                 self._mr_turn_end(chat_id)
@@ -22934,10 +23319,16 @@ class DeskpilotApp:
             except Exception:
                 traceback.print_exc()
 
-    def _chat_worker_inner(self, chat_id: str, messages: List[dict]) -> None:
+        if completed:
+            memories.suggest(self.settings, chat_project(self.chats["chats"].get(chat_id)), "Chat "+chat_id,
+                             memories.latest(messages,"assistant"))
+            self._post(lambda: self._ui_turn_complete(completed[0]))
+
+    def _chat_worker_inner(self, chat_id: str, messages: List[dict], completed=None) -> None:
         """Background daemon thread: streams model responses and executes tools.
         All UI access is marshalled through self._post (root.after)."""
-        client = self._get_client()
+        route = getattr(self._lab.local, 'route', None) if hasattr(self, '_lab') else None
+        client = route.connect() if route else self._get_client()
         if client is None:
             self._post(lambda: self.render_error(
                 "The 'openai' package is not installed. Run:  pip install openai"))
@@ -22947,13 +23338,24 @@ class DeskpilotApp:
         # v1.2.156: Settings can switch the connection in one click while a reply is running. The
         # turn keeps its client and model, so everything else that belongs to the connection must
         # stay with it too: routing, reply cap, request dialect and context window.
-        _conn = {k: self.settings.get(k) for k in PROFILE_KEYS}
-        _turn_win = [self._ctx_window()]
+        _conn = route.conn if route else {k: self.settings.get(k) for k in PROFILE_KEYS}
+        _turn_win = [route.window if route else self._ctx_window()]
+        _memory_cache = {}
+        _attempts = 0
+        _retries = 0
+        _previous_step = None
+        _turn_in = _turn_out = _reported = 0
+        _turn_start = time.monotonic()
+        _memory_query = memories.latest(messages,"user")
+        if route and route.i != route.active:
+            self._post(lambda label=route.display['label']: self.render_note("Model Lab / " + label))
 
         def _same_conn() -> bool:
             return all(self.settings.get(k) == _conn[k] for k in ("server_url", "model_name"))
 
         def _win() -> int:
+            if route and route.window:
+                return route.window
             if _same_conn():
                 _turn_win[0] = self._ctx_window()
             return _turn_win[0]
@@ -23103,7 +23505,7 @@ class DeskpilotApp:
             # /models reports context_length, in which case _maybe_compact_context declines
             # (total <= 0) and we proceed exactly as before. Only at step == 0: mid-turn growth is
             # already handled by the end-of-iteration gate, so this must not double-fire within a turn.
-            if step == 0:
+            if step == 0 and not (route and (route.cfg.get("trim") or route.i != route.active)):
                 self._maybe_compact_context(
                     chat_id, max(_outgoing_prompt_tokens(messages, self.settings), self._ctx_used_last()),
                     _win(), messages)
@@ -23126,6 +23528,9 @@ class DeskpilotApp:
                 return not studio_tool_withheld(_chat, n, _studio_off)
             enabled_tools = [s for n, s in TOOL_SCHEMAS.items() if _keep(n)]
             enabled_tools = with_team_roles(enabled_tools, self.settings)   # Settings -> Team
+            if hasattr(self, "_flows") and _keep("delegate_task") and not chat_plan(_chat):
+                import workflow_ai
+                enabled_tools += workflow_ai.schema(self._flows, chat_project(_chat))
             # MCP tools from connected servers (namespaced mcp_<server>_<tool>).
             enabled_tools += [s for s in self._mcp_schemas()
                               if _keep(s["function"]["name"])]
@@ -23174,9 +23579,11 @@ class DeskpilotApp:
             # main thread above - reading chat state here would break invariant #4 and would follow
             # whatever chat the user switched to). 'pure' still gets NOTHING: that mode means
             # "answer from the model alone".
+            _indexes = {}
+            _recall_text = ""
             _mem_full = _injected_context(self.settings, self._run_project, _studio,
                                           str(self.settings.get("file_workspace") or ""),
-                                          plan=chat_plan(_chat))
+                                          plan=chat_plan(_chat), indexes=_indexes)
             # v1.2.6: keep the file current, then send it. Idempotent, so a turn that
             # changes nothing writes nothing and the KV prefix survives.
             if _studio == "off":
@@ -23186,6 +23593,8 @@ class DeskpilotApp:
                     print(f"[{APP_NAME}] system prompt sync failed: {e}")
             _sysmsg = build_system_message(str(self.settings.get("file_workspace") or ""),
                                studio=_studio)
+            self._memory_url, self._memory_model = _conn.get("server_url",""), model
+            _sysmsg, _mem_full = memories.filter_prompt(self.settings, self._run_project, self._memory_url, _sysmsg, _mem_full)
             if _sysmsg is not None and _mem_full:
                 _sysmsg = {"role": "system",
                            "content": str(_sysmsg.get("content") or "")
@@ -23210,6 +23619,17 @@ class DeskpilotApp:
                     list(messages), stamp=(_studio != "pure")),
                     _keep_results),
                 _note)
+            if _studio == "off" and _memory_query and _keep("search_memory"):
+                _key = (self._run_project, self._memory_url, model)
+                if _key not in _memory_cache:
+                    _memory_cache[_key] = memories.recall(self.settings, self._run_project, _memory_query,
+                        self._memory_url, model, _win(), used=self._ctx_used_last(), chat=chat_id)
+                if _memory_cache[_key]:
+                    _recall_text = _memory_cache[_key]
+                    _req_msgs = _stamp_last_user(_req_msgs, "\n\n"+_recall_text)
+            _marker_rule = _completion_marker(self.settings, step>0) if _studio=="off" else ""
+            if _marker_rule and self.settings.get("completion_mode") in ("tools","always"):
+                _req_msgs = _stamp_last_user(_req_msgs, "\n\n[End your final answer with DONE on its own line.]")
             if enabled_tools is None and _studio == "off":      # Studio has its own brief
                 _req_msgs = _stamp_last_user(_req_msgs, NO_TOOLS_NOTE)
             # v1.2.49 (A7): repair tool_calls left unanswered by a previous turn. Runs on the
@@ -23342,6 +23762,8 @@ class DeskpilotApp:
             # in _sw["top"] - without this the formatter fell back to
             # chat_temperature(chat) and could print "temp 0.7" on a request that
             # actually carried Studio's 0.9.
+            if route:
+                route.prepare(kwargs, _win(), pruned_keys, retry_uncapped)
             _sent_top = dict(_sw["top"])
             if "temperature" in kwargs:
                 _sent_top["temperature"] = kwargs["temperature"]
@@ -23377,6 +23799,16 @@ class DeskpilotApp:
             # AFTER eviction/nudge/stamping and after any server-rejection retry has
             # pruned kwargs, so what lands on disk is what the server is handed.
             _debug_dump_request(kwargs, step, chat_id)
+            _attempts += 1
+            _retries += int(_previous_step == step)
+            _previous_step = step
+            try:
+                _detail = _request_parts(kwargs, _mcp_names, _indexes, _recall_text)
+                _detail.update(at=time.time(), attempts=_attempts, retries=_retries, step=step+1)
+                self._post(lambda s=dict(_detail): self._set_ctx_segments(s))
+            except Exception:
+                _detail = {}
+            request_start = time.time()
             try:
                 stream = client.chat.completions.create(**kwargs)
                 # One note per user prompt recording the sampling parameters that actually left the
@@ -23457,10 +23889,19 @@ class DeskpilotApp:
                         "\u2699 This server does not support provider routing - this "
                         "request was sent without your Provider routing setting."))
                     continue
+                if route and route.fail(step == 0 and not self._stop_event.is_set(), e):
+                    _conn = route.conn
+                    model = _conn["model_name"]
+                    client = route.connect()
+                    _turn_win[0] = route.window
+                    usage_opts_ok = thinking_ok = sampling_ok = provider_ok = True
+                    pruned_keys.clear()
+                    self._post(lambda label=route.display['label']: self.render_note("Fallback / " + label))
+                    continue
                 # Stale model name (404 model_not_found): re-read /models and, when one
                 # model is loaded, retry this step with its exact server ID. One attempt
                 # per turn, so a genuinely wrong server can never loop here.
-                if (model_fix_ok and ("model_not_found" in low_msg
+                if (not route and model_fix_ok and ("model_not_found" in low_msg
                                       or "is downloaded but not loaded" in low_msg
                                       or "model not found" in low_msg)):
                     model_fix_ok = False
@@ -23488,6 +23929,7 @@ class DeskpilotApp:
                         continue
                     self._post(lambda m=msg, w=_model_not_found_words(msg, loaded, info):
                                self.render_error(w))
+                    self._post(lambda: self._endpoint_readout(_conn, "Model unavailable"))
                     self._post(self._finish_turn_ui)
                     return
                 # Context full: the request itself was refused. Save what this turn has
@@ -23502,7 +23944,7 @@ class DeskpilotApp:
                 # Adopting it fixes the gauge for the rest of the session instead of
                 # leaving a blank readout on a server that told us the number.
                 _err_win = window_from_error_text(msg)
-                if _err_win and _err_win != _ctx_win:
+                if _err_win and _err_win != _ctx_win and _same_conn():
                     self._ctx_learned = _err_win
                     _ctx_win = _err_win
                     self._post(lambda n=_err_win: self._note_ctx_learned(n))
@@ -23520,6 +23962,7 @@ class DeskpilotApp:
                 if is_auth_error(msg):
                     self._post(lambda m=msg, s=dict(self.settings, **_conn):
                                self.render_error(_auth_failure_words(m, s)))
+                    self._post(lambda: self._endpoint_readout(_conn, "Auth failed"))
                     self._post(self._finish_turn_ui)
                     return
                 _rhint = ""
@@ -23533,10 +23976,12 @@ class DeskpilotApp:
                 _rdet = router_error_detail(e)        # v1.2.165: the provider's own words
                 self._post(lambda m=msg, h=_rhint, d=_rdet: self.render_error(
                     f"Model request failed:\n{m}{d}{h}"))
+                self._post(lambda: self._endpoint_readout(_conn, "Request failed"))
                 self._post(self._finish_turn_ui)
                 return
 
             # ── consume the stream (batched UI flushes every ~50 ms) ──────
+            self._post(lambda: self._endpoint_readout(_conn, "Connected"))
             self._post(self._ui_reset_turn_state)
             buf_c = ""
             buf_r = ""
@@ -23546,11 +23991,13 @@ class DeskpilotApp:
             stream_error = ""           # v1.2.23: server text if this step's stream raised
             full_reasoning = ""          # thinking tokens (for the fallback estimate)
             tool_acc: Dict[int, dict] = {}
+            tool_progress_at = 0.0
             usage = None
+            reported_prefill = None
             actual_model = ""
             # Which upstream provider answered (OpenRouter only; blank elsewhere).
             served_by = ""
-            t0 = time.time()             # stream start (prefill still pending)
+            t0 = request_start          # include connection setup and server prefill
             first_token_t = None         # first generated token = end of TTFT
             last_token_t = None          # last generated token
 
@@ -23584,12 +24031,15 @@ class DeskpilotApp:
                 for chunk in stream:
                     if self._closed or self._stop_event.is_set():
                         break
+                    timing = getattr(chunk, "timings", None)
+                    if isinstance(timing, dict) and timing.get("prompt_per_second"):
+                        reported_prefill = timing["prompt_per_second"]
                     u = getattr(chunk, "usage", None)
                     if u is not None:
                         try:
-                            usage = u.model_dump()
+                            usage = u.model_dump() if hasattr(u,"model_dump") else _usage_dict(u)
                         except Exception:
-                            pass
+                            usage = _usage_dict(u)
                     # Show the model ID the server actually used (from stream chunks).
                     if not actual_model:
                         m = getattr(chunk, "model", None)
@@ -23649,9 +24099,19 @@ class DeskpilotApp:
                                 slot["name"] += fn.name
                             if getattr(fn, "arguments", None):
                                 slot["args"] += fn.arguments
+                                if _repeating_arguments(slot["args"], len(fn.arguments)):
+                                    step_finish_reason = "repetition"
+                                    break
+                        if time.monotonic() >= tool_progress_at:
+                            tool_progress_at = time.monotonic() + .35
+                            progress = "Generating tool request: %s (%s chars)" % (
+                                slot["name"][:60] or "tool", format(sum(len(v["args"]) for v in tool_acc.values()), ","))
+                            self._post(lambda p=progress: self._set_status(p))
                         # A tool-call delta is generated output too: mark it so a pure
                         # tool-call step still has first/last token timestamps.
                         _mark_token()
+                    if step_finish_reason == "repetition":
+                        break
                     flush()
             except Exception as e:
                 if (stream_retry_ok and not self._closed and not self._stop_event.is_set()
@@ -23669,6 +24129,9 @@ class DeskpilotApp:
                     self._post(lambda m=str(e): self.render_note(
                         f"\u26a1 Reply interrupted ({m[:120]}) - retrying this step once\u2026"))
                     continue
+                if route:
+                    route.fail(False, e)
+                self._post(lambda: self._endpoint_readout(_conn, "Stream error"))
                 stream_error = str(e)
                 self._post(lambda m=str(e): self.render_error(f"Stream interrupted:\n{m}"))
             finally:
@@ -23693,12 +24156,37 @@ class DeskpilotApp:
                 if full_content.strip():
                     messages.append({"role": "assistant", "content": full_content,
                                      "ts": datetime.now().isoformat(timespec="seconds"),
-                                     **turn_meta(t0, usage)})
+                                     "dp_model": actual_model or model, **turn_meta(t0, usage)})
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
                 self._post(self._ui_turn_stopped)
                 return
 
             # ── speed metrics (decode rate excludes prefill; TTFT shown separately) ──
+            if route and not stream_error:
+                metrics = dict(usage or {})
+                if reported_prefill:
+                    metrics["prompt_per_second"] = reported_prefill
+                route.record(metrics, request_start, first_token_t, last_token_t, _win(), actual_model, served_by)
+            if _detail:
+                try:
+                    counts=usage or {}
+                    inp=counts.get("prompt_tokens")
+                    out=counts.get("completion_tokens")
+                    if inp is not None and out is not None:
+                        _turn_in += int(inp)
+                        _turn_out += int(out)
+                        _reported += 1
+                    extra=counts.get("completion_tokens_details") or {}
+                    _detail.update(at=time.time(),reported_in=inp,reported_out=out,
+                                   reasoning=extra.get("reasoning_tokens") if isinstance(extra,dict) else None,
+                                   reported=_reported, turn_in=_turn_in,turn_out=_turn_out,
+                                   elapsed_ms=round(1000*(time.time()-request_start)),
+                                   turn_ms=round(1000*(time.monotonic()-_turn_start)),
+                                   first_ms=round(1000*(first_token_t-request_start)) if first_token_t else None,
+                                   stream_ms=round(1000*(last_token_t-first_token_t)) if last_token_t and first_token_t else None)
+                    self._post(lambda s=dict(_detail): self._set_ctx_segments(s))
+                except (TypeError,ValueError,AttributeError):
+                    pass
             readout = compute_speed_readout(usage, full_content, full_reasoning, tool_acc,
                                             t0, first_token_t, last_token_t, turn_total)
             if readout:
@@ -23719,15 +24207,20 @@ class DeskpilotApp:
 
             # ── finalize tool calls accumulated from the stream ───────────
             tool_calls: List[dict] = []
+            problem = _tool_batch_problem(
+                [dict(name=v["name"], arguments=v["args"]) for v in tool_acc.values()],
+                "interrupted" if stream_error else step_finish_reason)
+            if problem:
+                count = sum(len(v["args"]) for v in tool_acc.values())
+                notice = ("Tool request stopped (%s, %s argument characters). "
+                          "No tools in this batch ran. Use Edit and resend to retry." % (problem, format(count, ",")))
+                self._post(lambda n=notice: self.render_error(n))
+                full_content = (full_content.rstrip() + "\n\n" + notice).strip()
+                step_finish_reason = "interrupted"
+                tool_acc.clear()
             for i in sorted(tool_acc):
                 s = tool_acc[i]
-                if not s["name"]:
-                    continue
                 args_raw = s["args"] or "{}"
-                try:
-                    json.loads(args_raw)
-                except Exception:
-                    args_raw = json.dumps({"_raw_arguments": args_raw})
                 tool_calls.append({
                     "id": s["id"] or f"call_{uuid.uuid4().hex[:10]}",
                     "type": "function",
@@ -23767,7 +24260,7 @@ class DeskpilotApp:
                 else:
                     messages.append({"role": "assistant", "content": full_content,
                                      "ts": datetime.now().isoformat(timespec="seconds"),
-                                     **turn_meta(t0, usage)})
+                                     "dp_model": actual_model or model, **turn_meta(t0, usage)})
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
                 retry_uncapped = True    # a cap we set is the likeliest cause
                 continue
@@ -23798,7 +24291,7 @@ class DeskpilotApp:
                 messages.append({"role": "assistant", "content": full_content,
                                  "finish_reason": step_finish_reason or "stop",
                                  "ts": datetime.now().isoformat(timespec="seconds"),
-                                 **turn_meta(t0, usage)})
+                                 "dp_model": actual_model or model, **turn_meta(t0, usage)})
                 messages.append({"role": "user",
                                  "content": DANGLING_INTENT_NUDGE})
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
@@ -23810,10 +24303,9 @@ class DeskpilotApp:
             # (the persona carrying the rule is not in the request) and when the
             # Prompt toggle is off, so nobody is nudged about an instruction they
             # removed or never received.
-            _marker = ("" if _studio != "off" or tool_calls
-                       else _completion_marker(self.settings))
+            _marker = "" if tool_calls or problem or step_finish_reason in ("length","content_filter","error") else _marker_rule
             if (marker_nudges < MARKER_NUDGES_MAX and _marker and full_content.strip()
-                    and not stream_error and enabled_tools
+                    and not stream_error
                     and not self._closed and not self._stop_event.is_set()
                     and not _reply_ends_with_marker(full_content, _marker)):
                 marker_nudges += 1
@@ -23821,11 +24313,11 @@ class DeskpilotApp:
                 self._post(lambda mm=turn_meta(t0, usage): self._ui_finish_active_md(mm))
                 self._post(lambda: self.render_note(
                     "\u26a1 The reply ended without the \"%s\" completion marker your "
-                    "prompt requires - asking it to finish or confirm\u2026" % _marker))
+                    "settings require - asking it to finish or confirm\u2026" % _marker))
                 messages.append({"role": "assistant", "content": full_content,
                                  "finish_reason": step_finish_reason or "stop",
                                  "ts": datetime.now().isoformat(timespec="seconds"),
-                                 **turn_meta(t0, usage)})
+                                 "dp_model": actual_model or model, **turn_meta(t0, usage)})
                 messages.append({"role": "user", "content": MARKER_NUDGE})
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
                 continue
@@ -23885,7 +24377,7 @@ class DeskpilotApp:
                                  # (APP_LOCAL_MSG_KEYS), so no server ever sees it.
                                  "finish_reason": step_finish_reason or "stop",
                                      "ts": datetime.now().isoformat(timespec="seconds"),
-                                     **turn_meta(t0, usage)})
+                                     "dp_model": actual_model or model, **turn_meta(t0, usage)})
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
                 if not full_content.strip() and not stream_error:
                     # v1.2.23: only claim 'empty' when nothing actually failed. When
@@ -23910,7 +24402,10 @@ class DeskpilotApp:
                         "\u26a0 Reply truncated at the token limit "
                         f"(finish_reason=length, {TRUNC_CONTINUES_MAX} continuations used). "
                         "Raise Settings \u2192 Max Tokens, or ask for a shorter answer."))
-                self._post(lambda c=full_content: self._ui_turn_complete(c))
+                if completed is None:
+                    self._post(lambda c=full_content: self._ui_turn_complete(c))
+                else:
+                    completed.append(full_content)
                 return
 
             # ── tool phase: record assistant msg, execute each call ───────
@@ -23927,7 +24422,7 @@ class DeskpilotApp:
                              "tool_calls": tool_calls,
                              "finish_reason": step_finish_reason or "tool_calls",
                              "ts": datetime.now().isoformat(timespec="seconds"),
-                             **turn_meta(t0, usage)})
+                             "dp_model": actual_model or model, **turn_meta(t0, usage)})
 
             _vision_after: List[dict] = []    # v1.2.165: images go after the whole batch
             for _tc_i, tc in enumerate(tool_calls):
@@ -23995,6 +24490,9 @@ class DeskpilotApp:
                 args_raw_dispatch = tc["function"].get("arguments") or "{}"
                 args, args_err = parse_tool_arguments(args_raw_dispatch)
                 if args_err:
+                    if route:
+                        route.note("invalid", 1)
+                        route.note("tools", 0)
                     # Malformed (or wrongly-shaped) tool-call arguments, common
                     # with local models on large payloads: never silently run the
                     # tool with {} - that executes a no-op and reads as "the tool
@@ -24014,7 +24512,8 @@ class DeskpilotApp:
                     self._post(lambda n=name, r=err: self._ui_tool_output_accordion(n, r))
                     continue
                 self._post(lambda n=name, a=args: self._ui_tool_call_accordion(n, a))
-                self._post(lambda s=f"🛠 Running {name}…": self._set_status(s))
+                status = "Checking workflow request" if name=="workflow" else f"\U0001f6e0 Running {name}\u2026"
+                self._post(lambda s=status: self._set_status(s))
                 self._post(lambda n=name: self._ui_tool_output_start(n))
 
                 # Batch 11: only these three tools reach _run_cancellable, so only they have a tail
@@ -24035,6 +24534,8 @@ class DeskpilotApp:
                 # that was really four minutes of waiting would be misleading.
                 _t_tool = time.time()
                 result = self._execute_tool(name, args, images_out=_mcp_imgs)   # may block on permission modal
+                if route:
+                    route.note("tools", 0 if str(result).lstrip().upper().startswith(("ERROR", "DENIED", "FAILED")) else 100)
                 _tool_dur = round(time.time() - _t_tool, 1)
                 self._live_call = None      # gate off the moment the tool returns
                 # v1.2.49 (A6): detect the spin BEFORE the result is stored, and hash the RAW
@@ -24115,7 +24616,7 @@ class DeskpilotApp:
                 if full_content.strip():
                     messages.append({"role": "assistant", "content": full_content,
                                      "ts": datetime.now().isoformat(timespec="seconds"),
-                                     **turn_meta(t0, usage)})
+                                     "dp_model": actual_model or model, **turn_meta(t0, usage)})
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
                 self._post(self._ui_discard_tool_phase_render)
                 self._post(self._ui_turn_stopped)
@@ -24478,8 +24979,9 @@ class DeskpilotApp:
         if getattr(_agent_state(), "reviewing", False):
             # v1.2.166 (N2): a REVIEWER's thread has no agent context either, but Stop ends the
             # lead's turn, not a background review (D1; _tool_call_limited agrees). Its commands
-            # still end on app close (above) and on their own timeout.
-            return False
+            # also end on explicit per-reviewer cancellation.
+            cancel = getattr(_agent_state(), "review_cancel", None)
+            return cancel is not None and cancel.is_set()
         ev = getattr(self, "_stop_event", None)
         return ev is not None and ev.is_set()
 
@@ -24580,7 +25082,9 @@ class DeskpilotApp:
         # clock. Output and rising CPU (the whole tree, through a job object) are signs of life;
         # a command with neither is what gets flagged. Nothing here kills on a hung flag.
         _ajob = getattr(self._agent_ctx(), "job", None)
-        _jobh = 0
+        # A reviewer has no agent job, but its child commands also need
+        # process-tree cancellation (and may hold the scratch folder open).
+        _jobh = _agent_jobobj_new(proc) if getattr(_agent_state(), "reviewing", False) and _ajob is None else 0
         _prev_phase = ("", "")
         if _ajob is not None:
             _jobh = _agent_jobobj_new(proc)
@@ -24626,13 +25130,13 @@ class DeskpilotApp:
                 break
             if abort is not None and abort():
                 cancelled = True
-                _kill_process(proc)
+                _agent_cancel_command(proc, _jobh)
                 break
             if time.monotonic() >= deadline:
                 cancelled = True
-                _kill_process(proc)
+                _agent_cancel_command(proc, _jobh)
                 break
-            if _jobh and time.monotonic() >= _cpu_next:
+            if _ajob is not None and _jobh and time.monotonic() >= _cpu_next:
                 _cpu_next = time.monotonic() + AGENT_CPU_SAMPLE_S
                 _cpu = _agent_jobobj_cpu(_jobh)
                 if _cpu is not None:
@@ -24643,8 +25147,8 @@ class DeskpilotApp:
                         _cpu_mark = _cpu
                         _ajob.signal()     # busy, even if silent
             time.sleep(STOP_POLL_S)
+        _agent_jobobj_close(_jobh)
         if _ajob is not None:
-            _agent_jobobj_close(_jobh)
             _ajob.phase_begin(*_prev_phase) if _prev_phase[0] else _ajob.phase_end()
 
         for t in threads:
@@ -24828,7 +25332,7 @@ class DeskpilotApp:
             # Same wording as an explicit denial: a tool switched Off is the user having
             # answered the question already, and "disabled" on its own reads to the model
             # like a fault to route around.
-            return _denial_text(name)
+            return _tool_off_text(name)
         # A tool that DOES NOT EXIST must not reach the permission prompt. Measured: a
         # malformed call naming 'write_file_test' produced a dialog asking the user to
         # approve it, and clicking "Always allow" would have PERSISTED a permission for
@@ -24836,6 +25340,13 @@ class DeskpilotApp:
         # show or clear. The name is checked here, before any prompt, because asking
         # permission for work that cannot happen wastes the user's attention and looks
         # like a bug. Only the dispatch used to catch this, which is AFTER the dialog.
+        if name == "workflow" and hasattr(self, "_flows"):
+            if self._agent_ctx() is not None:
+                return "ERROR: Only the main chat can run workflows."
+            try:
+                return self._flows.access.invoke(args)
+            except Exception as exc:
+                return "ERROR: Workflow could not run. " + str(exc)[:300]
         if not self._tool_exists(name):
             return f"ERROR: Unknown tool '{name}'."
         # Plan mode is enforced HERE as well as in the dispatch loop, and deliberately
@@ -24922,6 +25433,9 @@ class DeskpilotApp:
                 pass                 # cosmetic; the approval itself already stands
         # v1.2.177: the first tool of a turn that may change files brings the project's mirror up
         # to date, so the review of this turn's edits has the tree as it was before them.
+        if (hasattr(self, "_recovery") and name not in MAIN_REVIEW_NO_SYNC_TOOLS
+                and self._agent_ctx() is None):
+            self._recovery.before_change(name)
         self._mr_before_change(name)
         if name.startswith("mcp_") and name not in TOOL_SCHEMAS:
             # Namespaced MCP tools are mcp_<server>_<tool>. The prefix test alone is
@@ -24936,7 +25450,17 @@ class DeskpilotApp:
             try:
                 # H5: with a time limit (after the permission ask - waiting for the user is
                 # not the tool hanging)
-                result = self._tool_call_limited(name, handler, args)
+                if name == "memory_note":
+                    state = _agent_state()
+                    turn = getattr(self, "_mr_store", {}).get("turns", {}).get(threading.get_ident())
+                    previous = getattr(state, "memory_revisions", None)
+                    state.memory_revisions = turn.setdefault("memory", []) if turn else None
+                    try:
+                        result = self._tool_call_limited(name, handler, args)
+                    finally:
+                        state.memory_revisions = previous
+                else:
+                    result = self._tool_call_limited(name, handler, args)
             except TypeError as e:
                 return f"ERROR: Invalid arguments for {name}: {e}"
             except Exception as e:
@@ -24985,7 +25509,7 @@ class DeskpilotApp:
             # thread, where a handler that posts to the UI and waits would wait for us
             return handler(**args) if args else handler()
         # Stop ends the lead's turn, not the reviews (D1: the team keeps working)
-        can_abort = not getattr(st, "reviewing", False)
+        can_abort = not getattr(st, "reviewing", False) or getattr(st, "review_cancel", None) is not None
         snap = dict(getattr(st, "__dict__", {}) or {})
         box: Dict[str, Any] = {}
         done = threading.Event()
@@ -25206,7 +25730,8 @@ class DeskpilotApp:
         write_local_file will not try to use it, and the brief tells it to work in its copy.
         """
         allowed = AGENT_ALLOWED_TOOLS | (AGENT_WRITE_TOOLS if workspace else frozenset())
-        out = [s for n, s in TOOL_SCHEMAS.items() if n in allowed]
+        permissions = (getattr(self, "settings", {}) or {}).get("tool_permissions", {})
+        out = [s for n, s in TOOL_SCHEMAS.items() if n in allowed and permissions.get(n) != "off"]
         # Batch D: a background agent also gets its two team tools. Appended LAST, so the
         # built-in prefix of its array is identical to a Batch C agent's.
         c = self._agent_ctx()
@@ -25289,8 +25814,9 @@ class DeskpilotApp:
         that in the result's "fallback" key - see resolve_agent_endpoint for why it
         must never fall back silently.
         """
-        ep = resolve_agent_endpoint(self.settings, endpoint)
         _mj = getattr(self._agent_ctx(), "job", None)
+        flow = getattr(_mj, "workflow", None)
+        ep = flow["endpoint"] if flow else resolve_agent_endpoint(self.settings, endpoint)
         if _mj is not None:
             _mj.model = str(ep.get("model") or "")      # v1.2.145: the model that really runs
         run_id = str(run_id or uuid.uuid4().hex[:12])
@@ -25300,7 +25826,7 @@ class DeskpilotApp:
         if cancel is not None:
             _agent_state().cancel = cancel
         client = self._client_for(ep["url"], ep["key"]) if ep["url"] else None
-        if client is None:
+        if client is None and not flow:
             client = self._get_client()
         if client is None:
             return {"state": "error", "report": "", "steps": 0, "calls": 0,
@@ -25341,6 +25867,12 @@ class DeskpilotApp:
         _no_ws = bool(ws["error"])
         if _mode == "read":
             _ws_brief = AGENT_READ_BRIEF
+            if _actx0.project:
+                _ws_brief += ("\nReview project %s in %s. Relative reads and searches start there. "
+                              "Use a specific path outside this project only for an explicit comparison. "
+                              "Label evidence by project. Other projects' facts are not conflicts. "
+                              "Cite same-project sources for any claimed conflict.\n"
+                              % (_actx0.project, project_dir(_actx0.project)))
         elif ws.get("kind") in ("git", "copy"):
             _ws_brief = (
                 "\n\n# Your workspace\n\n"
@@ -25408,6 +25940,22 @@ class DeskpilotApp:
             if _notes:
                 user_msg += "\n\n" + agent_team_notes_message(_notes)
                 _actx0.job.notes_sig = agent_team_notes_sig(_notes)
+        if flow and flow.get("handoff"):
+            import workflow_ai
+            parts, patches, hint = flow.pop("handoff")
+            window = (ctx_win if ctx_src else hint) or ctx_win or AGENT_CTX_UNKNOWN_DEFAULT
+            overhead = (agent_estimate_tokens(AGENT_BRIEF + _ws_brief) +
+                        agent_estimate_tokens(user_msg) + agent_estimate_tokens(tools))
+            room = int((int(window * AGENT_PREFLIGHT_FRACTION) - overhead - 2) * AGENT_CHARS_PER_TOKEN)
+            reports = workflow_ai.fit(parts, window, "", budget=room)
+            flow["shortened"] = reports != "".join(parts)
+            room -= len(reports)
+            changes = "".join(patches)
+            if len(changes) > room and changes:
+                changes = "\n[Diff omitted for context. See Agents.]"
+            context += reports + changes
+            _mj.context = context
+            user_msg += reports + changes
         _est0 = agent_estimate_tokens(AGENT_BRIEF + _ws_brief) + \
             agent_estimate_tokens(user_msg) + agent_estimate_tokens(tools)
         refusal = agent_preflight(ctx_win, ctx_src, _est0,
@@ -25635,6 +26183,22 @@ class DeskpilotApp:
                 pass
         _step_lim = agent_step_limit(getattr(self, "settings", None), "agent_max_steps",
                                      AGENT_MAX_STEPS)          # v1.2.167: Settings, 0 = unlimited
+        flow = getattr(_job, "workflow", None)
+        if flow and flow["steps"]:
+            _step_lim = min(_step_lim or flow["steps"], flow["steps"])
+        final_retry = False
+        _task_memory = {}
+        compacted_at = -1
+
+        def compact():
+            nonlocal last_prompt, compacted_at
+            if compacted_at == steps or not agent_compact_history(msgs):
+                return False
+            last_prompt = (0, 0)
+            compacted_at = steps
+            self._agent_log("note", "Context compacted. Continuing with the same task and limits.")
+            return True
+
         while _step_lim == 0 or steps < _step_lim:
             # Batch B: on a background agent's thread Stop is NOT honoured here - D1, Stop
             # ends the lead's turn and leaves the team working. Only the agent's own cancel
@@ -25684,8 +26248,25 @@ class DeskpilotApp:
             # models: they spent it all on reasoning_content and returned empty content.
             _prompt = _prompt_now()
             _cap = agent_reply_cap(self.settings)
+            if flow and flow.get("provider"):
+                kw["extra_body"] = {"provider": flow["provider"]}
+            _destination = (ep.get("url",""),model)
+            if _destination not in _task_memory:
+                _task_memory[_destination] = "" if self.settings.get("tool_permissions",{}).get("search_memory")=="off" else memories.recall(self.settings,
+                    getattr(_actx,"project","") or getattr(self,"_run_project",""),task,
+                    _destination[0],model,_win,("Workflow" if flow else "Agent")+" / "+getattr(_job,"name",""),
+                    used=_prompt,chat=getattr(_job,"chat_id",""))
+            _extra_memory = _task_memory[_destination]
+            if _extra_memory and not final_retry:
+                _cost = agent_estimate_tokens(_extra_memory)
+                if _prompt + _cost + AGENT_MIN_OUTPUT*2 < _win:
+                    kw["messages"] = _stamp_last_user(kw["messages"], "\n\n"+_extra_memory)
+                    if not last_prompt[0]:
+                        _prompt += _cost
             _out = agent_output_budget(_win, _prompt, _cap)
             if _out < AGENT_MIN_OUTPUT:
+                if window_known and compact():
+                    continue
                 if window_known:
                     # A KNOWN window is full. Stop with numbers and keep the work: sending
                     # anyway only buys a server refusal one step later.
@@ -25707,10 +26288,14 @@ class DeskpilotApp:
                 kw["max_tokens"] = min(_out, _cap or AGENT_OUTPUT_CEILING)
             elif _cap:
                 kw["max_tokens"] = _out
-            if tools:
-                kw["tools"] = tools
+            available = [schema for schema in (tools or [])
+                         if self.settings.get("tool_permissions", {}).get(schema["function"]["name"]) != "off"]
+            if available and not final_retry:
+                kw["tools"] = available
                 kw["tool_choice"] = "auto"
             _touch("thinking (step %d)" % (steps + 1))
+            if _job is not None:
+                _job.routed_to = ep["name"] or "primary"
             text, tcs, _usage, err = self._agent_request(client, kw, _job, steps + 1)
             _touch()
             if err and (self._closed or _agent_cancelled()):
@@ -25744,7 +26329,9 @@ class DeskpilotApp:
                                     "workspace": ws["path"], "window": _win,
                                     "window_source": ctx_src}
                     continue
-                if ep["name"] != "primary" and not is_context_overflow_error(err):
+                if is_context_overflow_error(err) and compact():
+                    continue
+                if not final_retry and ep["name"] != "primary" and not is_context_overflow_error(err):
                     # v1.2.148: offline (or refusing us). Ask once more - a blip must not move
                     # the job to a paid model - then carry on with the main model.
                     if offline_retry_ok and "timed out" not in err.lower():
@@ -25754,7 +26341,7 @@ class DeskpilotApp:
                         else:
                             time.sleep(AGENT_OFFLINE_RETRY_S)
                         continue
-                    _sw = self._agent_to_main(ep, err, _job)
+                    _sw = None if flow else self._agent_to_main(ep, err, _job)
                     if _sw is not None:
                         ep, client, model, ctx_win, ctx_src = _sw
                         window_known = bool(ctx_win and ctx_src)
@@ -25765,7 +26352,8 @@ class DeskpilotApp:
                 if _learned:
                     note = ("%s [the server's window is %s tokens; this subagent's "
                             "conversation no longer fits it]" % (err, "{:,}".format(_learned)))
-                return {"state": "error", "report": "", "steps": steps, "calls": calls,
+                return {"state": "context_full" if is_context_overflow_error(err) else "error",
+                        "report": "", "steps": steps, "calls": calls,
                         "note": note, "endpoint": ep["name"], "fallback": ep["fallback"],
                         "workspace": ws["path"]}
             overflow_retry_ok = offline_retry_ok = True
@@ -25801,13 +26389,38 @@ class DeskpilotApp:
                     self._agent_log("note", "context at %d%% of the window: %d old tool result(s) "
                                     "replaced with stubs" % (int(100 * _prompt / max(1, _win)),
                                                              _n_el))
-            if tokens_used > AGENT_TOKEN_CAP:
+            token_cap = flow.get("tokens", 0) if flow else AGENT_TOKEN_CAP
+            if token_cap and tokens_used >= token_cap:
                 return {"state": "capped", "report": text.strip(), "steps": steps,
                         "calls": calls,
-                        "note": ("stopped after %d tokens (cap %d) - it was probably not "
-                                 "converging" % (tokens_used, AGENT_TOKEN_CAP)),
+                        "note": ("Cumulative agent budget reached (%s tokens, cap %s across %d requests, "
+                                 "including repeated inputs). This is separate from the context window."
+                                 % (format(tokens_used, ","), format(token_cap, ","), steps)),
                         "endpoint": ep["name"], "fallback": ep["fallback"],
                         "workspace": ws["path"],
+                        "diff": agent_workspace_diff(ws["path"])}
+            reason = getattr(text, "finish", "")
+            problem = _tool_batch_problem(tcs, reason)
+            if problem or reason.startswith("partial_tool") or reason == "repetition":
+                detail = "Tool request stopped (%s). No calls in this batch ran. Retry the task." % (problem or reason)
+                self._agent_log("note", detail)
+                return {"state": "incomplete", "report": "", "steps": steps, "calls": calls,
+                        "note": detail, "endpoint": ep["name"], "fallback": ep["fallback"],
+                        "workspace": ws["path"], "diff": agent_workspace_diff(ws["path"])}
+            issue = agent_report_issue(text) if not tcs else ""
+            if tcs and final_retry:
+                issue = "another tool request was returned instead of a final report"
+            if issue:
+                self._agent_log("note", "Incomplete report: " + issue)
+                if not final_retry and getattr(text, "finish", "") not in ("content_filter", "error"):
+                    final_retry = True
+                    agent_push_user(msgs, "Your previous report was incomplete because " + issue +
+                                    ". Give a concise final report from the evidence already collected. "
+                                    "Mention anything left unverified. No tool calls.")
+                    continue
+                return {"state": "incomplete", "report": "", "steps": steps, "calls": calls,
+                        "note": "Incomplete report: " + issue, "endpoint": ep["name"],
+                        "fallback": ep["fallback"], "workspace": ws["path"],
                         "diff": agent_workspace_diff(ws["path"])}
             if not tcs:
                 # Batch D: the reply joins the kept conversation, so a follow-up task sees what it
@@ -25815,6 +26428,7 @@ class DeskpilotApp:
                 # over: the message is delivered at the top of the loop and it carries on.
                 msgs.append({"role": "assistant", "content": text or ""})
                 if _job is not None and self._agent_has_inbox(_job):
+                    final_retry = False
                     continue
                 # No tool call means the child is done: what it says now IS the report.
                 # Batch 3: attach what it actually CHANGED. The parent cannot apply work it
@@ -25886,6 +26500,10 @@ class DeskpilotApp:
                 # be able to read it, so reads may reach the user's File Workspace and the
                 # child's own copy (both handled in _safe_path via _subagent_writing). Reads
                 # are non-destructive - the write branch is what protects the tree.
+                if (_job is not None and _actx.mode == "read" and _actx.project
+                        and t["name"] in ("search_files", "list_directory", "read_local_file")):
+                    args["path"], outside = agent_review_path(_actx.project, args.get("path"))
+                    _job.outside_project |= outside
                 _is_write = t["name"] in AGENT_WRITE_TOOLS
                 jail_err = ""
                 if _is_write:
@@ -25988,8 +26606,7 @@ class DeskpilotApp:
                 msgs.append({"role": "tool", "tool_call_id": t["id"],
                              "name": t["name"], "content": res})
         return {"state": "steps", "report": "", "steps": steps, "calls": calls,
-                "note": ("the subagent used all %d of its steps without producing a report "
-                         "(the limit is 'Agent step limit' in Settings -> Agents)" % steps)}
+                "note": "the subagent used all %d of its steps without producing a report (step limit)" % steps}
 
     # ════════════════════════════════════════════════════════════════════
     #  Agent-team SOW Batch B: background agents (the team)
@@ -26031,7 +26648,7 @@ class DeskpilotApp:
     def _agent_spawn_with(self, chat_id: str, project: str, temperature: Any, task: str,
                           context: str, endpoint: str, name: str = "", restart_of: str = "",
                           mode: str = "edit", folder: str = "", team: bool = False,
-                          avoid: Any = (), title: str = "", role: str = ""):
+                          avoid: Any = (), title: str = "", role: str = "", workflow=None):
         """Hire one agent with an EXPLICIT context (Batch E: a restart supplies the old agent's
         frozen values, or a durable row's, instead of reading a turn that may not exist).
 
@@ -26050,11 +26667,14 @@ class DeskpilotApp:
             # from failing here, and it works in a per-run folder.
             picked = self._agent_pick_name(name, avoid, endpoint if team else "")
             nm = picked or (" ".join(str(name or "").split())[:40] or agent_auto_name(task, n))
+            lead_endpoint = endpoint
             tnote = ""
             if team and picked:
                 context, endpoint, tnote, role = self._agent_team_fill(picked, name, context,
-                                                                       endpoint)
+                                                                       endpoint, chat_id)
             job = _AgentJob(jid, ctx.chat_id, nm, task, context, endpoint, ctx)
+            job.lead_endpoint = workflow["endpoint"]["name"] if workflow else lead_endpoint
+            job.workflow = workflow
             job.transcript = agent_transcript_name(ctx.chat_id, job.uid)   # Batch C
             job.restart_of = str(restart_of or "")
             job.team_note = tnote
@@ -26069,6 +26689,8 @@ class DeskpilotApp:
                                                        endpoint).get("model") or "")
             except Exception:
                 job.model = ""
+            if workflow:
+                job.model = workflow["endpoint"]["model"]
             ctx.job = job
             reg[jid] = job
         self._agent_schedule()
@@ -26157,6 +26779,11 @@ class DeskpilotApp:
             job.finished = time.time()
         # Batch C: the transcript's last word - how it ended, in the same terms as the report.
         _end = agent_result_state(res)
+        if _end=="done":
+            memories.suggest(self.settings, getattr(getattr(job,"ctx",None),"project",""),
+                "Agent "+job.name+" / "+job.chat_id, res.get("report",""))
+        if hasattr(self, "_productivity"):
+            self._productivity.notify("Agent", job.chat_id, f"{job.name} · {_end} " + str(res.get("note") or res.get("report") or ""))
         job.log_add("end", str(res.get("note") or "") or {"done": "finished with a report"}.get(
             _end, "ended without a report"), state=_end, steps=int(res.get("steps") or job.steps or 0),
             calls=int(res.get("calls") or job.calls or 0), tokens=int(job.tokens or 0))
@@ -26219,7 +26846,7 @@ class DeskpilotApp:
         self._agent_schedule()
         self._agent_dirty()
         # D2: the LAST working agent of a chat just finished - worth waking an idle lead for.
-        if not still and job.chat_id and job.stop_to != "cancelled":
+        if not still and job.chat_id and job.stop_to != "cancelled" and not getattr(job, "workflow", None):
             self._agent_autowake_request(job.chat_id)
 
     # ── SOW 2026-12-06 H4: two review agents, report only ───────────────────────────────────
@@ -26232,7 +26859,7 @@ class DeskpilotApp:
         """Review this task's result automatically? An EDIT agent that finished with a report and
         changed something, reviews switched on, and fewer than AGENT_REVIEW_AUTO_ROUNDS done."""
         try:
-            if not (self.settings or {}).get("agent_review", True):
+            if getattr(job, "workflow", None) or not (self.settings or {}).get("agent_review", True):
                 return False
             if str(getattr(job.ctx, "mode", "") or "edit") != "edit":
                 return False
@@ -26299,6 +26926,8 @@ class DeskpilotApp:
                      agent_ws: str = "") -> str:
         """Run ONE reviewer tool call. Only REVIEW_TOOLS exist for a reviewer - plus run_shell,
         only when it has a throwaway copy (`run_ws`) - and anything else is refused here."""
+        if (getattr(self, "settings", {}) or {}).get("tool_permissions", {}).get(name) == "off":
+            return _tool_off_text(name)
         if name in REVIEW_RUN_TOOLS and run_ws:
             return self._review_shell(raw_args, cut, run_ws, agent_ws)
         if name not in REVIEW_TOOLS:
@@ -26310,6 +26939,9 @@ class DeskpilotApp:
                 args = {}
         except Exception:
             args = {}
+        project = getattr(_agent_state(), "review_project", "")
+        if project and not agent_ws and name in REVIEW_TOOLS:
+            args["path"], _ = agent_review_path(project, args.get("path"))
         if name == "read_local_file" and cut:
             # v1.2.164: as for an agent, the cut becomes the read's own `limit`, so the tool's
             # footer gives the true length and the reviewer knows where to carry on.
@@ -26374,6 +27006,22 @@ class DeskpilotApp:
                     "start there, so use paths relative to it." % (hit, run_ws))
         st = _agent_state()
         prev = getattr(st, "workspace", "")
+        # Index housekeeping is a short verification. Preserve explicit
+        # timeouts, all normal build/test defaults and the existing shell gate.
+        if getattr(st, "index_review", False):
+            try:
+                if not float(args.get("timeout")) > 0:
+                    args["timeout"] = 30
+            except (ValueError, TypeError, OverflowError):
+                args["timeout"] = 30
+        report = getattr(st, "review_progress", None)
+        if report:
+            try:
+                seconds = float(args.get("timeout"))
+            except (ValueError, TypeError, OverflowError):
+                seconds = SHELL_TIMEOUT
+            report("Shell command (%.1fs timeout)" % min(
+                seconds if seconds > 0 else SHELL_TIMEOUT, SHELL_TIMEOUT_MAX))
         st.workspace = run_ws               # _subprocess_cwd: commands start in the copy
         try:
             out = str(self._tool_call_limited("run_shell", self._tool_run_shell, args))
@@ -26513,7 +27161,20 @@ class DeskpilotApp:
         prev_proj = getattr(st, "review_project", "")
         st.review_project = str(project or "")       # v1.2.166: the allowlist's project (N1)
 
+        cancel = getattr(st, "review_cancel", None)
+        report = getattr(st, "review_progress", None)
+        requests = 0
+
+        def progress(label):
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("Review cancelled")
+            if report:
+                report(label)
+
         def ask(kw):
+            nonlocal requests
+            requests += 1
+            progress("Waiting for model (request %d)" % requests)
             try:
                 c = client.with_options(timeout=AGENT_REVIEW_TIMEOUT_S, max_retries=1)
             except Exception:
@@ -26521,7 +27182,26 @@ class DeskpilotApp:
             # No max_tokens: the model's own limit applies. Claude's API requires the field.
             if is_anthropic_url(rv["url"]):
                 kw["max_tokens"] = AGENT_OUTPUT_CEILING
-            r = c.chat.completions.create(**kw)
+            if cancel is None:
+                r = c.chat.completions.create(**kw)
+            else:
+                # A blocking SDK request cannot be recalled. Detach only that I/O
+                # on cancel. The late response has no path to tools or chat state.
+                from concurrent.futures import Future
+                response = Future()
+                def receive():
+                    try:
+                        response.set_result(c.chat.completions.create(**kw))
+                    except Exception as exc:
+                        response.set_exception(exc)
+                worker = threading.Thread(target=receive, name="review-request", daemon=True)
+                worker.start()
+                while worker.is_alive():
+                    if cancel.is_set():
+                        raise InterruptedError("Review cancelled")
+                    worker.join(0.15)
+                r = response.result()
+                progress("Model replied")
             # the SDK's usage object OR a proxy's plain dict - _usage_dict reads both
             u = _usage_dict(getattr(r, "usage", None)) or {}
             try:
@@ -26531,7 +27211,11 @@ class DeskpilotApp:
                 last_prompt[0] = int(u.get("prompt_tokens") or 0)
             except (TypeError, ValueError):
                 pass
-            return r.choices[0].message
+            choice = r.choices[0]
+            problem = _tool_batch_problem(_probe_tool_calls(r), getattr(choice, "finish_reason", ""))
+            if problem:
+                raise ValueError("Incomplete reviewer request (%s). No calls ran." % problem)
+            return choice.message
 
         def finish(msg, sent):
             # v1.2.148: an empty answer is usually a model that spent its whole allowance thinking.
@@ -26570,10 +27254,15 @@ class DeskpilotApp:
                     msgs.append({"role": "user", "content": "Stop reading now and write your "
                                  "findings in the required shape."})
                 else:
-                    kw["tools"] = tools
+                    perms = (getattr(self, "settings", {}) or {}).get("tool_permissions", {})
+                    offered = [t for t in tools if perms.get(t["function"]["name"]) != "off"]
+                    if offered:
+                        kw["tools"] = offered
                 try:
                     msg = ask(kw)
                 except Exception as e:                          # noqa: BLE001
+                    if report and not cancel.is_set():
+                        report("Model request timed out" if "timed out" in str(e).lower() else "Model request failed")
                     if step == 0 and "tool" in str(e).lower():
                         # A consultant that cannot use tools: one shot with the changes inline.
                         out["inline"] = True
@@ -26597,11 +27286,17 @@ class DeskpilotApp:
                      "function": {"name": c.function.name,
                                   "arguments": c.function.arguments or "{}"}} for c in calls]})
                 for c in calls:
-                    msgs.append({"role": "tool", "tool_call_id": c.id, "name": c.function.name,
-                                 "content": self._review_tool(
-                                     c.function.name, c.function.arguments,
-                                     agent_tool_result_budget(win, last_prompt[0]),
-                                     run_ws, ws)})
+                    name = c.function.name
+                    label = name if name in REVIEW_TOOLS + REVIEW_RUN_TOOLS else "unknown tool"
+                    progress("Running " + label)
+                    value = self._review_tool(name, c.function.arguments,
+                                              agent_tool_result_budget(win, last_prompt[0]),
+                                              run_ws, ws)
+                    outcome = ("timed out" if value.startswith("ERROR:") and "timed out" in value
+                               else "failed" if value.startswith("ERROR:") else "returned")
+                    progress(label + " " + outcome)
+                    msgs.append({"role": "tool", "tool_call_id": c.id, "name": name,
+                                 "content": value})
             return out
         except Exception as e:                                  # noqa: BLE001
             out["error"] = "%s: %s" % (type(e).__name__, str(e)[:300])
@@ -26695,6 +27390,8 @@ class DeskpilotApp:
         """Put the reviewed report on the durable row too (it was written before the review)."""
         # H6: the whole review record too (plain data), so the row's window can show it after
         # the agent has left the team or the app restarted
+        if hasattr(self, "_productivity"):
+            self._productivity.notify("Review", job.chat_id, job.name + " · " + str(said))
         info = {k: v for k, v in dict(getattr(job, "review", None) or {}).items()
                 if k in ("state", "round", "findings", "note", "reviewers", "bill", "failed",
                          "t", "runs", "error")}
@@ -26892,17 +27589,16 @@ class DeskpilotApp:
         added = list(diff.get("added") or [])
         deleted = list(diff.get("deleted") or [])
         stale = list(diff.get("stale") or [])
-        ok = state in ("done", "capped") and bool(report)
+        ok = agent_result_state(res) == "done"
         if not ok:
             why = str(res.get("note") or "the subagent returned nothing")
             text = "ERROR: the subagent did not produce a report - %s." % why
+            if state == "capped" and report:
+                text += "\nPartial output only:\n" + report[:AGENT_MAX_REPORT_CHARS]
         else:
             if len(report) > AGENT_MAX_REPORT_CHARS:
                 report = report[:AGENT_MAX_REPORT_CHARS] + "\n[... truncated]"
-            if state == "capped":
-                report = ("[NOTE: this child was STOPPED BY THE RUNAWAY CAP - %s. Its work so "
-                          "far is below; treat it as partial, not complete.\n\n%s"
-                          % (str(res.get("note") or ""), report))
+
             # Say which model actually ran: a silent fallback is the one outcome worse than
             # failing, because the lead would take the same model twice for a second opinion.
             fell_back = str(res.get("fallback") or "")
@@ -26916,6 +27612,10 @@ class DeskpilotApp:
                           "child ran on the PRIMARY model instead. This is NOT an "
                           "independent second opinion.\n\n%s" % (fell_back, report))
             text = report
+            if job.outside_project and re.search(r"\b(conflict\w*|contradict\w*|inconsistent|mismatch\w*)\b", report, re.I):
+                text = ("[Scope check: this reviewer accessed another project or folder. "
+                        "Verify any claimed conflict against two sources in %s before acting.]\n" %
+                        job.ctx.project) + text
         # ---- Batch 3: the actual changes. SILENCE IS THE DEFAULT for a read-only task. ----
         # Batch F: a read-only agent has no workspace, so "no workspace given" is not news.
         if diff.get("error") and str(res.get("workspace") or ""):
@@ -26964,11 +27664,12 @@ class DeskpilotApp:
                                                         else "error"),
                "steps": int(res.get("steps") or job.steps or 0),
                "calls": int(res.get("calls") or job.calls or 0),
-               "chars": len(text), "dur": dur, "ts": time.time(),
+               "outcome": agent_outcome(state), "chars": len(text), "dur": dur, "ts": time.time(),
                "endpoint": ran_on, "workspace": str(res.get("workspace") or ""),
                "changed": [c[0] for c in changed] + [a[0] for a in added],
                "note": "" if ok else str(res.get("note") or "")[:300],
                "report": text[:AGENT_REPORT_KEEP_CHARS]}
+        row["routing"] = agent_route_label(job) if job.routed_to else "No endpoint contacted"
         row.update(self._agent_restart_info(job))       # Batch E: restart-from-row
         row.update(agent_spend_fields(job))             # Batch G: the bill, all its tasks
         return text, row
@@ -27327,6 +28028,7 @@ class DeskpilotApp:
                 return False, ("%s \"%s\" is being reviewed right now; send this when the review "
                                "ends (check_agents shows when)." % (job.id, job.name))
             if st == "idle":
+                job.routed_to = ""
                 job.task_no += 1
                 job.task, job.task_from = t, snd
                 job.title = agent_title("", t)
@@ -27404,8 +28106,19 @@ class DeskpilotApp:
                                         bool(endpoint) and team[x]["endpoint"] not in ("", endpoint),
                                         x in avoid), default="")
 
+    def _agent_reservation(self, name, cid):
+        with self._agent_lock:
+            owner = self._agent_names_busy().get(name)
+            if owner and owner.state == "idle":
+                if owner.chat_id != cid:
+                    return "is idle but reserved by another chat"
+                if not owner.read or owner.inbox or agent_unapplied(owner.ws_path):
+                    return "is idle but has an unread report or unapplied work"
+                return "is idle but reserved by this chat"
+            return "is busy" if owner else "is unavailable"
+
     def _agent_team_fill(self, got: str, want: Any, context: str,
-                         endpoint: str) -> Tuple[str, str, str, str]:
+                         endpoint: str, cid=None) -> Tuple[str, str, str, str]:
         """Caller holds the lock. Apply Settings -> Team to a new hire named `got` when the lead
         asked for `want`: (context, endpoint, note for the hire's answer, role it works in).
 
@@ -27421,10 +28134,8 @@ class DeskpilotApp:
         notes, src, use = [], got, True
         if w and w != got and team[w]["role"]:
             src = w
-            j = self._agent_names_busy().get(w)
             notes.append("%s %s, so %s is standing in with %s's role and instructions"
-                         % (w, "is idle as %s but still has an unread report or unapplied work"
-                            % j.id if j is not None and j.state == "idle" else "is busy", got, w))
+                         % (w, self._agent_reservation(w, cid or self._ctx_chat_id()), got, w))
         elif team[got]["role"] and w != got:
             use = False
             notes.append("every agent without a role was busy; %s's own role was not used for "
@@ -27458,7 +28169,7 @@ class DeskpilotApp:
             return ""
         with self._agent_lock:
             j = self._agent_names_busy().get(nm)
-            if j is None or j.state != "idle" or not j.read or j.inbox or \
+            if j is None or j.chat_id != self._ctx_chat_id() or j.state != "idle" or not j.read or j.inbox or \
                     (j.review or {}).get("state") == "reviewing":
                 return ""
             ws = j.ws_path
@@ -27646,7 +28357,7 @@ class DeskpilotApp:
                 return
             with st["lock"]:
                 done = int(st["rounds"].get(cid, 0))
-            dest = agent_workspace_root() / MAIN_REVIEW_DIR / (
+            dest = (m.store.parent.parent if m else main_review_storage()) / MAIN_REVIEW_DIR / (
                 "%s-%s-%s" % (_checkpoint_component(cid)[:24],
                               datetime.now().strftime("%Y%m%d-%H%M%S"), t["tok"][:6]))
             changes: List[dict] = []
@@ -27702,27 +28413,73 @@ class DeskpilotApp:
                         q.write_bytes(data)
                 changes.append({"rel": rel, "status": status, "binary": binary,
                                 "path": str(p)})
+            if changes and t.get("memory"):
+                memories.attribute_changes(changes, m.root if m else dest, t["memory"], dest)
             if not changes:
                 shutil.rmtree(str(dest), ignore_errors=True)
                 return
-            if done >= cfg["rounds"]:
-                shutil.rmtree(str(dest), ignore_errors=True)
-                self._post(lambda c=cid, n=len(changes), r=cfg["rounds"]: self._mr_note(
-                    c, "\U0001F50D %d changed file(s) were not reviewed: this message already had "
-                    "%d review round(s) (Settings > Agents > Review rounds per message)." % (n, r)))
-                return
-            with st["lock"]:
-                st["rounds"][cid] = done + 1
+            capped = done >= cfg["rounds"]
+            if capped:
+                main_review_prune()
+            else:
+                with st["lock"]:
+                    st["rounds"][cid] = done + 1
             rec = {"cid": cid, "tok": t["tok"], "dir": str(dest), "changes": changes,
                    "root": str(m.root) if m else "", "note": note, "round": done + 1,
                    "stopped": bool(self._stop_event.is_set()), "t": t["t"],
                    "project": t.get("project") or "",
-                   "mirror": m}
+                   "mirror": m, "capped": capped}
             self._post(lambda r=rec: self._mr_launch(r))
         except Exception:
             traceback.print_exc()
 
-    def _mr_launch(self, rec: dict) -> None:
+    def _mr_repeat(self, cid: str) -> dict:
+        """Repeat the last captured assistant edit without consuming an automatic round."""
+        if not cid or cid != self.current_chat_id or cid not in self.chats["chats"]:
+            return {"error": "Select the original chat first."}
+        st = self._mr_state()
+        with st["lock"]:
+            last = st.get("latest", {}).get(cid)
+            if self._busy or self._mr_slot_busy(st.get("running", {}).get(cid)) or st.get("queue", {}).get(cid):
+                return {"error": "Wait for the current turn and reviews to finish."}
+        if not last:
+            return {"error": "No assistant edits captured in this chat this session. Enable main review in Settings before editing."}
+        src = Path(last["dir"])
+        if (last["project"] != chat_project(self.chats["chats"][cid]) or
+                src.resolve().parent != (main_review_storage() / MAIN_REVIEW_DIR).resolve() or
+                last["workspace"] != self.settings.get("file_workspace", "")):
+            return {"error": "Return to the original project and workspace to review these changes."}
+        if not src.is_dir():
+            return {"error": "The saved review snapshot is no longer available."}
+        tok = uuid.uuid4().hex[:12]
+        dest = src.parent / ("%s-%s-%s" % (_checkpoint_component(cid)[:24],
+                            datetime.now().strftime("%Y%m%d-%H%M%S"), tok[:6]))
+        dest.mkdir()
+        try:
+            for side in ("before", "after"):
+                for change in last["changes"]:
+                    rel = change["rel"]
+                    item = src / side / rel
+                    target = dest / side / rel
+                    if not item.resolve().is_relative_to(src.resolve()) or not target.resolve().is_relative_to(dest.resolve()):
+                        raise ValueError("Invalid review path.")
+                    if item.is_file():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(item, target)
+            if not any(dest.iterdir()) and any(not c.get("binary") for c in last["changes"]):
+                raise ValueError("The saved review files are no longer available.")
+        except Exception:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise
+        rec = dict(last, tok=tok, dir=str(dest), t=time.time(), manual=True, capped=False,
+                   stopped=True, mirror=None, note="Manual review of saved edits. " + last["note"])
+        if not self._mr_launch(rec):
+            return {"error": "Could not start review. Check the chat for details."}
+        with st["lock"]:
+            last.update(dir=str(dest), round=rec["round"]+1)
+        return {"ok": True}
+
+    def _mr_launch(self, rec: dict):
         """MAIN THREAD (it reads the chat). Gather what the user asked and what the assistant said,
         then run the reviewers on their own thread."""
         try:
@@ -27743,7 +28500,19 @@ class DeskpilotApp:
                     else:
                         ask = c
                         break
-            rec["ask"], rec["auto"], rec["reply"] = ask, auto, reply
+            if not rec.get("manual"):
+                rec["ask"], rec["auto"], rec["reply"] = ask[:6000], auto[:3000], reply[:6000]
+                st = self._mr_state()
+                with st["lock"]:
+                    latest = st.setdefault("latest", {})
+                    latest.pop(rec["cid"], None)
+                    latest[rec["cid"]] = dict(rec, mirror=None, workspace=self.settings.get("file_workspace", ""),
+                                              round=rec["round"] + int(not rec.get("capped")))
+                    while len(latest) > MAIN_REVIEW_KEEP:
+                        latest.pop(next(iter(latest)))
+                if rec.get("capped"):
+                    self._mr_note(rec["cid"], "%d changed file(s) were not reviewed because the automatic round limit was reached. Use Agents > Review last changes." % len(rec["changes"]))
+                    return
             revs, rnote = main_review_endpoints(self.settings)
             rec["revs"], rec["rnote"] = revs, rnote
             # v1.2.178: ONE review per chat at a time. Overlapping turns used to start a review each
@@ -27766,7 +28535,7 @@ class DeskpilotApp:
                               "round %d) will be reviewed when the review still running for this "
                               "chat finishes" % (len(rec["changes"]), rec["round"]))
                 return
-            self._mr_try_start(rec)
+            return self._mr_try_start(rec)
         except Exception:
             traceback.print_exc()
 
@@ -27824,6 +28593,12 @@ class DeskpilotApp:
         it. Before this, a running review left no review.md at all, and the assistant took
         "still running" for "lost" (owner's 1.2.177 test). Never raises.
         v1.2.183: every state change also updates the review's Agents-tab cards."""
+        if hasattr(self, "_recovery"):
+            key = "review:" + str(rec.get("dir"))
+            if state == "WAITING":
+                self._recovery.track(key, rec.get("cid"), "Review queued", "Review the latest changes in Develop → Changes.")
+            elif state in ("SKIPPED", "NOT STARTED"):
+                self._recovery.finish(key)
         self._mr_disp(rec, {"WAITING": "queued", "IN PROGRESS": "reviewing",
                             "SKIPPED": "skipped", "NOT STARTED": "error",
                             "INTERRUPTED": "interrupted"}.get(state, "reviewing"), why=detail)
@@ -27892,6 +28667,28 @@ class DeskpilotApp:
         except Exception:
             traceback.print_exc()
 
+    def _mr_progress(self, rec, i, label):
+        """One worker per card. Record stages only, never arguments, output or prompts."""
+        try:
+            st = self._mr_state()
+            now = time.time()
+            with st["lock"]:
+                d = next((x for x in st["shown"].get(rec["cid"], [])
+                          if x["tok"] == rec["tok"]), None)
+                if not d or d["state"] != "reviewing":
+                    return
+                row = d["revs"][i]
+                elapsed = max(0, now - d["t0"])
+                line = "+%.1fs  %s" % (elapsed, label)
+                history = (row.get("history", []) + [line])[-100:]
+                row.update(stage=label, since=now, history=history)
+            self._chrome_dirty = True
+            if rec.get("dir"):
+                (Path(rec["dir"]) / ("activity-%d.log" % i)).write_text(
+                    "\n".join(history) + "\n", encoding="utf8")
+        except (OSError, IndexError, KeyError):
+            pass  # Display or history storage must never stop a review.
+
     def _mr_disp_rev(self, rec: dict, i: int, res: Any, dur: float) -> None:
         """One reviewer of a running review finished: its card shows how it went at once (the
         other may still be working). Any thread; never raises."""
@@ -27929,7 +28726,7 @@ class DeskpilotApp:
                 done.add(cid)
                 known = {str(x.get("tok") or "")[:6] for x in st.get("shown", {}).get(cid, [])}
             main_review_mark_interrupted()
-            base = agent_workspace_root() / MAIN_REVIEW_DIR
+            base = main_review_storage() / MAIN_REVIEW_DIR
             if not base.is_dir():
                 return              # no review has ever run here: nothing from before to list
             pre = _checkpoint_component(cid)[:24] + "-"
@@ -27970,6 +28767,13 @@ class DeskpilotApp:
                                  "state": "error" if "FAILED" in summ else "ok", "dur": None,
                                  "summary": summ.replace("FAILED:", "failed:").strip(),
                                  "text": txt, "tokens": 0})
+                for idx, row in enumerate(revs):
+                    try:
+                        log = d / ("activity-%d.log" % idx)
+                        with log.open("r", encoding="utf8", errors="replace") as stream:
+                            row["history"] = stream.read(16384).splitlines()[-100:]
+                    except OSError:
+                        pass
                 if not revs:
                     revs = [{"name": "Review", "where": "", "model": "",
                              "state": "error" if failed else "", "dur": None,
@@ -28033,10 +28837,22 @@ class DeskpilotApp:
                     dur = r.get("dur")
                     if state == "reviewing" and d.get("t0"):
                         dur = round(now - float(d["t0"]), 1)
+                    cancel = r.get("cancel")
+                    stopping = cancel is not None and cancel.is_set()
+                    if state == "reviewing":
+                        age = max(0, int(now - (r.get("since") or d.get("t0") or now)))
+                        phase = r.get("stage") or "Preparing review"
+                        summary = ("Cancelling..." if stopping else
+                                   "%s - %ds%s" % (phase, age,
+                                   " (no stage change)" if age >= 60 else ""))
+                    elif stopping or summary == "failed: Cancelled by user":
+                        state, summary = "cancelled", "Cancelled by user"
                     text = str(r.get("text") or "")
                     rows.append({
                         "id": "mrev:%s:%d" % (d.get("tok"), i), "kind": "reviewer",
                         "parent": "main", "name": r.get("name") or "Reviewer", "role": "reviewer",
+                        "canCancel": state == "reviewing" and cancel is not None and not stopping,
+                        "history": "\n".join(r.get("history") or []),
                         "title": title, "state": state,
                         "live": 1 if state == "reviewing" else 0, "review": "",
                         "summary": summary, "preview": text[:REVIEW_ROW_PREVIEW],
@@ -28127,7 +28943,13 @@ class DeskpilotApp:
                   "  changes.diff   the whole diff",
                   "Files outside the project folder are under before/_outside/ and "
                   "after/_outside/.", "", "# Changed files", ""]
+        if any(c.get("origin") for c in rec["changes"]):
+            lines.append("Review the requested note separately from its pointer and automatic upkeep. "
+                         "A reference to an existing file is not another saved fact. Verify that "
+                         "labels omit fact values. Generated revision backups are separate.")
         for c in rec["changes"][:MAIN_REVIEW_MAX_CHANGED]:
+            if c.get("origin"):
+                lines.append("Origin: " + c["origin"])
             lines.append("- %s %s%s%s" % (c["status"], c["rel"],
                                           " (binary or very large: not copied)"
                                           if c.get("binary") else "",
@@ -28148,6 +28970,9 @@ class DeskpilotApp:
         """REVIEW THREAD. v1.2.178: a wrapper that guarantees the main thread hears the review
         ended - the next review of the chat waits for that."""
         try:
+            if hasattr(self, "_recovery"):
+                self._recovery.track("review:" + str(rec.get("dir")), rec["cid"], "Review interrupted",
+                                     "Review the latest changes again from Develop → Changes.")
             self._mr_run_body(rec)
         except Exception as e:                                  # noqa: BLE001
             traceback.print_exc()
@@ -28183,15 +29008,32 @@ class DeskpilotApp:
                       "added": [("after/" + c["rel"], "", "") for c in rec["changes"]
                                 if c["status"] == "added" and not c.get("binary")]}
 
+            index_only = (len(rec["changes"]) == 1 and
+                          rec["changes"][0]["rel"] == "MEMORY.md")
+            if index_only:
+                prompt += ("\nThis is a project memory index edit. Prefer direct file reads "
+                           "and the diff. Check that pointers describe topics without copying "
+                           "the fact itself. Shell timeout defaults to 30s for this review "
+                           "unless you specify a timeout.")
             def one(i, rv):
                 t0 = time.time()
                 scratch = ""
+                local = _agent_state()
+                local.index_review = index_only
+                local.review_progress = lambda msg: self._mr_progress(rec, i, msg)
+                local.review_cancel = threading.Event()
+                st = self._mr_state()
+                with st["lock"]:
+                    for card in st.get("shown", {}).get(rec["cid"], []):
+                        if card["tok"] == rec["tok"]:
+                            card["revs"][i]["cancel"] = local.review_cancel
+                local.review_progress("Preparing review")
                 try:
                     m = rec.get("mirror")
                     if cfg["shell"] and m is not None and self._review_shell_gate(
                             rec.get("project") or "")[0] not in ("off", "none"):
                         sweep_review_scratch()
-                        sd = agent_workspace_root() / ("_review-main-%s-%d" % (rec["tok"][:6], i))
+                        sd = rdir.parent.parent / ("_review-main-%s-%d" % (rec["tok"][:6], i))
                         if m.scratch(sd, rdir, rec["changes"]):
                             scratch = str(sd)
                         else:
@@ -28199,9 +29041,20 @@ class DeskpilotApp:
                     results[i] = self._review_one(rv, prompt, str(rdir), inline,
                                                   MAIN_REVIEW_BRIEF, scratch,
                                                   project=rec.get("project") or "")
+                except Exception as exc:
+                    results[i] = dict(name=rv["name"], where=rv["where"], error=str(exc) or type(exc).__name__)
                 finally:
                     if scratch:
                         remove_review_scratch(str(scratch))   # main review
+                with st["lock"]:
+                    for card in st.get("shown", {}).get(rec["cid"], []):
+                        if card["tok"] == rec["tok"] and not local.review_cancel.is_set():
+                            card["revs"][i].pop("cancel", None)
+                if local.review_cancel.is_set():
+                    results[i] = dict(name=rv["name"], where=rv["where"], error="Cancelled by user")
+                    local.review_progress("Cancelled by user")
+                else:
+                    local.review_progress("Failed" if (results[i] or {}).get("error") else "Finished")
                 if isinstance(results[i], dict):
                     results[i]["dur"] = time.time() - t0
                 self._mr_disp_rev(rec, i, results[i], time.time() - t0)     # v1.2.183
@@ -28242,6 +29095,10 @@ class DeskpilotApp:
         start the chat's next waiting review."""
         try:
             self._mr_done_body(rec)
+            if hasattr(self, "_productivity"):
+                self._productivity.notify("Review", rec.get("cid"), rec.get("section") or "Code review finished")
+            if hasattr(self, "_recovery"):
+                self._recovery.finish("review:" + str(rec.get("dir")))
         finally:
             self._mr_next(str(rec.get("cid") or ""), str(rec.get("tok") or ""))
 
@@ -28279,11 +29136,13 @@ class DeskpilotApp:
                 Path(rec["dir"]) / "review.md"), status=head)
             # Only findings go to the assistant. A review that failed has nothing for it to fix,
             # and waking it for that would only spend a turn (the user sees the failure above).
-            if not cfg["send"] or not n:
+            if rec.get("manual") or not cfg["send"] or not n:
                 return
             st = self._mr_state()
             with st["lock"]:
                 st["inbox"].setdefault(rec["cid"], []).append(rec)
+            if hasattr(self, "_recovery"):
+                self._recovery.review(rec)
             if not rec.get("stopped"):
                 self._agent_autowake_request(rec["cid"])
         except Exception:
@@ -28320,6 +29179,9 @@ class DeskpilotApp:
             st = self._mr_state()
             with st["lock"]:
                 recs = st["inbox"].pop(str(chat_id or ""), [])
+                if hasattr(self, "_recovery"):
+                    for item in recs:
+                        self._recovery.finish("findings:" + str(item.get("dir")))
         except Exception:
             return ""
         out = []
@@ -28488,6 +29350,8 @@ class DeskpilotApp:
         50 ms pump. Runs on the pump thread, which is the reader of _chrome_dirty."""
         # v1.2.177: BEFORE the empty-roster return - a review of the main model's own edits is
         # news for the lead even when no agent was ever hired.
+        if hasattr(self, "_flows"):
+            self._flows.tick()
         if getattr(self, "_autowake_want", None):
             try:
                 self._agent_autowake_try()     # Batch D (D2): cheap when nothing is pending
@@ -28624,7 +29488,12 @@ class DeskpilotApp:
                 lines.append("- %s \"%s\" %s after %s (%d step(s)) - %s"
                              % (j.id, j.name, j.state.upper(), _agent_dur(j.elapsed()), j.steps,
                                 (j.error or "no report")[:160]))
+            lines[-1] += " [" + agent_route_label(j) + "]"
         mr = self._mr_inbox_take(chat_id)          # v1.2.177: reviews of the lead's own edits
+        if hasattr(self, "_flows"):
+            result = self._flows.access.take(chat_id)
+            if result:
+                mr = (mr + "\n\n" + result).strip()
         if not lines:
             return mr
         lines.insert(0, "[Team update — automated, not from the user]")
@@ -28650,6 +29519,8 @@ class DeskpilotApp:
                 if j.hung and any(e.get("kind") == "hung" and not e.get("notified")
                                   for e in j.events):
                     return True
+        if hasattr(self, "_flows") and chat_id in self._flows.access.inbox:
+            return True
         return self._mr_inbox_pending(chat_id)      # v1.2.177: a review of the lead's own edits
 
     # ── the three tools ──────────────────────────────────────────────────────────────────
@@ -28685,6 +29556,8 @@ class DeskpilotApp:
         `tasks` hires several at once ({task, context?, endpoint?, name?} each); the top-level
         task/endpoint/name are then ignored and `context` is the shared default background.
         """
+        if tasks is not None and not isinstance(tasks, list):
+            return "ERROR: tasks must be a list of objects with a task string."
         if isinstance(tasks, list) and not tasks:
             return "ERROR: `tasks` was an empty list - give it at least one task."
         multi = isinstance(tasks, list)
@@ -28694,9 +29567,9 @@ class DeskpilotApp:
                 if not isinstance(spec, dict):
                     return ("ERROR: tasks[%d] is not an object - each item needs a 'task' "
                             "string." % i)
-                body = str(spec.get("task") or "").strip()
+                body = spec["task"].strip() if isinstance(spec.get("task"), str) else ""
                 if not body:
-                    return "ERROR: tasks[%d] has an empty 'task'." % i
+                    return "ERROR: tasks[%d] has an empty 'task' or invalid type. A title alone is insufficient." % i
                 m, f, err = self._agent_mode_folder(spec.get("mode") or mode,
                                                     spec.get("folder") or folder)
                 if err:
@@ -28708,7 +29581,7 @@ class DeskpilotApp:
                               "name": str(spec.get("name") or ""), "mode": m, "folder": f,
                               "title": str(spec.get("title") or "")})
         else:
-            body = str(task or "").strip()
+            body = task.strip() if isinstance(task, str) else ""
             if not body:
                 return "ERROR: `task` was empty - a subagent needs the whole assignment."
             m, f, err = self._agent_mode_folder(mode, folder)
@@ -28817,10 +29690,11 @@ class DeskpilotApp:
             if pi < 0:
                 continue
             canon = agent_name_canon(asked)
-            if asked and asked.lower() != str(j.name).lower() and \
+            lines[pi] += " [" + agent_route_label(j) + "]"
+            if asked and (canon or asked).lower() != str(j.name).lower() and \
                     not (canon and "standing in" in j.team_note):
                 # H1: say so, or the lead keeps calling it by a name nothing answers to
-                lines[pi] += (" (you asked for '%s', who is busy)" % canon if canon else
+                lines[pi] += (" (you asked for '%s', who %s)" % (canon, self._agent_reservation(canon, cid)) if canon else
                               " (you asked for '%s'; agents are named from the team list: %s)"
                               % (asked[:40], ", ".join(AGENT_NAMES)))
             if j.team_note:
@@ -29145,6 +30019,7 @@ class DeskpilotApp:
                 else:
                     out.append("- %s \"%s\" %s - report already delivered (ids=[\"%s\"] shows "
                                "it again)%s" % (j.id, j.name, j.state.upper(), j.id, tail))
+            out.append("    " + agent_route_label(j))
             for n in notes.get(j.id) or []:
                 out.append("    progress: %s" % n)
         with self._agent_lock:
@@ -29425,7 +30300,7 @@ class DeskpilotApp:
                             "steps": j.steps, "calls": j.calls, "chars": len(j.report_text or ""),
                             "dur": round(j.elapsed(), 1), "ts": j.created,
                             "preview": prev,
-                            "endpoint": j.endpoint or "",
+                            "endpoint": j.endpoint or "", "routing": agent_route_label(j) if j.routed_to or j.state in ("running", "queued") else "",
                             "model": j.model or "",                     # v1.2.145
                             "workspace": str(j.ws_path or ((j.convo or {}).get("ws") or {}).get("path") or ""),
                             "changed_n": 0, "name": j.name, "agent": j.id,
@@ -29459,11 +30334,13 @@ class DeskpilotApp:
         for r in agents_of(chat):
             if r["id"] in on_roster:
                 continue
-            body = ""
+            body = outcome = routing = ""
             rev_badge = ""
             for raw_row in ((chat or {}).get("agents") or []):
                 if isinstance(raw_row, dict) and str(raw_row.get("id") or "") == r["id"]:
                     body = str(raw_row.get("report") or "")
+                    outcome = raw_row.get("outcome", "")
+                    routing = raw_row.get("routing", "")
                     # H6: the review badge for a finished row too
                     rev_badge = review_badge(raw_row.get("review_info")) or \
                         str(raw_row.get("review") or "")
@@ -29474,7 +30351,7 @@ class DeskpilotApp:
             rows.append({"id": r["id"], "task": r["task"], "state": r["state"],
                          "steps": r["steps"], "calls": r["calls"], "chars": r["chars"],
                          "dur": r["dur"], "ts": r["ts"], "preview": one,
-                         "endpoint": r.get("endpoint") or "",
+                         "endpoint": r.get("endpoint") or "", "routing": routing,
                          "model": r.get("model") or "",                 # v1.2.145
                          "workspace": r.get("workspace") or "",
                          "changed_n": r.get("changed_n") or 0,
@@ -29483,7 +30360,7 @@ class DeskpilotApp:
                          "tokens": r.get("tokens") or 0,
                          "spend": r.get("spend") or "",                 # Batch G
                          # Batch E: why it ended, and whether it can be run again from here
-                         "note": r.get("note") or "",
+                         "outcome": outcome, "note": r.get("note") or "",
                          "restart": 1 if r["state"] in AGENT_RESTARTABLE_ROWS else 0,
                          # H6: review badge and folder link
                          "review": rev_badge,
@@ -29613,6 +30490,18 @@ class DeskpilotApp:
         """Header controls: stop (the current task; it stays idle), retire, open (workspace),
         restart (Batch E: the same task again from scratch - also from a row left by a restart)."""
         act = str(action or "")
+        if act == "cancel_review":
+            st = self._mr_state()
+            with st["lock"]:
+                for card in st.get("shown", {}).get(chat_id, []):
+                    if card["state"] != "reviewing":
+                        continue
+                    for i, row in enumerate(card["revs"]):
+                        if run_id == "mrev:%s:%d" % (card["tok"], i) and row.get("cancel"):
+                            row["cancel"].set()
+                            self._chrome_dirty = True
+                            return {"ok": True, "note": "Cancelling reviewer. A sent model request may finish remotely."}
+            return {"ok": False, "note": "Reviewer no longer active in this chat"}
         j, why = self._panel_agent_job(chat_id, run_id)
         if act == "restart":
             row = None
@@ -30766,16 +31655,17 @@ class DeskpilotApp:
             reg.pop(k, None)
         return len(gone)
 
-    def _bg_spawn(self, command: str, argv, script_path, cwd: str) -> dict:
+    def _bg_spawn(self, command: str, argv, script_path, cwd: str, *, owner=None, interactive=False) -> dict:
         """Start one detached command and register it. Returns {ok, id} or {ok, error}.
 
         Called on the worker thread from the tool handler. Never raises: a spawn failure is a
         tool result, not an exception into the loop (invariant: handlers do not raise to the UI).
         """
+        cid = (self._run_chat_id if owner is None else owner) or ""
         reg = self._bg_registry()
         with self._bg_lock:
             live = [j for j in reg.values() if j.alive()]
-            mine = [j for j in live if j.chat_id == (self._run_chat_id or "")]
+            mine = [j for j in live if j.chat_id == cid]
             if len(mine) >= BG_MAX_JOBS:
                 return {"ok": False,
                         "error": ("this conversation already has %d background command(s) running; "
@@ -30786,11 +31676,11 @@ class DeskpilotApp:
                                   % BG_MAX_JOBS_TOTAL)}
             self._bg_seq += 1
             jid = "bg%d" % self._bg_seq
-            cid = self._run_chat_id or ""
         flags = 0x08000000 if os.name == "nt" else 0      # CREATE_NO_WINDOW
         try:
-            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    stdin=subprocess.DEVNULL, creationflags=flags,
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT if interactive else subprocess.PIPE,
+                                    stdin=subprocess.PIPE if interactive else subprocess.DEVNULL, creationflags=flags,
                                     start_new_session=SPAWN_OWN_GROUP,   # v1.2.167
                                     env=_child_env(),
                                     cwd=cwd or tempfile.gettempdir())
@@ -30809,10 +31699,14 @@ class DeskpilotApp:
                              name="bg-out-%s" % jid),
             threading.Thread(target=job._drain, args=(proc.stderr, False), daemon=True,
                              name="bg-err-%s" % jid)]
+        if interactive:
+            job.threads = job.threads[:1]
         for t in job.threads:
             t.start()
         with self._bg_lock:
             reg[jid] = job
+        if hasattr(self, "_recovery"):
+            self._recovery.track("job:" + jid, cid, "Command interrupted", command)
         self._post(lambda: setattr(self, "_chrome_dirty", True))
         return {"ok": True, "id": jid, "pid": proc.pid}
 
@@ -30853,7 +31747,9 @@ class DeskpilotApp:
         if job is None:
             return {"ok": False, "error": "no background command with id %r" % jid}
         was = job.kill()
-        self._bg_close_job(job.job_handle)
+        with self._bg_lock:
+            handle, job.job_handle = job.job_handle, ""
+        self._bg_close_job(handle)
         self._post(lambda: setattr(self, "_chrome_dirty", True))
         return {"ok": True, "killed": bool(was), "rc": job.rc,
                 "note": "" if was else "it had already finished"}
@@ -30874,7 +31770,9 @@ class DeskpilotApp:
                 j.kill()
             except Exception:
                 pass
-            self._bg_close_job(j.job_handle)
+            with self._bg_lock:
+                handle, j.job_handle = j.job_handle, ""
+            self._bg_close_job(handle)
             n += 1
         with self._bg_lock:
             for k, _ in targets:
@@ -30916,7 +31814,13 @@ class DeskpilotApp:
                 continue
             if getattr(j, "finished", None) is None:
                 seen.add(k)
-            elif k in seen:
+            else:
+                if hasattr(self, "_recovery"):
+                    self._recovery.finish("job:" + k)
+                if hasattr(self, "_lab") and k in self._lab.jobs:
+                    self._lab.checked(k, j.rc)
+                if k not in seen:
+                    continue
                 seen.discard(k)
                 done = True              # it ended since the last look
         if done:
@@ -31592,6 +32496,8 @@ class DeskpilotApp:
     def _begin_turn_checkpoints(self, chat_id: str) -> str:
         """Open a turn's checkpoint namespace (worker thread, at turn start)."""
         tid = self._turn_id(chat_id)
+        if hasattr(self, "_recovery"):
+            self._recovery.start_turn(chat_id,tid)
         self._cp_done = set()
         # The CURRENT turn id is passed to the prune on purpose. The prune runs on the
         # main thread when the UI queue drains, which can be AFTER this turn already
@@ -31605,6 +32511,8 @@ class DeskpilotApp:
     def _end_turn_checkpoints(self, chat_id: str) -> None:
         """Close the namespace (worker thread) so the next turn starts fresh."""
         self._turn_ids.pop(chat_id, None)
+        if hasattr(self, "_recovery"):
+            self._recovery.finish("turn:" + str(chat_id))
         self._cp_done = set()
 
     def _ui_checkpoint_prune(self, chat_id: str, current_turn_id: str = "") -> None:
@@ -32301,11 +33209,18 @@ class DeskpilotApp:
             text = content
         elif isinstance(content, list):
             keep = []
-            for p in content:
+            for i, p in enumerate(content):
                 if not isinstance(p, dict):
                     continue
                 if p.get("type") == "text":
-                    keep.append(str(p.get("text") or ""))
+                    label = str(p.get("text") or "")
+                    # Re-encoding the image regenerates its label. Do not accumulate a
+                    # stale filename with every resend or keep it after chip removal.
+                    following = content[i + 1] if i + 1 < len(content) else None
+                    if (isinstance(following, dict) and following.get("type") == "image_ref"
+                            and label.startswith("[Attached image: ") and label.endswith("]")):
+                        continue
+                    keep.append(label)
                 elif p.get("type") == "image_ref":
                     # Carry the attachment back into the composer, as Quecto copies the old entry's
                     # attachments onto the new one. Dropping it silently would turn "look at this
@@ -32638,7 +33553,7 @@ class DeskpilotApp:
         if cli_dir is None:
             return ("ERROR: Image CLI not found. Put the 'ai-imagegen' folder (with generate.py "
                     "and its .venv) in the same folder as this app/EXE, or next to the script.")
-        py = cli_dir / ".venv" / "Scripts" / "python.exe"
+        py = cli_dir / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         if not py.is_file():
             return (f"ERROR: venv Python not found at {py}. Re-run setup.bat in ai-imagegen.")
 
@@ -32672,10 +33587,12 @@ class DeskpilotApp:
             err_tail = (((proc.stderr or "") + "\n".join(tail)).strip())[-800:]
             return f"ERROR: Image CLI failed (exit {proc.returncode}):\n{err_tail}"
 
-        m = re.search(r"SAVED:\s*(\S+)", proc.stdout or "")
+        m = re.search(r"SAVED:[ \t]*([^\r\n]+)", proc.stdout or "")
         if not m:
             return "ERROR: Image CLI finished but reported no saved file.\n" + "\n".join(tail)
-        out_path = Path(m.group(1))
+        out_path = Path(m.group(1).strip().strip('"'))
+        if not out_path.is_absolute():
+            out_path = cli_dir / out_path
         try:
             shutil.copy2(out_path, GEN_DIR / out_path.name)   # keep a copy in the app's image folder
         except Exception:
@@ -32942,6 +33859,16 @@ class DeskpilotApp:
             lines.append("\nEnd of this compaction event.")
         return "\n".join(lines)
 
+    def _tool_search_memory(self, query: str = "") -> str:
+        if not str(query).strip():
+            return "Provide a search query."
+        url = getattr(self, "_memory_url", self.settings.get("server_url",""))
+        result = memories.recall(self.settings, self._ctx_project(), str(query), url,
+                                 getattr(self, "_memory_model", self.settings.get("model_name","")),
+                                 automatic=False, chat=self._ctx_chat_id())
+        return result or "No matches in available memory. Check Memory preferences for retrieval scope."
+
+    @memories.locked
     def _tool_memory_note(self, fact: str = "", topic: str = "", pointer: str = "",
                           section: str = "", project: str = "", **kwargs) -> str:
         """Record one durable project fact and keep the index pointed at it, atomically.
@@ -33003,6 +33930,9 @@ class DeskpilotApp:
         # 'freecad-bridge', a folder that does not exist - the duplicate check found nothing and
         # the MEMORY.md pointer was never written for such projects.
         idx_path = project_memory_path(_canon)
+        if sib.is_symlink() or sib.parent.resolve()!=root.resolve()/"history" or idx_path.is_symlink():
+            return "ERROR: choose a regular project memory file."
+        limit = memories.options(self.settings)["project"] or PROJECT_MEMORY_PROJECT_MAX
 
         # B1 + B2: look before writing. A hit in the file we would write to is the
         # idempotence case (say so, change nothing). A hit elsewhere means the fact already
@@ -33013,29 +33943,32 @@ class DeskpilotApp:
             hits = []
         for rel_hit, line_no, score in hits:
             norm_hit = str(rel_hit).replace("\\", "/").lower()
+            repaired = ""
+            if norm_hit == rel.lower() or score >= .95:
+                repaired = memories.repair_duplicate(self.settings, _canon, str(rel_hit).replace("\\","/"), body, pointer if norm_hit == rel.lower() else "")
             if norm_hit == rel.lower():
                 return (f"ALREADY RECORDED: {rel}:{line_no} already carries this fact "
-                        f"(similarity {score}). Nothing written. The file is append-only, so "
-                        f"edit it directly if the fact itself has changed.")
+                        f"(similarity {score}). No duplicate created. The file is append-only, so "
+                        f"edit it directly if the fact itself has changed." + repaired)
             if score >= 0.95:
                 return (f"DUPLICATE: this fact already has a home at "
-                        f"{PROJECT_MEMORY_SUBDIR}/{key}/{rel_hit}:{line_no} (similarity "
-                        f"{score}). Nothing written. If the index does not point there, "
-                        f"call memory_note again with topic set to that file's name to add "
-                        f"the pointer without copying the fact.")
+                        f"{PROJECT_MEMORY_SUBDIR}/{_canon}/{rel_hit}:{line_no} (similarity "
+                        f"{score}). No duplicate created." + repaired)
 
         try:
             sib.parent.mkdir(parents=True, exist_ok=True)
             if sib.exists():
-                cur = sib.read_bytes().decode("utf-8", "replace")
-                eol = "\r\n" if "\r\n" in cur else "\n"
+                original = sib.read_bytes()
+                cur = memories.normalize(original)
                 add = cur.rstrip("\r\n") + "\n\n"
                 sec = str(section or "").strip()
                 if sec and ("\n## " + sec) not in ("\n" + cur) and ("\n# " + sec) not in ("\n" + cur):
                     add += "## " + sec + "\n\n"
                 add += body.rstrip() + "\n"
                 # v1.2.155: atomic, like the index below - a crash mid-write cut the notes short
-                _atomic_write_bytes(sib, (add.replace("\n", "\r\n") if eol == "\r\n" else add).encode("utf-8"))
+                data = memories.pack(add, original)
+                memories.backup(self.settings, sib, data, "Append note")
+                _atomic_write_bytes(sib, data)
                 action = "appended"
             else:
                 # Undated on purpose: the corpus already separates dated = point-in-time
@@ -33044,6 +33977,7 @@ class DeskpilotApp:
                         "Durable reference for this project, appended by memory_note. For a "
                         "point-in-time event log, use a dated file in this folder instead.\n\n"
                         + body.rstrip() + "\n")
+                memories.backup(self.settings, sib, head.encode("utf-8"), "Create note")
                 _atomic_write_bytes(sib, head.encode("utf-8"))
                 action = "created"
         except Exception as e:
@@ -33057,22 +33991,21 @@ class DeskpilotApp:
             before_len = memory_file_len(idx_path)
             if before_len < 0:
                 idx_act = "no-index-file"
-            elif before_len > int(PROJECT_MEMORY_PROJECT_MAX):
-                idx_act = "over-budget-skipped"                       # B9
             else:
-                idx_raw = idx_path.read_bytes().decode("utf-8", "replace")
-                e2 = "\r\n" if "\r\n" in idx_raw else "\n"
-                new_text, idx_act = memory_note_index_edit(
-                    idx_raw.replace("\r\n", "\n"), rel,
-                    str(pointer or "").strip() or _note_first_sentence(body))
-                if idx_act == "created":
-                    # v1.2.123: through _atomic_write, like the other 15 data writes in
-                    # this file. A crash mid-write used to be able to truncate the
-                    # workspace index - the same failure shape as the 2026-10-30
-                    # NUL-zeroing, and the tool promises "nothing else was changed".
-                    _atomic_write(idx_path,
-                                  new_text.replace("\n", "\r\n") if e2 == "\r\n"
-                                  else new_text)
+                idx_raw = idx_path.read_bytes()
+                old_text = memories.normalize(idx_raw)
+                if memories.linked(memories.Store(self.settings), _canon, old_text, rel):
+                    idx_act = "row-exists"
+                elif before_len > limit:
+                    idx_act = "over-budget-skipped"
+                else:
+                    new_text, idx_act = memory_note_index_edit(
+                        old_text, rel, memories.note_label(rel, pointer, body))
+                    if idx_act == "created":
+                        data = memories.pack(new_text, idx_raw)
+                        index_key = _canon + "/" + PROJECT_MEMORY_NAME
+                        memories.Store(self.settings).apply({index_key:data}, "Add pointer",
+                                                            expected={index_key:idx_raw})
             idx_len = memory_file_len(idx_path)
         except Exception as e:
             idx_act = "index-not-updated (%r)" % (e,)
@@ -33080,31 +34013,40 @@ class DeskpilotApp:
 
         # B5: measured AFTER the edit. Reporting the pre-write size here would break the
         # one-number rule v1.2.15 established, which is the whole point of the receipt.
+        upkeep = memories.maintain(self.settings, _canon) if not idx_act.startswith("index-not-updated") else ""
+        idx_len = memory_file_len(idx_path)
         note = memory_budget_note(idx_path, self.settings)
 
-        bits = [f"OK: {action} {len(body):,} chars in {PROJECT_MEMORY_SUBDIR}/{key}/{rel}"]
+        bits = [f"OK: {action} {len(body):,} chars in {PROJECT_MEMORY_SUBDIR}/{_canon}/{rel}"]
         if idx_act == "row-exists":
-            bits.append("index unchanged (+0 chars): it already points at this file, so "
-                        "adding a fact here cannot grow the index")
+            bits.append("Pointer: reused. Existing link to " + rel + " kept.")
         elif idx_act == "created":
-            bits.append("pointer row added to " + PROJECT_MEMORY_NAME)
-        elif idx_act == "over-budget-skipped":
-            bits.append(f"NO index row added: the index is already over its "
-                        f"{PROJECT_MEMORY_PROJECT_MAX:,}-char budget. The fact is safe in "
-                        f"{rel}; split the index before pointing at anything new")
-        elif idx_act == "no-index-file":
-            bits.append(f"no {PROJECT_MEMORY_NAME} for this project, so no pointer was "
-                        f"written - the fact is safe in {rel}")
+            bits.append("Pointer: created. New row in " + PROJECT_MEMORY_NAME + " for " + rel + ".")
         else:
-            bits.append("index not updated: " + idx_act + " - the fact is safe in " + rel)
-        if (before_len >= 0 and idx_len > int(PROJECT_MEMORY_PROJECT_MAX)
-                and before_len <= int(PROJECT_MEMORY_PROJECT_MAX)):
+            linked = False
+            if idx_len >= 0 and upkeep:
+                try:
+                    linked = memories.linked(memories.Store(self.settings), _canon,
+                                             memories.normalize(idx_path.read_bytes()), rel)
+                except (OSError, ValueError):
+                    pass
+            if linked:
+                bits.append("Pointer: created by automatic maintenance.")
+            else:
+                bits.append("Pointer: unchanged (" + idx_act + "). The fact is safe in " + rel + ".")
+        bits.append("Backup: note revision saved." if idx_act!="created" else
+                    "Backups: note and index revisions saved.")
+        if idx_len >= 0:
+            bits.append(f"Final index: {idx_len:,} characters after upkeep.")
+        if (idx_act == "created" and before_len >= 0 and idx_len > limit
+                and before_len <= limit):
             bits.append(f"NOTE: this row took the index from {before_len:,} to {idx_len:,} "
                         f"chars, crossing the budget. The last ~"
-                        f"{idx_len - int(PROJECT_MEMORY_PROJECT_MAX):,} chars are no longer "
+                        f"{idx_len - limit:,} chars are no longer "
                         f"injected - split one section into a sibling now, before the next "
                         f"note pushes it further")
-        return "\n".join(bits) + note
+        return "\n".join(bits) + note + upkeep
+
     def _tool_remember(self, text: str = "", tags: Optional[List[str]] = None,
                        global_: bool = False, **kwargs) -> str:
         """Append one durable note to the ledger.
@@ -33150,8 +34092,7 @@ class DeskpilotApp:
         return (f"Remembered ({scope}, entry {total}): {entry['text'][:200]}\n"
                 f"Appended to {where} - this file is never rewritten or pruned, and it "
                 f"survives compaction, handoff and deletion of this chat.\n"
-                f"Nothing from the ledger is injected into the system prompt, so "
-                f"read_ledger() is the only way to reach it.")
+                f"Use read_ledger() for complete entries. Global recall is optional in Memory.")
 
     def _tool_read_ledger(self, chat_id: str = "", tag: str = "", search: str = "",
                           limit: int = LEDGER_PAGE_DEFAULT, offset: int = 0) -> str:
@@ -33159,7 +34100,10 @@ class DeskpilotApp:
         want_star = str(chat_id or "").strip() == "*"
         # v1.1.88: an omitted chat_id means "the chat I am running in", not "whatever is
         # on screen" - see _tool_remember for why that distinction matters mid-turn.
-        cid = "" if want_star else (str(chat_id or "").strip()
+        requested = str(chat_id or "").strip()
+        if requested.casefold() == "current":
+            requested = ""
+        cid = "" if want_star else (requested
                                     or str(self._ctx_chat_id() or self.current_chat_id or ""))
         if not want_star and not cid:
             return "ERROR: no current chat. Pass chat_id, or \"*\" for the global ledger."
@@ -33203,6 +34147,7 @@ class DeskpilotApp:
             lines.append("\nEnd of ledger.")
         return "\n".join(lines)
 
+    @memories.locked
     def _tool_set_project(self, name: str = "", description: str = "",
                           entry_point: str = "", rename_from: str = "",
                           force_new: bool = False) -> str:
@@ -33302,16 +34247,17 @@ class DeskpilotApp:
         idx_path = project_memory_file(self.settings)
         index_note = ""
         try:
-            raw = idx_path.read_bytes()
+            raw = idx_path.read_bytes() if idx_path.exists() else b""
             crlf = b"\r\n" in raw
             text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
-            new_text, action = index_upsert_project(
+            new_text, action = memories.registration(
                 text, canonical, description, entry_point,
                 resolve_project(rename_from)[0] if rename_from else "")
             if action in ("created", "renamed"):
                 if crlf:
                     new_text = new_text.replace("\n", "\r\n")
                 # v1.2.123: atomic, for the same reason as the memory_note write.
+                memories.backup(self.settings, idx_path, new_text.encode("utf-8"), "Register project")
                 _atomic_write(idx_path, new_text)
                 index_note = f" Index row {action}."
             elif action == "no-table":
@@ -33624,8 +34570,8 @@ class DeskpilotApp:
     def attach_files(self) -> None:
         paths = filedialog.askopenfilenames(
             parent=self._dlg_parent(), title="Attach files",
-            filetypes=[("Supported files", "*.png *.jpg *.jpeg *.pdf *.txt *.md *.json *.csv "
-                                            "*.py *.js *.html *.xml *.log"),
+            filetypes=[("Supported files", " ".join("*" + ext for ext in
+                                                   sorted(TEXT_EXTS | IMAGE_EXTS | {".pdf"}))),
                        ("All files", "*.*")])
         for p in paths:
             self._attachments.append(Path(p))
@@ -33679,14 +34625,23 @@ class DeskpilotApp:
                     return [{"type": "text",
                              "text": f"[PDF attached but pypdf is not installed — could not extract text from {p.name}]"}]
                 reader = PdfReader(str(p))
-                txt = "\n".join((pg.extract_text() or "") for pg in reader.pages)[:FILE_READ_LIMIT]
-                return [{"type": "text", "text": f"--- Contents of attached PDF '{p.name}' ---\n{txt}"}]
-            if ext in TEXT_EXTS:
-                txt = p.read_text("utf-8", "replace")[:FILE_READ_LIMIT]
-                return [{"type": "text", "text": f"--- Contents of attached file '{p.name}' ---\n{txt}"}]
+                kind = "PDF"
+                txt = "\n".join((pg.extract_text() or "") for pg in reader.pages)
+            elif ext in TEXT_EXTS or p.name.lower() in {"makefile", "dockerfile", "cmakelists.txt"}:
+                kind = "file"
+                txt = p.read_text("utf-8", "replace")
+            else:
+                return [{"type": "text", "text": f"[Unsupported attachment type skipped: {p.name}]"}]
+            notice = ""
+            if len(txt) > FILE_READ_LIMIT:
+                notice = (f"[Truncated {p.name}: showing the first {FILE_READ_LIMIT:,} of "
+                          f"{len(txt):,} characters. {len(txt)-FILE_READ_LIMIT:,} omitted.]\n")
+                if getattr(self, "_web_composer", False):
+                    self._queue_toasts([{"level": "info", "message": notice.strip()}])
+            return [{"type": "text", "text": f"--- Contents of attached {kind} '{p.name}' ---\n"
+                    + notice + txt[:FILE_READ_LIMIT]}]
         except Exception as e:
             return [{"type": "text", "text": f"[Failed to read attachment {p.name}: {e}]"}]
-        return [{"type": "text", "text": f"[Unsupported attachment type skipped: {p.name}]"}]
 
     # ════════════════════════════════════════════════════════════════════
     #  AUDIO — TTS (kokoro-onnx + sounddevice) & STT dictation (speech_recognition)
@@ -34029,6 +34984,7 @@ class DeskpilotApp:
         # request, so it must appear here or this window again withholds part of what is sent.
         mem_full = _injected_context(self.settings, chat_project(chat), studio, ws,
                                      plan=chat_plan(chat))
+        msg, mem_full = memories.filter_prompt(self.settings, chat_project(chat), self.settings.get("server_url",""), msg, mem_full)
         body = "" if msg is None else str(msg.get("content") or "")
         if msg is not None and mem_full:
             body = body + "\n\n" + mem_full
@@ -34915,7 +35871,16 @@ class DeskpilotApp:
             import subprocess
             import threading
 
+            owned = getattr(self, "_settings_editor", None)
+            if owned and owned[0].poll() is None:
+                try:
+                    owned[1].with_suffix(".focus").touch()
+                except OSError:
+                    pass
+                return True
             argv = _settings_child_argv(SETTINGS_FILE)
+            token = uuid.uuid4().hex
+            request = SETTINGS_FILE.parent / (".settings-" + token)
 
             # The parent is --windowed and may hold no valid std handles, so the
             # child gets its own: DEVNULL stdin (it speaks no stdin protocol - the
@@ -34935,11 +35900,13 @@ class DeskpilotApp:
             devnull = subprocess.DEVNULL
             child = subprocess.Popen(
                 argv,
+                env=dict(os.environ, DESKPILOT_EDITOR_TOKEN=token),
                 cwd=str(Path(sys.executable).resolve().parent)
                       if getattr(sys, "frozen", False) else None,
                 stdin=devnull,
                 stdout=(log_fh if log_fh is not None else devnull),
                 stderr=subprocess.STDOUT)
+            self._settings_editor = (child, request)
             if log_fh is not None:
                 log_fh.close()          # the child holds its own handle now
 
@@ -34956,6 +35923,8 @@ class DeskpilotApp:
                 _t.sleep(0.05)
             rc = child.poll()
             if rc is not None and rc != 0:
+                self._settings_editor = None
+                request.unlink(missing_ok=True)
                 print(f"[{APP_NAME}] settings child exited {rc} - using the "
                       f"built-in settings dialog")
                 return False
@@ -34997,10 +35966,23 @@ class DeskpilotApp:
                     child.wait()
                 except Exception:
                     pass
+                # Reload before shutdown so the final parent save preserves child edits.
+                def finished():
+                    if getattr(self, "_settings_editor", None) != (child, request):
+                        request.unlink(missing_ok=True)
+                        return
+                    self._settings_editor = None
+                    exiting = request.exists()
+                    request.with_suffix(".focus").unlink(missing_ok=True)
+                    request.unlink(missing_ok=True)
+                    if self._reload_settings_after_window() is False:
+                        return
+                    if exiting and child.returncode == 0:
+                        getattr(self, "_finish_settings_exit", self.on_close)()
                 # One final pass: covers a save whose sentinel landed between the last
                 # poll and the child's exit, and the pre-existing "reload on close".
                 try:
-                    post(self._reload_settings_after_window)
+                    post(finished)
                 except Exception:
                     pass
 
@@ -35010,7 +35992,7 @@ class DeskpilotApp:
             traceback.print_exc()
             return False
 
-    def _reload_settings_after_window(self) -> None:
+    def _reload_settings_after_window(self) -> Optional[bool]:
         """MAIN THREAD. Re-read the store and refresh everything that depends on it.
 
         v1.2.123: a failed reload used to `return` in silence, leaving the running app
@@ -35023,13 +36005,13 @@ class DeskpilotApp:
         except Exception as e:
             print(f"[{APP_NAME}] Settings reload failed, keeping the in-memory copy: {e}")
             self._set_status("⚠ Settings reload failed - still using the previous values")
-            return
+            return False
         if SETTINGS_LOAD_FAILURE_NOTE:
             # load_settings() returned DEFAULTS, not what the user saved. Applying them
             # would make the window look like it saved while every value reverted.
             print(f"[{APP_NAME}] Settings reload refused: {SETTINGS_LOAD_FAILURE_NOTE}")
             self._set_status("⚠ Settings file unreadable - previous values kept; ")
-            return
+            return False
         self.settings = fresh
         # The SAME sequence the Tk dialog's Save button runs, in the same order. It is
         # a tuple of names rather than inline calls so a future settings side effect
@@ -37205,6 +38187,13 @@ class DeskpilotApp:
         # could start a second copy while this one was still writing the same files.
         _ok_settings = save_settings(self.settings)
         _ok_chats = save_chats(self.chats)
+        store = _active_store()
+        if store:
+            try:
+                store.flush()
+                runtime.event("desktop.closed")
+            except Exception as exc:
+                runtime.event("history.close_mirror_failed", exc)
         _release_instance_lock(SETTINGS_FILE.parent)   # drop our lock (no-op in --multi / tests)
         if not (_ok_settings and _ok_chats):
             try:

@@ -1,0 +1,859 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>DeskPilot · Develop</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--bg:#10141c;--sheet:#171d27;--line:#2b3443;--muted:#a5b2c6;--ink:#e6ecfa;--blue:#8fbaff;--green:#66dbb8;--mono:13px/21px Consolas,monospace}
+body{margin:0;color:var(--ink);background:var(--bg);font:13px/1.5 'Segoe UI',system-ui,sans-serif;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+header,nav,.row,footer{display:flex;align-items:center;gap:7px;padding:8px 12px}
+header,nav,aside,footer{background:var(--sheet)}
+header,nav,.row{border-bottom:1px solid var(--line)}
+header{padding:11px 14px;gap:12px}header strong{font-size:15px;color:var(--green);max-width:28vw}
+strong,.cut{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+button,select,input,textarea{background:#202837;color:inherit;border:1px solid #344053;border-radius:6px;font:inherit;padding:6px 10px;min-width:0}
+button{cursor:pointer;white-space:nowrap}button:hover,button.active{border-color:var(--blue);background:#233955;color:var(--blue)}button.primary{background:#8bb9ff;color:#10141c;font-weight:650}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+.grow{flex:1;min-width:0;min-height:0}small,.hint,footer{color:var(--muted);font-size:12px}
+main,#work,#split,#preview,#code{display:flex;min-height:0;min-width:0;flex:1}
+#work,#preview,#code,aside{flex-direction:column}
+aside{display:flex;width:193px;min-width:153px;max-width:40vw;flex-shrink:0;overflow:auto;border-right:1px solid var(--line)}
+#tree{overflow:auto;padding:4px 7px}#tree button{display:block;text-align:left;width:100%;text-overflow:ellipsis;overflow:hidden;padding:5px 7px}
+#tree button,nav button,.plain{border-color:transparent;background:transparent}
+#tree .folder{color:var(--blue)}#tree button:hover,#tree button.active,nav .active{background:#273853}
+#code{border-right:1px solid var(--line)}
+.row{flex-wrap:wrap}#editor{position:relative;overflow:hidden;flex:1;min-height:0}
+#editor pre,#source{font:var(--mono);white-space:pre;tab-size:4;margin:0;position:absolute;border:none;padding:12px;overflow:auto}
+#source,#paint{inset:0 0 0 49px;resize:none;background:transparent}
+#source{color:transparent;caret-color:#fff;outline:none;border-radius:0}
+#source::selection{background:#689bff55}
+#editor pre{pointer-events:none;overflow:hidden}
+#lines{top:0;bottom:0;left:0;width:49px;text-align:right;color:#75869e;border-right:1px solid var(--line)}
+.kw{color:#c89bff}.literal{color:#86ddbe}.num{color:#ffce8c}.comment{color:#889bb2}.tag{color:#83bdff}
+#view{position:relative;overflow:hidden;flex:1;background:#0b0e14;display:grid;place-items:center}
+iframe{position:absolute;border:none;background:white;transform-origin:0 0}
+#empty{padding:20px;text-align:center;max-width:350px;color:var(--muted)}
+#empty b{color:var(--ink);display:block;font-size:16px;margin-bottom:5px}
+nav{border-top:1px solid var(--line);gap:3px;overflow:auto;padding:5px 8px;flex-shrink:0}
+nav button{padding:5px 8px}
+#bottom{height:30vh;min-height:100px;max-height:65vh;overflow:auto;display:flex;flex-direction:column}
+ .edge{background:var(--line);flex:none;cursor:ew-resize;width:7px;touch-action:none;transition:background .12s}
+.edge:hover,.edge:focus-visible,.edge.dragging{background:var(--blue)}
+#grip{height:7px;width:auto;cursor:ns-resize}
+#split.both #code{flex:0 0 clamp(min(33%,250px),var(--sideSplit,49%),calc(100% - min(33%,250px) - 7px))}
+#split:not(.both) #codeEdge,aside[hidden]+#fileEdge,body:is(.playing,.detached) :is(#fileEdge,#codeEdge){display:none}
+#preview,#code{overflow:auto}
+body.sizing{user-select:none}body.sizing iframe{pointer-events:none}
+@media(max-width:1000px){
+ #split.both #code{flex-basis:clamp(min(33%,120px),var(--stackSplit,44%),calc(100% - min(43%,200px) - 7px))}
+ #codeEdge{height:7px;width:auto;cursor:ns-resize}
+}
+.panel{overflow:auto;padding:10px 14px}.panel .row{padding:4px 0 8px;margin-bottom:8px}
+.panel pre,#log,.mono{font:var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0}
+#log label{display:flex;gap:7px;align-items:baseline;border-bottom:1px solid var(--line);padding:3px}
+.error{color:#ff9393}.warn{color:#f4c17d}.good{color:var(--green)}
+footer{border-top:1px solid var(--line);padding:4px 12px;min-height:29px}footer #note{max-height:44px;overflow:auto;overflow-wrap:anywhere}
+[hidden],.detached aside,.detached header,.detached #code,.detached #pop,.detached nav button:not([data-panel=Console]):not(#fold){display:none!important}
+dialog{color:var(--ink);background:var(--sheet);padding:0;border:1px solid #40526d;border-radius:12px;width:94vw;max-width:1350px;height:88vh}
+dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#03060cbb}
+#changes{overflow:auto;flex:1} .diff{display:grid;grid-template-columns:40px 1fr 1fr;align-items:stretch;border-bottom:1px solid var(--line)}
+.diff pre{font:var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;margin:0;padding:6px 12px;border-left:1px solid var(--line)}
+.diff.changed pre:nth-child(2){background:#512a36}.diff.changed pre:nth-child(3){background:#193c35}.diff input{margin:auto}
+.diff:not(.changed){color:var(--muted)}.diff:not(.changed) pre{max-height:135px;overflow:auto}
+#rail{display:flex;flex-direction:column;min-height:0;flex:1}#rail .row{padding:7px}
+@media(max-width:1000px){aside{width:158px}nav button{padding:5px 6px}header{gap:6px}button,select,input{padding:5px 7px}#split.both{flex-direction:column}}
+#gameBtn{color:var(--green);border-color:#367b74}
+body.playing aside,body.playing #code,body.playing #tabs,body.playing #bottom,body.playing #grip,body.playing>header,body.playing #pop{display:none!important}
+body.playing #preview{display:flex!important}
+#playBar,#meters{display:none}
+body.playing #playBar,body.playing #meters{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 12px;background:var(--sheet);border-bottom:1px solid var(--line)}
+#playBar strong{color:var(--green);font-size:15px;padding-right:8px}
+#meters{font:var(--mono);color:var(--muted)}
+#meters b{color:var(--green)}
+#meters canvas{width:124px;height:26px}
+body.immersive #view{position:fixed;inset:0;z-index:100}
+#exitGame{display:none}
+body.immersive #exitGame{display:block;position:fixed;right:14px;top:12px;z-index:110;opacity:.45}
+body.immersive #exitGame:hover{opacity:1}
+#studio{width:min(1130px,96vw);height:93vh;overflow:hidden}
+#studio>header{flex-wrap:wrap}
+#studio section{flex:1;min-height:0;overflow:auto;padding:18px 22px;background:var(--bg)}
+#studio h2{font-size:18px;margin:0 0 8px}#studio h3{font-size:14px;margin:14px 0 6px}
+#studio p{margin:6px 0 13px;color:var(--muted)}
+#studio .bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
+#studio label{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:12px}
+#studio .cols{display:grid;grid-template-columns:minmax(200px,30%) minmax(0,1fr);gap:18px}
+#studio .card{border-radius:10px;padding:12px;background:var(--sheet);border:1px solid var(--line);margin:9px 0;overflow-wrap:anywhere}
+#studio textarea{display:block;width:100%;resize:vertical;line-height:1.6}
+#studio pre{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+#studio .shelf{display:flex;flex-direction:column;align-items:stretch;gap:5px;max-height:56vh;overflow:auto}
+#studio .shelf button{white-space:normal;text-align:left;overflow-wrap:anywhere;flex:none}
+#studio #sheet,#studio #still,#studio #sprite{object-fit:contain;max-height:34vh;max-width:100%;image-rendering:pixelated;background:repeating-conic-gradient(#1b2431 0 25%,#293548 0 50%) 0 0/24px 24px}
+#studio #sprite{width:150px;height:150px}#spriteControls input{width:69px}
+#studio #still{max-height:40vh;image-rendering:auto}
+#studio .versions{display:flex;align-items:flex-start;position:relative;background:#090e16;overflow:hidden}
+.versions img{width:50%;min-width:0;object-fit:contain}
+.versions.wipe img{width:100%}.versions.wipe img+img{position:absolute;inset:0;height:100%;clip-path:inset(0 0 0 var(--divider,50%))}
+#studio .swatch{display:inline-flex;flex-direction:column;gap:5px;margin:4px;align-items:center}
+#studio .swatch button:first-child{width:92px;height:65px;border:1px solid #ffffff30}
+#studio input[type=color]{height:38px;width:58px;padding:3px}
+#studio #gdd{height:54vh;font:var(--mono)}
+#studioStatus{padding:9px 16px;border-top:1px solid var(--line);white-space:pre-wrap;max-height:90px;overflow:auto}
+@media(max-width:880px){#studio section{padding:12px}#studio .cols{gap:10px}#playBar button{padding:5px 7px}}
+
+</style></head>
+<body>
+<div id="playBar"><strong id="playingName">Game Studio</strong><button id="returnDev">Develop</button><button id="openAssets">Assets</button><button id="openDesign">Design</button><button id="openColors">Palettes</button><button id="openNotes">Notes</button><button id="openShots">Captures</button><span class="grow"></span><button id="takeShot" class="primary">Capture</button><button id="playFull" title="Exit with Escape">Fullscreen</button></div>
+<button id="exitGame">Exit fullscreen · Esc</button>
+<dialog id="studio" aria-label="Game Studio">
+<header><strong class="grow">Game Studio</strong><button data-game="assets">Assets</button><button data-game="generate">Generate</button><button data-game="design">Design</button><button data-game="colors">Palettes</button><button data-game="notes">Notes</button><button data-game="shots">Captures</button><button data-game="compare">Compare</button><button id="backPlay" class="primary">Play</button></header>
+<section id="g-assets"><h2>Project assets</h2><div class="cols"><div>
+<div class="bar"><input id="filterAsset" class="grow" placeholder="Filter by name"><button id="rescan">Rescan</button></div>
+<div class="bar"><select id="assetKind"><option>All</option><option>Image</option><option>Audio</option><option>Other</option></select><small id="assetCount"></small></div>
+<div class="shelf" id="assetList"></div></div>
+<div><div class="bar"><strong class="grow" id="assetName">Choose an asset</strong><button id="refs">Find references</button></div>
+<small id="assetInfo"></small><div><img hidden id="sheet" alt="Selected asset"><audio hidden controls id="sound"></audio></div>
+<div id="spriteControls" hidden><div class="bar"><button id="sampleColors">Extract palette</button><button id="spriteMode">Sprite sheet</button></div>
+<div id="spriteOptions" hidden><div class="bar"><label>Frame W<input id="cellW" type="number" min="1" value="32"></label><label>H<input id="cellH" type="number" min="1" value="32"></label><label>FPS<input id="cellRate" type="number" min="1" max="60" value="8"></label><button id="animate">Play</button><small id="cellInfo"></small></div>
+<div class="bar"><canvas id="sprite"></canvas><input class="grow" type="range" min="0" max="0" value="0" id="cellNumber"></div></div></div>
+<div id="foundRefs"></div></div></div></section>
+<section id="g-generate" hidden><h2>Generate a game asset</h2><p>Use your local ai-imagegen installation. A new 1024 × 1024 PNG goes into the project’s assets folder. Existing files stay intact.</p><textarea id="artPrompt" rows="6" placeholder="Describe the subject, style, view, lighting and background…"></textarea>
+<div class="bar"><select id="artModel"><option value="flux">FLUX</option><option value="sdxl">SDXL</option></select><button id="artPalette">Include current palette</button><button id="generateAsset" class="primary">Generate locally</button><button id="artDraft">Draft in chat</button></div><small id="artState">You can also send a brief to chat for use with your configured tools.</small></section>
+<section id="g-design" hidden><div class="bar"><h2 class="grow">Game design document</h2><button id="designDraft">Ask AI</button><button id="saveDesign" class="primary">Save document</button></div>
+<p>GAME_DESIGN.md · Your project’s gameplay, visual direction and playtest goals.</p><textarea id="gdd"></textarea></section>
+<section id="g-colors" hidden><h2>Color palettes</h2><p>Click a swatch to edit it. Extract a set from an image in Assets, or create one here.</p><div class="bar"><input id="paletteName" value="Twilight"><input type="color" id="picker" value="#70eacb"><button id="addColor">Add</button><button id="clearColors">Clear</button><button id="savePalette" class="primary">Save palette</button></div><div id="swatches"></div><div class="bar"><select id="paletteFormat"><option>CSS</option><option>JSON</option><option>Hex</option></select><button id="copyPalette">Copy</button></div><textarea id="paletteOutput" class="mono" readonly rows="4"></textarea><h3>Saved palettes</h3><div id="palettes"></div></section>
+<section id="g-notes" hidden><h2>Playtest notes</h2><textarea rows="3" id="observation" maxlength="6000" placeholder="What happened? How can you reproduce it?"></textarea><div class="bar"><select id="noteKind"><option>Gameplay</option><option>Bug</option><option>Balance</option><option>Visuals</option><option>Performance</option><option>Idea</option></select><select id="linkShot" class="grow"></select><button id="addNote" class="primary">Save note</button></div><div class="bar"><label><input type="checkbox" id="unfinished">Open only</label><span class="grow"></span><button id="noteDraft">Draft open notes in chat</button></div><div id="notesList"></div></section>
+<section id="g-shots" hidden><h2>Playtest captures</h2><p>Capture saves the largest visible canvas in a project HTML preview. For DOM interfaces, local servers or external engines, import a screenshot.</p><div class="bar"><input id="shotTitle" class="grow" maxlength="120" placeholder="Label for next capture or import"><button id="captureNext">Capture canvas</button><button id="importShot">Import image</button><input id="shotFile" type="file" hidden accept="image/png,image/jpeg,image/webp"></div>
+<div class="cols"><div class="shelf" id="shotList"></div><div id="shotDetail"><img id="still" alt="Saved playtest"><p id="shotInfo"></p><textarea rows="2" id="question" placeholder="Optional question for your vision model"></textarea><div class="bar"><button id="feedback" class="primary">Draft AI feedback</button><button id="linkNote">Add note</button><button id="visualCompare">Compare</button><button id="removeShot">Delete</button></div><small>The image and prompt go to your linked chat for review before sending.</small></div></div></section>
+<section id="g-compare" hidden><h2>Visual comparison</h2><div class="bar"><select class="grow" id="beforeShot"></select><select class="grow" id="afterShot"></select><select id="compareStyle"><option>Side by side</option><option>Wipe</option></select></div><div id="versions" class="versions"><img id="beforeImage" alt="Earlier"><img id="afterImage" alt="Later"></div><input hidden type="range" id="divider" value="50" style="width:100%"><p id="compareInfo"></p></section>
+<div id="studioStatus" role="status"></div></dialog>
+<header><strong id="project">Develop</strong><span class="hint grow cut" id="folder"></span>
+<button id="sidebar" title="Toggle file explorer">Files</button>
+<button data-mode="code">Code</button><button data-mode="both">Split</button><button data-mode="preview">Preview</button>
+<button id="gameBtn">Game Studio</button><button id="run">Run</button><button id="check" class="primary">Build &amp; test</button></header>
+<main><aside><div id="rail"><div class="row"><b class="grow cut" id="location">Files</b><button id="up">Up</button><button id="reloadTree" title="Refresh files">↻</button></div>
+<div class="row"><input id="find" class="grow" placeholder="Filter files" aria-label="Filter current folder"></div>
+<div id="tree" class="grow"></div></div></aside><div id="fileEdge" class="edge" role="separator" tabindex="0" aria-label="Resize Files" aria-orientation="vertical"></div>
+<div id="work"><div id="split">
+<section id="code"><div class="row"><strong id="name" class="grow cut">Select a file</strong><button id="ask">Ask AI</button><button id="compare">Compare</button><button id="save" class="primary">Save</button></div>
+<div id="editor"><pre id="lines"></pre><pre id="paint"></pre><textarea id="source" aria-label="Source editor" spellcheck="false" wrap="off" disabled></textarea></div></section>
+<div id="codeEdge" class="edge" role="separator" tabindex="0" aria-label="Resize Code and Preview"></div><section id="preview"><div class="row"><input class="grow" id="entry" style="min-width:125px" value="index.html" aria-label="HTML path or local server URL"><button id="load">Refresh</button><label><input type="checkbox" id="auto" checked> Auto</label><button id="pop">Detach ↗</button></div>
+<div class="row"><select id="device"><option>Fit</option><option>Desktop</option><option>Laptop</option><option>Tablet</option><option>Mobile</option></select><small id="size" class="grow"></small><button id="rotate">Rotate</button></div>
+<div id="meters" title="Animation callback rate, 95th percentile frame interval and slow frames in the last sample. Not GPU measurements."><span class="grow cut" id="renderer"></span><b id="fps">—</b><canvas id="fpsGraph" width="124" height="26"></canvas><span id="timings">Choose a project HTML entry for metrics</span></div>
+<div id="view"><div id="empty"><b>Live preview</b>Choose an HTML file or enter a running localhost URL, then click Refresh.</div>
+<iframe title="Project preview" hidden sandbox="allow-scripts allow-forms allow-pointer-lock" referrerpolicy="no-referrer"></iframe></div></section>
+</div>
+<div id="grip" class="edge" role="separator" tabindex="0" aria-label="Resize lower panel" aria-orientation="horizontal"></div><nav id="tabs"><span class="grow"></span><button id="fold">Hide</button></nav>
+<div id="bottom">
+<section class="panel" id="Console"><div class="row"><button id="draft">Send selection to AI</button><button id="clear">Clear</button><small class="grow" id="consoleInfo">Select messages to add them to the chat draft.</small></div><div id="log"></div></section>
+<section class="panel" id="Terminal"><div class="row"><button id="startTerm">Start shell</button><input id="line" class="grow mono" placeholder="Enter a command" aria-label="Terminal input"><button id="enter">Enter</button><button id="stopTerm">Stop</button></div><pre id="stdout"></pre></section>
+<section class="panel" id="Checks"><div class="row"><button id="build">Build</button><button id="test">Test</button><button id="stop">Stop</button><label>Repair attempts <select id="limit"><option>0</option><option>1</option><option>2</option><option>3</option></select></label><button id="sendOutput">Ask AI</button><small id="progress"></small></div><small>Set commands in Projects → Commands. Repairs target the saved open file and require review.</small><pre id="output"></pre></section>
+<section class="panel" id="Changes"><div class="row"><button id="scan">Refresh</button><button id="review">Review Last Changes</button><small id="reviewer"></small></div><div id="paths"></div><pre id="report"></pre></section>
+<section class="panel" id="Packages"><div class="row"><button id="deps">Check dependencies</button><small>requirements.txt and package.json</small></div><div id="packages"></div></section>
+<section class="panel" id="Git"><div class="row"><button id="status">Status</button><button id="stage">Stage open file</button><input id="message" class="grow" placeholder="Commit message" aria-label="Commit message"><button id="commit">Commit staged</button></div><pre id="repo"></pre></section>
+<section class="panel" id="Publish"><div class="row"><select id="doc"></select><input id="notes" class="grow" placeholder="Details to include" aria-label="Documentation details"><button id="generate">Draft with AI</button></div><div class="row"><input id="version" placeholder="1.0.0" aria-label="Version"><button id="stamp">Update version</button><button id="package">Run package command</button><button id="archive">Source ZIP</button></div><small>Drafts use the saved open file. Version updates target package.json or VERSION. Configure an installer command under Projects → Commands → Package.</small><pre id="release"></pre></section>
+</div></div></main>
+<footer><span id="note" class="grow" role="status">Ready</span><span id="pos"></span></footer>
+<dialog id="diff"><header><strong id="diffTitle" class="grow"></strong><button id="all">Select all</button><button id="none">Clear</button><button id="cancel">Cancel</button><button id="apply" class="primary">Apply selected</button></header><div class="diff"><span></span><pre id="left"></pre><pre id="right"></pre></div><div id="changes"></div><div class="row" id="help"></div></dialog>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), all=s=>[...document.querySelectorAll(s)];
+const detached=document.body.classList.contains('detached'), source=$('source'), frame=document.querySelector('iframe');
+const escapeText=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let cfg, current='', saved='', revision='', directory='', dirty=false, previewURL='', stamp='', rotated=false, active='Console', running='', terminal='', checking=false, cancelled=false, generation=0;
+function note(s,bad=false){$('note').textContent=s;$('note').className=bad?'grow error':'grow'}
+function fail(e){note(e.message||String(e),true)}
+async function request(a,d={}){
+ const result=await window.pywebview.api.request(a,d);
+ if(!result||result.error||result.ok===false)throw Error(result?.error||result?.note||'No response.');
+ return result
+}
+function on(el,fn){(typeof el==='string'?$(el):el).onclick=async e=>{try{await fn(e)}catch(error){fail(error)}}}
+function button(label,fn,cls=''){
+ const b=document.createElement('button');b.textContent=label;b.className=cls;on(b,fn);return b
+}
+function panel(id){
+ active=id;$('bottom').hidden=false;$('fold').textContent='Hide';
+ all('.panel').forEach(el=>el.hidden=el.id!==id);
+ all('[data-panel]').forEach(el=>el.classList.toggle('active',el.dataset.panel===id))
+}
+for(const id of ['Console','Terminal','Checks','Changes','Packages','Git','Publish']){
+ const b=button(({Publish:'Docs & release',Packages:'Dependencies'})[id]||id,async()=>{
+  panel(id);
+  if(id==='Changes')await changes();
+  if(id==='Git')await gitStatus()
+ });
+ b.dataset.panel=id;$('tabs').insertBefore(b,$('tabs').querySelector('span'))
+}
+on('fold',()=>{$('bottom').hidden=!$('bottom').hidden;$('fold').textContent=$('bottom').hidden?'Show':'Hide'});
+const filesPane=document.querySelector('aside'),stacked=matchMedia('(max-width:1000px)');
+function orient(){$('codeEdge').setAttribute('aria-orientation',stacked.matches?'horizontal':'vertical')}
+orient();stacked.addEventListener('change',orient);
+function edge(id,pane,apply){
+ const el=$(id),vertical=()=>el.getAttribute('aria-orientation')==='vertical';
+ const size=()=>vertical()?pane.offsetWidth:pane.offsetHeight;
+ const resize=n=>{apply(n);el.setAttribute('aria-valuenow',size())};
+ const direction=id==='grip'?-1:1;
+ el.onpointerdown=e=>{
+   if(e.button!==0||!e.isPrimary)return;
+   e.preventDefault();
+   if(id==='grip')panel(active);
+   const x=vertical(),start=size(),from=x?e.clientX:e.clientY;
+   el.setPointerCapture(e.pointerId);el.classList.add('dragging');document.body.classList.add('sizing');
+   el.onpointermove=m=>{
+     if(m.pointerId===e.pointerId)resize(start+direction*((x?m.clientX:m.clientY)-from))
+   }
+ };
+ el.onlostpointercapture=()=>{el.onpointermove=null;el.classList.remove('dragging');document.body.classList.remove('sizing')};
+ el.onkeydown=e=>{
+   const delta=(vertical()?{ArrowLeft:-1,ArrowRight:1}:{ArrowUp:-1,ArrowDown:1})[e.key];
+   if(!delta)return;
+   e.preventDefault();if(id==='grip')panel(active);
+   resize(size()+direction*delta*(e.shiftKey?40:12))
+ };
+}
+edge('fileEdge',filesPane,n=>filesPane.style.width=Math.max(153,Math.min(innerWidth*.4,n))+'px');
+edge('grip',$('bottom'),n=>$('bottom').style.height=Math.max(100,Math.min(innerHeight*.65,n))+'px');
+edge('codeEdge',$('code'),n=>{
+ const box=$('split'),span=stacked.matches?box.clientHeight:box.clientWidth;
+ box.style.setProperty(stacked.matches?'--stackSplit':'--sideSplit',Math.max(10,Math.min(90,100*n/Math.max(1,span)))+'%')
+});
+on('sidebar',()=>document.querySelector('aside').hidden=!document.querySelector('aside').hidden);
+function mode(key){
+ $('code').hidden=key==='preview';$('preview').hidden=key==='code';
+ $('split').classList.toggle('both',key==='both');
+ all('[data-mode]').forEach(b=>b.classList.toggle('active',b.dataset.mode===key));
+ if(key!=='code'&&!previewURL&&!detached)loadPreview().catch(fail)
+}
+all('[data-mode]').forEach(b=>on(b,()=>mode(b.dataset.mode)));
+async function tree(path){
+ const r=await request('tree',{path});
+ directory=path;$('tree').replaceChildren();$('location').textContent=path||'Files';$('location').title=path;
+ $('find').value='';$('up').disabled=!path;
+ for(const [folder,name] of r.rows){
+  const b=button((folder?'▸  ':'')+name.split('/').pop(),()=>folder?tree(name):openProjectFile(name),folder?'folder':'');
+  b.title=name;b.classList.toggle('active',!folder&&name===current);$('tree').append(b)
+ }
+}
+on('up',()=>tree(directory.split('/').slice(0,-1).join('/')));
+on('reloadTree',()=>tree(directory));
+$('find').oninput=()=>all('#tree button').forEach(b=>b.hidden=!b.textContent.toLowerCase().includes($('find').value.toLowerCase()));
+function highlight(text){
+ const pattern=/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|<\/?[\w:-]+|\b(?:function|const|let|var|def|class|from|import|as|if|elif|else|for|of|in|while|return|new|try|except|catch|throw|async|await|export|default|public|private|static|void|int|float|true|false|null|True|False|None|self|this|extends|func|pass|break|continue|using|namespace)\b|\b\d+(?:\.\d+)?\b/g;
+ let last=0,out='';
+ for(const m of text.matchAll(pattern)){
+  const s=m[0],cls=/^(<!--|\/[/*]|#)/.test(s)?'comment':s[0]==='<'?'tag':/^['"]/.test(s)?'literal':/^\d/.test(s)?'num':'kw';
+  out+=escapeText(text.slice(last,m.index))+'<span class="'+cls+'">'+escapeText(s)+'</span>';last=m.index+s.length
+ }
+ return out+escapeText(text.slice(last))
+}
+function scrollCode(){
+ const paint=$('paint');
+ paint.style.width=source.clientWidth+'px';paint.style.height=source.clientHeight+'px';
+ paint.scrollLeft=source.scrollLeft;paint.scrollTop=$('lines').scrollTop=source.scrollTop
+}
+function cursor(){
+ const prefix=source.value.slice(0,source.selectionStart);
+ $('pos').textContent=current?'Ln '+prefix.split('\n').length+'   Col '+(prefix.length-prefix.lastIndexOf('\n')):''
+}
+function paint(){
+ const value=source.value;
+ const changed=value!==saved;
+ if(dirty!==changed){dirty=changed;request('dirty',{value:dirty||window.gameDirty?.()}).catch(fail)}
+ $('name').textContent=(dirty?'●  ':'')+(current||'Select a file');$('name').title=current;
+ $('save').disabled=!dirty;$('compare').disabled=!current;$('ask').disabled=!current;
+ $('lines').textContent=value.split('\n').map((_,i)=>i+1).join('\n')+'\n ';
+ $('paint').innerHTML=highlight(value)+'\n ';scrollCode();cursor()
+}
+function fill(path,r){
+ current=path;saved=r.text;revision=r.revision;source.disabled=false;source.value=saved;
+ source.scrollTop=source.scrollLeft=0;paint();
+ all('#tree button').forEach(b=>b.classList.toggle('active',b.title===current))
+}
+function clean(){
+ if(dirty)throw Error('Save or discard the current edit first.')
+}
+async function openProjectFile(path){
+ if(dirty&&!confirm('Discard unsaved edits to '+current+'?'))return;
+ const ticket=++generation,r=await request('open',{path});
+ if(ticket!==generation)return;
+ fill(path,r);
+ if($('code').hidden)mode('both');
+ if(/\.html?$/i.test(path)){
+  $('entry').value=path;
+  if(!$('preview').hidden)await loadPreview()
+ }
+ note('Opened '+path)
+}
+const loadFile=openProjectFile;
+window.openProjectFile=path=>loadFile(path).catch(fail);
+source.oninput=paint;source.onscroll=scrollCode;source.onkeyup=source.onclick=cursor;
+new ResizeObserver(scrollCode).observe(source);
+source.onkeydown=e=>{
+ if(e.key==='Tab'){e.preventDefault();source.setRangeText('    ',source.selectionStart,source.selectionEnd,'end');paint()}
+};
+document.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){
+  e.preventDefault();if(!$('diff').open&&dirty)$('save').click()
+ }
+});
+async function write(path,text,base){
+ const r=await request('save',{path,text,revision:base});
+ if(current===path||!dirty)fill(path,r);
+ note('Saved '+path);await tree(directory);return r
+}
+on('save',async()=>{
+ const value=source.value,path=current,base=revision;
+ const r=await request('save',{path,text:value,revision:base});
+ if(current===path){saved=r.text;revision=r.revision;paint()}note('Saved '+path)
+});
+async function draft(text){
+ if(!text.trim())throw Error('Select something to send.');
+ await request('draft',{text});note('Added to the linked chat draft. Review and send in DeskPilot.')
+}
+on('ask',()=>draft('Help me with '+current+':\n'+(source.value.slice(source.selectionStart,source.selectionEnd)||source.value)));
+const dimensions={Desktop:[1920,1080],Laptop:[1366,768],Tablet:[768,1024],Mobile:[390,844]};
+function fit(){
+ let w=$('view').clientWidth,h=$('view').clientHeight;
+ if(!w||!h)return;
+ let [x,y]=dimensions[$('device').value]||[w,h];
+ if(rotated&&$('device').value!=='Fit')[x,y]=[y,x];
+ const scale=Math.min(1,w/x,h/y);
+ Object.assign(frame.style,{width:x+'px',height:y+'px',left:(w-x*scale)/2+'px',top:(h-y*scale)/2+'px',transform:'scale('+scale+')'});
+ $('size').textContent=x+' × '+y+' · '+Math.round(scale*100)+'%'
+}
+new ResizeObserver(fit).observe($('view'));$('device').onchange=fit;
+on('rotate',()=>{rotated=!rotated;fit()});
+function refresh(){
+ $('empty').hidden=true;frame.hidden=false;frame.src=previewURL;fit()
+}
+async function loadPreview(){
+ const path=$('entry').value.trim();
+ if(!detached)previewURL=(await request('preview',{path})).url;
+ stamp=(await request('watch')).stamp;refresh();
+ $('consoleInfo').textContent=/^https?:/.test(path)?'Local server mode. Console capture requires a project HTML file.':'Select log entries to send them to chat.';
+ note('Preview · '+path)
+}
+$('entry').onkeydown=e=>{if(e.key==='Enter')$('load').click()};
+on('load',loadPreview);
+on('pop',async()=>{await request('detach',{path:$('entry').value,device:$('device').value,rotated});note('Detached preview opened')});
+async function watch(){
+ if(previewURL&&$('auto').checked){
+  try{
+   const s=(await request('watch')).stamp;
+   if(stamp&&stamp!==s){refresh();note('Preview refreshed after a file change')}
+   stamp=s
+  }catch(e){fail(e)}
+ }
+ setTimeout(watch,1600)
+}
+addEventListener('message',e=>{
+ if(e.source!==frame.contentWindow||e.data?.deskConsole!==1)return;
+ const area=$('log'),label=document.createElement('label'),check=document.createElement('input'),span=document.createElement('span');
+ check.type='checkbox';check.checked=e.data.level==='error';
+ label.className=['error','warn'].includes(e.data.level)?e.data.level:'';
+ span.textContent='['+String(e.data.level).slice(0,10)+'] '+String(e.data.text).slice(0,4000);
+ label.append(check,span);area.append(label);
+ while(area.childElementCount>250)area.firstChild.remove();
+ if(active==='Console')$('Console').scrollTop=$('Console').scrollHeight;
+ if(check.checked)note('Preview error · see Console',true)
+});
+on('clear',()=>$('log').replaceChildren());
+on('draft',()=>{
+ const text=all('#log input:checked').map(x=>x.parentNode.textContent).join('\n');
+ if(!text)throw Error('Select at least one message.');
+ return draft('Diagnose these preview messages from '+$('entry').value+':\n'+text)
+});
+async function compare(path,base,proposal,context='proposal'){
+ const r=await request('diff',{before:base.text,after:proposal});
+ if(!r.parts.some(x=>x.op!=='equal')){note('No changes.');return false}
+ const dlg=$('diff'),target=$('changes');
+ $('diffTitle').textContent=path;
+ $('left').textContent=context==='restore'?'Current file':'Saved file';
+ $('right').textContent=context==='restore'?'Previous version':'Proposed version';
+ $('help').textContent=context==='restore'?'Select sections to revert. Unchecked sections keep the current code.':'Only checked changes will be written. Unchecked edits will be discarded when applied.';
+ target.replaceChildren();
+ const checks=r.parts.map(part=>{
+  const el=document.createElement('div'),pick=document.createElement('input'),same=part.op==='equal';
+  el.className='diff'+(same?'':' changed');pick.type='checkbox';pick.checked=!same;pick.disabled=same;pick.title='Apply section';
+  if(same)pick.style.visibility='hidden';el.append(pick);
+  for(const [n,value] of [[part.left,part.before],[part.right,part.after]]){
+   const pre=document.createElement('pre');pre.textContent=value.split('\n').map((line,i)=>(n+i)+'   '+line).join('\n');el.append(pre)
+  }
+  target.append(el);return pick
+ });
+ const toggle=v=>checks.forEach(c=>{if(!c.disabled)c.checked=v});
+ on('all',()=>toggle(true));on('none',()=>toggle(false));
+ const accepted=await new Promise(resolve=>{
+  const finish=value=>{dlg.close();resolve(value)};
+  on('cancel',()=>finish(false));on('apply',()=>finish(true));
+  dlg.oncancel=e=>{e.preventDefault();finish(false)};
+  dlg.showModal()
+ });
+ if(!accepted||!checks.some(c=>c.checked)){note('No changes applied.');return false;}
+ const result=r.parts.map((part,i)=>checks[i].checked?part.after:part.before).join('');
+ await write(path,result,base.revision);return true
+}
+on('compare',async()=>{
+ if(dirty)return compare(current,{text:saved,revision},source.value);
+ await restore(current)
+});
+async function restore(path){
+ clean();
+ const listed=await request('changes');
+ if(!listed.paths.includes(path))throw Error('No previous version for this file. Edit it first or open Git to compare tracked files.');
+ const r=await request('previous',{path});
+ await compare(path,r,r.old,'restore')
+}
+async function changes(){
+ const r=await request('changes'),area=$('paths');area.replaceChildren();
+ if(!r.paths.length)area.textContent='No edits in this window or the linked chat’s latest file checkpoint.';
+ for(const path of r.paths){
+  const row=document.createElement('div'),check=document.createElement('input'),name=document.createElement('span');
+  row.className='row';check.type='checkbox';check.value=path;check.checked=true;name.className='grow cut';name.textContent=path;
+  row.append(check,name,button('Open',()=>openProjectFile(path)),button('Compare / revert',async()=>{await restore(path);await changes()}));area.append(row)
+ }
+}
+on('scan',changes);
+on('review',async()=>{
+ const paths=all('#paths input:checked').map(el=>el.value);
+ note('Requesting review…');
+ const r=await request('review',{paths});$('report').textContent=r.text;note('Review complete')
+});
+const history=[];let historyAt=0;
+on('startTerm',async()=>{
+ terminal=(await request('terminal')).id;
+ $('line').focus();note('Shell active · project directory')
+});
+on('enter',async()=>{
+ if(!terminal)throw Error('Start the shell first.');
+ const text=$('line').value;
+ await request('input',{id:terminal,text});history.push(text);historyAt=history.length;$('line').value='';$('line').focus()
+});
+$('line').onkeydown=e=>{
+ if(e.key==='Enter')$('enter').click();
+ if(e.key==='ArrowUp'||e.key==='ArrowDown'){
+  e.preventDefault();historyAt=Math.min(history.length,Math.max(0,historyAt+(e.key==='ArrowUp'?-1:1)));
+  $('line').value=history[historyAt]||''
+ }
+};
+on('stopTerm',async()=>{if(terminal)await request('stop',{id:terminal});terminal='';note('Shell stopped')});
+async function pollShell(){
+ if(terminal&&active==='Terminal'&&!document.hidden){
+  try{
+   const r=await request('output',{id:terminal});
+   if($('stdout').textContent!==r.output){$('stdout').textContent=r.output;$('Terminal').scrollTop=$('Terminal').scrollHeight}
+   if(r.state!=='running'){terminal='';note('Shell exited')}
+  }catch(e){fail(e)}
+ }
+ setTimeout(pollShell,550)
+}
+async function monitor(id){
+ running=id;
+ while(true){
+  const r=await request('output',{id});
+  $('output').textContent=r.output;$('progress').textContent=r.state+' · '+r.command;
+  if(r.state!=='running'){running='';return r}
+  await sleep(450)
+ }
+}
+async function pipeline(kinds){
+ if(!kinds.length)throw Error('Configure Build or Test in Projects → Commands.');
+ if(checking)throw Error('Another command is active. Stop it first.');
+ const attempts=kinds.includes('build')||kinds.includes('test')?Number($('limit').value):0;
+ if(attempts){clean();if(!current)throw Error('Open a file to repair or set attempts to zero.')}
+ const path=current;
+ panel('Checks');checking=true;cancelled=false;
+ try{
+  for(let round=0;round<=attempts;round++){
+   let failure=null;
+   for(const kind of kinds){
+    if(cancelled)return;
+    const command=cfg.commands[kind];
+    if(!command)throw Error('Configure '+kind+' in Projects → Commands and reopen Develop.');
+    const r=await request('command',{kind,command});if(r.cancelled)return;
+    const done=await monitor(r.id);
+    if(done.state!=='ok'){failure=done;break}
+   }
+   if(!failure){note('Finished · '+kinds.join(' + '));return}
+   if(cancelled||failure.state!=='error'||round===attempts){note('Stopped · '+failure.state,true);return}
+   if(current!==path||dirty)throw Error('Open file changed. Repair stopped.');
+   note('Repair '+(round+1)+' of '+attempts+' · '+path);
+   const plan=await request('repair',{path,output:failure.command+'\n'+failure.output});
+   if(cancelled||dirty||current!==path||plan.revision!==revision)throw Error('Stopped before applying the repair.');
+   if(!await compare(path,plan,plan.proposal))return
+  }
+ }finally{checking=false;running=''}
+}
+for(const id of ['run','build','test','package'])on(id,()=>pipeline([id]));
+on('check',()=>pipeline(['build','test'].filter(k=>cfg.commands[k])));
+on('stop',async()=>{cancelled=true;if(running)await request('stop',{id:running})});
+on('sendOutput',()=>draft('Diagnose this project command:\n'+$('progress').textContent+'\n'+$('output').textContent.slice(-16000)));
+on('deps',async()=>{
+ const r=await request('dependencies'),box=$('packages');box.replaceChildren();
+ if(!r.rows.length)box.textContent='No supported manifests in this folder.';
+ for(const item of r.rows){
+  const row=document.createElement('div'),desc=document.createElement('span');row.className='row';desc.className='grow';
+  desc.textContent=item.kind+' · '+item.count+' declared · '+(item.missing.length?'Missing: '+item.missing.join(', '):item.note.startsWith('Could')?'Unknown':'No missing names found')+' · '+item.note;
+  row.append(desc,button('Install from manifest',async()=>{
+   if(checking)throw Error('Wait for the current command.');
+   const res=await request('install',{kind:item.kind});
+   panel('Checks');checking=true;try{await monitor(res.id)}finally{checking=false;running=''}
+  }));box.append(row)
+ }
+});
+async function gitStatus(){
+ $('repo').textContent='Reading repository…';
+ try{
+  const r=await request('git');
+  $('repo').textContent=['Status',r.status,'Branches',r.branches,'Recent commits',r.log,'Staged changes',r.staged||'None','Unstaged changes',r.unstaged||'None'].join('\n')
+ }catch(e){$('repo').textContent=e.message;throw e}
+}
+on('status',gitStatus);
+on('stage',async()=>{clean();if(!current)throw Error('Open a file first.');await request('stage',{path:current});await gitStatus()});
+on('commit',async()=>{const r=await request('commit',{message:$('message').value});$('message').value='';note(r.text);await gitStatus()});
+async function proposal(action){
+ clean();note('Preparing changes…');
+ const r=await request(action,{path:current,kind:$('doc').value,notes:$('version').value+' '+$('notes').value,version:$('version').value});
+ clean();await compare(r.path,r,r.proposal)
+}
+on('generate',()=>proposal('generate'));on('stamp',()=>proposal('version'));
+on('archive',async()=>{clean();const r=await request('zip',{version:$('version').value});$('release').textContent='Verified '+r.count+' files · '+r.path});
+/* Game Studio shares the isolated preview and project bridge. */
+(()=>{
+const dialog=$('studio'),game=(action,d)=>request('game_'+action,d);
+let data={shots:[],notes:[],palettes:[]},assets=[],asset='',selected='',colors=['#101426','#392f62','#fc967c','#ffe1b4','#70eacb'],spriteTimer,design,designDirty=false,full=false,busy=false,metrics='',rates=[],capture,autoMode,oldMode,tab,stampKey='';
+const val=id=>$(id).value;
+function message(text,bad=false){
+ const el=$('studioStatus');el.textContent=text;el.className=bad?'error':'good';note(text,bad);$('note').title=text
+}
+const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){message(e.message||String(e),true)}};
+const bind=(id,fn)=>$(id).onclick=guard(fn);
+function node(kind,text,cls=''){
+ const el=document.createElement(kind);el.className=cls;el.textContent=text;return el
+}
+const action=(t,fn,cls='')=>button(t,guard(fn),cls);
+function stopSprite(){clearInterval(spriteTimer);spriteTimer=null;$('animate').textContent='Play'}
+function label(s){return s.title+' · '+new Date(s.created*1000).toLocaleString()}
+function shotOptions(id,chosen,empty=false){
+ const sel=$(id);sel.replaceChildren();
+ if(empty)sel.add(new Option('No linked capture',''));
+ data.shots.forEach(x=>sel.add(new Option(label(x),x.id)));
+ if(chosen!==undefined)sel.value=chosen
+}
+async function show(key){
+ stopSprite();tab=key;
+ if(!dialog.open)dialog.showModal();
+ all('#studio section').forEach(s=>s.hidden=s.id!=='g-'+key);
+ all('[data-game]').forEach(b=>b.classList.toggle('active',b.dataset.game===key));
+ $('studioStatus').textContent='';
+ if(key!=='assets')$('sound').pause();
+ if(key==='assets')await scan();
+ if(key==='design'){
+  if(!designDirty){
+   $('gdd').disabled=true;
+   try{design=await game('design')}finally{$('gdd').disabled=false}
+   if(!designDirty)$('gdd').value=design.revision==='new'?design.template:design.text
+  }else message('Unsaved design changes.')
+ }
+ if(['notes','shots','colors','compare'].includes(key)){
+  data=await game('library');
+  if(tab!==key)return;
+  if(key==='notes'){shotOptions('linkShot',val('linkShot'),true);showNotes()}
+  if(key==='colors')palette();
+  if(key==='shots')await shots();
+  if(key==='compare'){
+   const right=data.shots.find(s=>s.id===selected)||data.shots[0],left=data.shots.find(s=>s.id!==right?.id);
+   shotOptions('beforeShot',left?.id);shotOptions('afterShot',right?.id);await compare()
+  }
+ }
+}
+dialog.addEventListener('keydown',e=>{
+ e.stopPropagation();
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){
+  e.preventDefault();if(tab==='design')$('saveDesign').click()
+ }
+});
+dialog.onclose=()=>{stopSprite();$('sound').pause();frame.focus()};
+all('[data-game]').forEach(b=>b.onclick=guard(()=>show(b.dataset.game)));
+for(const title of ['Assets','Design','Colors','Notes','Shots'])bind('open'+title,()=>show(title.toLowerCase()));
+bind('backPlay',()=>dialog.close());
+window.gameOpen=guard(async()=>{
+ if(!document.body.classList.contains('playing'))oldMode=document.querySelector('[data-mode].active')?.dataset.mode||'both';
+ $('playingName').textContent='Game Studio · '+cfg.name;$('playingName').style.maxWidth='21vw';
+ document.body.classList.add('playing');
+ if(!previewURL)await loadPreview();
+ fit();frame.focus()
+});
+bind('gameBtn',window.gameOpen);
+bind('returnDev',()=>{document.body.classList.remove('playing');mode(oldMode||'both');fit()});
+async function fullscreen(){
+ if(busy)return;
+ busy=true;
+ try{
+  if(!previewURL)await loadPreview();
+  await game('fullscreen');full=!full;
+  document.body.classList.toggle('immersive',full);
+  if(full){autoMode=val('device');$('device').value='Fit'}else $('device').value=autoMode;
+  fit();frame.focus()
+ }finally{busy=false}
+}
+bind('playFull',fullscreen);bind('exitGame',fullscreen);
+addEventListener('keydown',e=>{if(full&&e.key==='Escape')$('exitGame').click()});
+addEventListener('message',e=>{
+ if(e.source!==frame.contentWindow||e.data?.deskGame!==1)return;
+ const m=e.data;
+ if(m.type==='exit'&&full)$('exitGame').click();
+ if(m.type==='shot'&&capture&&capture.key===m.token){
+  const job=capture;capture=null;
+  if(m.error)job.reject(Error(m.error));else job.resolve(m.image)
+ }
+ if(m.type!=='metrics'||!document.body.classList.contains('playing'))return;
+ const fps=+m.fps||0;
+ metrics=String(m.kind).slice(0,18)+(m.w?' · '+Number(m.w)+'×'+Number(m.h):'')+' · '+fps+' RAF/s · p95 '+Number(m.ms)+' ms · '+Number(m.slow)+' slow';
+ $('renderer').textContent=String(m.kind).slice(0,18)+(m.w?' · '+Number(m.w)+'×'+Number(m.h):'');
+ $('fps').textContent=fps?fps+' FPS':'Idle';
+ $('timings').textContent=fps?'p95 '+Number(m.ms)+' ms · '+Number(m.slow)+' over 34 ms':'No active animation callbacks';
+ rates.push(fps);if(rates.length>30)rates.shift();
+ const c=$('fpsGraph').getContext('2d');c.clearRect(0,0,124,26);
+ rates.forEach((r,i)=>{c.fillStyle=r>=50?'#66dbb8':'#f4c17d';c.fillRect(i*4,26,3,-Math.min(26,r/Math.max(60,...rates)*25))})
+});
+frame.addEventListener('load',()=>{
+ metrics='';rates=[];$('renderer').textContent='';$('fps').textContent='—';
+ $('timings').textContent='Metrics available for project HTML previews';
+ $('fpsGraph').getContext('2d').clearRect(0,0,124,26)
+});
+async function saveShot(image){
+ data=await game('shot',{image,title:val('shotTitle'),entry:val('entry'),summary:metrics});
+ selected=data.shots[0].id;$('shotTitle').value='';await show('shots');message('Capture saved locally.')
+}
+async function snap(){
+ if(capture)return;
+ if(!previewURL)throw Error('Load an HTML game first.');
+ const key=crypto.getRandomValues(new Uint32Array(3)).join('-');
+ const image=await new Promise((resolve,reject)=>{
+  capture={key,resolve,reject};
+  frame.contentWindow.postMessage({deskCapture:key},'*');
+  setTimeout(()=>{if(capture?.key===key){capture=null;reject(Error('No frame received. Keep the game visible and use a project HTML preview, or import an image in Captures.'))}},3500)
+ });
+ await saveShot(image)
+}
+bind('takeShot',snap);bind('captureNext',snap);
+bind('importShot',()=>$('shotFile').click());
+$('shotFile').onchange=guard(async()=>{
+ const f=$('shotFile').files[0];$('shotFile').value='';if(!f)return;
+ if(f.size>16000000)throw Error('Choose a file below 16 MB.');
+ const bitmap=await createImageBitmap(f),canvas=document.createElement('canvas'),scale=Math.min(1,1920/Math.max(bitmap.width,bitmap.height));
+ canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+ canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
+ data=await game('shot',{image:canvas.toDataURL(),title:val('shotTitle')||f.name,entry:'Import',summary:'Imported image'});
+ selected=data.shots[0].id;$('shotTitle').value='';await shots()
+});
+async function remove(group,id){
+ if(!confirm('Delete this saved item?'))return;
+ data=await game('delete',{group,id});await show(tab)
+}
+async function shots(){
+ const list=$('shotList');list.replaceChildren();
+ const s=data.shots.find(x=>x.id===selected)||data.shots[0];
+ $('shotDetail').hidden=!s;
+ if(!s){list.textContent='No captures yet.';return}
+ selected=s.id;
+ for(const x of data.shots)list.append(action(label(x),()=>{selected=x.id;return shots()},x===s?'active':''));
+ $('still').removeAttribute('src');$('shotInfo').textContent=[s.entry,s.summary].filter(Boolean).join(' · ');
+ const picture=await game('picture',{id:s.id});
+ if(s.id===selected)$('still').src=picture.url
+}
+bind('removeShot',()=>remove('shots',selected));
+bind('linkNote',async()=>{await show('notes');$('linkShot').value=selected});
+bind('feedback',async()=>{
+ await game('feedback',{id:selected,question:val('question')});message('Attached to your chat draft. Select a vision model and send when ready.')
+});
+bind('visualCompare',()=>show('compare'));
+async function compare(){
+ const ids=[val('beforeShot'),val('afterShot')],key=stampKey=ids.join();
+ $('versions').hidden=data.shots.length<2;
+ $('compareInfo').textContent=data.shots.length<2?'Save two captures to compare builds.':ids[0]===ids[1]?'Choose two different captures.':'';
+ if(data.shots.length<2)return;
+ const pics=await Promise.all(ids.map(id=>game('picture',{id})));
+ if(key!==stampKey)return;
+ $('beforeImage').src=pics[0].url;$('afterImage').src=pics[1].url;
+ $('compareStyle').onchange()
+}
+$('beforeShot').onchange=$('afterShot').onchange=guard(compare);
+$('compareStyle').onchange=()=>{const wipe=val('compareStyle')==='Wipe';$('versions').classList.toggle('wipe',wipe);$('divider').hidden=!wipe||data.shots.length<2};
+$('divider').oninput=()=>$('versions').style.setProperty('--divider',val('divider')+'%');
+function showNotes(){
+ const list=$('notesList');list.replaceChildren();
+ for(const n of data.notes){
+  if(n.done&&$('unfinished').checked)continue;
+  const card=node('div','','card'),row=node('div','','bar'),s=data.shots.find(x=>x.id===n.shot);
+  row.append(node('b',n.category,'grow'),node('small',new Date(n.created*1000).toLocaleString()));
+  if(s)row.append(action('View capture',()=>{selected=s.id;return show('shots')}));
+  row.append(action(n.done?'Reopen':'Resolve',async()=>{data=await game('toggle',{group:'notes',id:n.id});showNotes()}),action('Delete',()=>remove('notes',n.id)));
+  card.append(row,node('pre',n.text,n.done?'hint':''),node('small',n.summary));list.append(card)
+ }
+ if(!list.children.length)list.textContent='No matching observations.'
+}
+$('unfinished').onchange=showNotes;
+bind('addNote',async()=>{
+ data=await game('note',{text:val('observation'),category:val('noteKind'),shot:val('linkShot'),summary:metrics});
+ $('observation').value='';showNotes();message('Note saved.')
+});
+bind('noteDraft',async()=>{
+ const notes=data.notes.filter(n=>!n.done);if(!notes.length)throw Error('No open notes.');
+ await draft('Prioritize these playtest notes and propose fixes and regression checks.\n'+notes.map(n=>n.category+' · '+n.text).join('\n'));message('Added to chat draft.')
+});
+$('gdd').oninput=()=>{designDirty=true;message('Unsaved design changes.');request('dirty',{value:true}).catch(fail)};
+bind('saveDesign',async()=>{
+ if(current==='GAME_DESIGN.md'&&dirty)throw Error('Save your editor changes first.');
+ const text=val('gdd');design=await game('writeDesign',{text,revision:design.revision});
+ if(current==='GAME_DESIGN.md')fill(current,design);
+ designDirty=text!==val('gdd');await request('dirty',{value:dirty||designDirty});
+ message(designDirty?'More changes to save.':'Saved GAME_DESIGN.md');await tree(directory)
+});
+bind('designDraft',async()=>{await draft('Review this game design and suggest improvements to the core loop, balance and controls.\n'+val('gdd'));message('Added to chat draft.')});
+window.gameDirty=()=>designDirty;
+
+async function scan(){
+ const r=await game('assets');assets=r.rows;
+ if(!assets.some(x=>x.path===asset))asset='';
+ listAssets();
+ if(!asset&&assets.length)await choose(assets[0]);
+ if(r.truncated)message('Scan reached its size or time limit. Some assets may be missing.',true)
+}
+function listAssets(){
+ const list=$('assetList'),filter=val('filterAsset').toLowerCase(),kind=val('assetKind');
+ list.replaceChildren();
+ for(const x of assets)if((kind==='All'||kind===x.kind)&&x.path.toLowerCase().includes(filter))
+  list.append(action(x.path,()=>choose(x),asset===x.path?'active':''));
+ $('assetCount').textContent=list.children.length+' / '+assets.length;
+ if(!asset){$('assetName').textContent='Choose an asset';$('assetInfo').textContent='';$('sheet').hidden=$('spriteControls').hidden=$('sound').hidden=true;$('foundRefs').replaceChildren()}
+ if(!assets.length)list.textContent='Add images, sounds, fonts or models to this project.'
+}
+$('filterAsset').oninput=$('assetKind').onchange=listAssets;
+bind('rescan',async()=>{const old=asset;await scan();const x=assets.find(a=>a.path===old);if(x)await choose(x)});
+async function choose(x){
+ asset=x.path;listAssets();stopSprite();
+ const img=$('sheet'),audio=$('sound');
+ audio.pause();audio.removeAttribute('src');img.removeAttribute('src');
+ $('foundRefs').replaceChildren();img.hidden=audio.hidden=$('spriteOptions').hidden=$('spriteControls').hidden=true;
+ $('assetName').textContent=asset;$('assetName').title=asset;
+ $('assetInfo').textContent=x.kind+' · '+(x.size/1024).toFixed(1)+' KB';
+ if(x.kind==='Other')return;
+ const r=await game('asset',{path:asset});if(asset!==x.path)return;
+ if(x.kind==='Audio'){audio.src=r.url;audio.hidden=false;return}
+ img.src=r.url;await img.decode();if(asset!==x.path)return;
+ img.hidden=$('spriteControls').hidden=false;
+ $('assetInfo').textContent+=' · '+img.naturalWidth+' × '+img.naturalHeight;
+ $('cellNumber').value=0
+}
+bind('refs',async()=>{
+ if(!asset)throw Error('Choose an asset.');
+ const path=asset,r=await game('refs',{path});if(path!==asset)return;
+ const area=$('foundRefs');area.replaceChildren(node('h3',r.rows.length+' filename matches'));
+ area.append(node('small','Text matches may include comments or similarly named files. Dynamic paths can be missed.'+(r.truncated?' Scan limited.':'')));
+ for(const x of r.rows){
+  const card=node('div','','card');card.append(action(x.path+' · '+x.line,async()=>{
+    dialog.close();$('returnDev').click();mode('code');await openProjectFile(x.path);
+    if(current===x.path){const n=source.value.split('\n').slice(0,x.line-1).join('\n').length+(x.line>1?1:0);source.focus();source.setSelectionRange(n,n+x.text.length);source.scrollTop=Math.max(0,(x.line-4)*21)}
+  }),node('pre',x.text));area.append(card)
+ }
+});
+function sprite(){
+ const img=$('sheet'),canvas=$('sprite'),range=$('cellNumber'),w=Math.floor(+val('cellW')),h=Math.floor(+val('cellH'));
+ if(w<=0||h<=0||w>img.naturalWidth||h>img.naturalHeight||w*h>8000000){
+  stopSprite();canvas.width=1;canvas.height=1;$('cellInfo').textContent='Check frame size';return
+ }
+ const cols=Math.floor(img.naturalWidth/w),rows=Math.floor(img.naturalHeight/h);
+ range.max=cols*rows-1;const i=+range.value;
+ canvas.width=w;canvas.height=h;
+ canvas.getContext('2d').drawImage(img,i%cols*w,Math.floor(i/cols)*h,w,h,0,0,w,h);
+ $('cellInfo').textContent=(i+1)+' / '+(cols*rows)+' · '+cols+' × '+rows
+}
+for(const k of ['cellW','cellH','cellNumber'])$(k).oninput=sprite;
+$('cellRate').oninput=stopSprite;
+bind('spriteMode',()=>{stopSprite();$('spriteOptions').hidden=!$('spriteOptions').hidden;sprite()});
+bind('animate',()=>{
+ if(spriteTimer){stopSprite();return}
+ $('animate').textContent='Pause';
+ spriteTimer=setInterval(()=>{const r=$('cellNumber');r.value=(+r.value+1)%(+r.max+1);sprite()},1000/Math.min(60,Math.max(1,+val('cellRate'))))
+});
+function paletteOutput(){
+ const format=val('paletteFormat');
+ $('paletteOutput').value=format==='CSS'?':root {\n'+colors.map((v,i)=>'  --game-'+(i+1)+': '+v+';').join('\n')+'\n}':format==='JSON'?JSON.stringify(colors):colors.join(' ')
+}
+function palette(){
+ const sw=$('swatches'),list=$('palettes');sw.replaceChildren();list.replaceChildren();
+ colors.forEach((v,i)=>{
+  const col=node('div','','swatch'),picker=document.createElement('input');picker.type='color';picker.value=v;picker.hidden=true;
+  const b=action('',()=>picker.click());b.style.backgroundColor=v;b.title='Edit '+v;
+  picker.onchange=()=>{colors[i]=picker.value;palette()};
+  col.append(b,picker,node('small',v),action('Remove',()=>{colors.splice(i,1);palette()}));sw.append(col)
+ });
+ paletteOutput();
+ for(const p of data.palettes){
+  const row=node('div','','bar');row.append(node('b',p.name,'grow'));
+  p.colors.slice(0,12).forEach(c=>{const s=node('span','');s.style.cssText='width:19px;height:19px;border-radius:4px';s.style.backgroundColor=c;row.append(s)});
+  row.append(action('Load',()=>{colors=p.colors.slice();$('paletteName').value=p.name;palette()}),action('Delete',()=>remove('palettes',p.id)));
+  list.append(row)
+ }
+}
+bind('sampleColors',async()=>{
+ const c=document.createElement('canvas');c.width=c.height=96;
+ const ctx=c.getContext('2d');ctx.drawImage($('sheet'),0,0,96,96);
+ const pixels=ctx.getImageData(0,0,96,96).data,bins=new Map();
+ for(let i=0;i<pixels.length;i+=4){
+  if(pixels[i+3]<128)continue;
+  const key=(pixels[i]>>5)*64+(pixels[i+1]>>5)*8+(pixels[i+2]>>5),b=bins.get(key)||[0,0,0,0];
+  for(let j=0;j<3;j++)b[j]+=pixels[i+j];b[3]++;bins.set(key,b)
+ }
+ if(!bins.size)throw Error('No opaque colors found.');
+ colors=[...bins.values()].sort((a,b)=>b[3]-a[3]).slice(0,10).map(b=>'#'+b.slice(0,3).map(v=>Math.round(v/b[3]).toString(16).padStart(2,'0')).join(''));
+ $('paletteName').value=asset.split('/').pop().split('.')[0];await show('colors')
+});
+$('paletteFormat').onchange=paletteOutput;
+bind('addColor',()=>{if(colors.length>=64)throw Error('Maximum 64 colors.');colors.push(val('picker'));palette()});
+bind('clearColors',()=>{colors=[];palette()});
+bind('copyPalette',async()=>{
+ const box=$('paletteOutput');box.focus();box.select();
+ try{await navigator.clipboard.writeText(box.value);message('Palette copied.')}catch{message('Palette selected. Press Ctrl+C to copy.')}
+});
+bind('savePalette',async()=>{data=await game('palette',{name:val('paletteName'),colors});palette();message('Palette saved.')});
+bind('artPalette',()=>$('artPrompt').value+='\nPalette: '+colors.join(', '));
+bind('artDraft',async()=>{await draft('Create a game asset for '+cfg.name+'.\n'+val('artPrompt'));message('Added to chat draft.')});
+bind('generateAsset',async()=>{
+ if(!val('artPrompt').trim())throw Error('Describe the asset first.');
+ $('generateAsset').disabled=true;$('artState').textContent='Waiting for local generation…';
+ try{
+  const r=await game('generate',{model:val('artModel'),prompt:val('artPrompt')});
+  $('artState').textContent='Saved '+r.path;
+  if(dialog.open&&tab==='generate'){
+   $('filterAsset').value='';$('assetKind').value='All';asset=r.path;await show('assets');
+   const x=assets.find(x=>x.path===r.path);if(x)await choose(x)
+  }
+ }catch(e){$('artState').textContent=e.message;throw e}
+ finally{$('generateAsset').disabled=false}
+});
+})();
+
+async function boot(){
+ if(!window.pywebview?.api?.request){setTimeout(()=>boot().catch(fail),80);return}
+ cfg=await request('init');panel('Console');
+ if(detached){
+  previewURL=cfg.url;$('entry').value=cfg.path;$('entry').readOnly=true;$('device').value=cfg.device;rotated=cfg.rotated;
+  await loadPreview();$('fold').click()
+ }else{
+  $('project').textContent=cfg.name;$('folder').textContent=cfg.folder;$('folder').title=cfg.folder;
+  $('reviewer').textContent='Reviewer · '+(cfg.reviewer||'Set a model in Settings');
+  for(const name of cfg.docs)$('doc').add(new Option(name,name));
+  $('check').disabled=!cfg.commands.build&&!cfg.commands.test;
+  await tree('');paint();mode('code');
+  const initial=cfg.path||all('#tree button').find(b=>b.title==='index.html')?.title;
+  if(initial)await openProjectFile(initial);
+  if(initial?.endsWith('.html')&&!document.body.classList.contains("gameStart"))mode('both');
+  pollShell();if(document.body.classList.contains("gameStart"))window.gameOpen()
+ }
+ watch()
+}
+boot().catch(fail);
+
+</script></body></html>

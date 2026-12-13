@@ -287,6 +287,13 @@ SECTIONS = [
         "id": "chats", "title": "Chats and memory", "icon": "chat",
         "subtitle": "What happens when a chat gets long, and what is remembered.",
         "groups": [
+            {"id": "completion", "title": "Reply completion", "fields": [
+                 dict(key="completion_mode", label="DONE check", type="choice", default="prompt",
+                      choices=[["prompt","Follow explicit prompt instructions"],["off","Off"],
+                               ["tools","Tool tasks only"],["always","Always"]],
+                      help="Retry once if a final answer omits DONE. Tool tasks only applies after a tool call. Studio skips this check.",
+                      more="Off stops the automatic retry. It leaves your prompt unchanged. Tool tasks only and Always add an explicit instruction when active."),
+             ]},
             {"id": "longchats", "title": "Long chats", "fields": [
                  dict(key="handoff_threshold_pct", label="Handoff threshold", type="int",
                       default=75, min=0, max=100, unit="%",
@@ -296,9 +303,9 @@ SECTIONS = [
                       help="Fold old turns into a summary when this full. 0 = off."),
              ]},
             {"id": "memory", "title": "Project memory", "fields": [
-                 dict(key="project_memory_chars", label="Project memory budget", type="int",
-                      default=8000, min=0, unit="characters",
-                      help="How much of MEMORY.md is sent each time. 0 = off."),
+                 dict(key="project_memory_chars", label="Workspace index budget", type="int",
+                      default=8000, min=0, max=24000, unit="characters",
+                      help="Workspace MEMORY.md only. 0 = off. Use Memory for individual project limits."),
              ]},
             {"id": "chatadv", "title": "Advanced", "advanced": True,
              "note": "fine control and file locations", "fields": [
@@ -320,7 +327,7 @@ SECTIONS = [
                       default=20, min=0, unit="steps",
                       help="How often to remind the model to be efficient. 0 = off.",
                       more="Advice only. It never ends a turn."),
-                 dict(key="project_memory_file", label="Project memory file", type="path",
+                 dict(key="project_memory_file", label="Workspace index file", type="path",
                       default="", help="Blank = MEMORY.md in the workspace."),
              ]},
         ],
@@ -379,6 +386,14 @@ SECTIONS = [
                  dict(key="chat_font_size", label="Chat font size", type="int",
                       default=13, min=8, max=24, unit="px", help="The conversation only."),
              ]},
+            {"id": "alerts", "title": "Notification center", "fields": [
+                 dict(key="notify_"+kind, label=title, type="bool", default=True,
+                      help=description)
+                 for kind,title,description in [
+                    ("reply","Completed replies","Show completed chat replies in Productivity."),
+                    ("agent","Agent results","Include agent reports and completion states."),
+                    ("review","Reviews","Include agent and code review results."),
+                    ("error","Chat errors","Keep errors here as well as in the conversation.")]]},
             {"id": "sound", "title": "Sound", "fields": [
                  dict(key="notify_sound", label="Chime when a dialog needs you", type="bool",
                       default=True, store="top",
@@ -449,6 +464,10 @@ def coerce(key, value):
         return value, None
 
     t = f["type"]
+    if t == "choice":
+        if value not in [v for v,label in f["choices"]]:
+            return None, "Choose a listed option."
+        return value, None
     if t == "bool":
         if isinstance(value, bool):
             return value, None

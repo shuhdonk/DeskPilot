@@ -25,6 +25,12 @@
   /* side list */
   nav { width: 196px; flex: 0 0 196px; display: flex; flex-direction: column;
         background: var(--bg-nav); border-right: 1px solid var(--border-soft); padding: 14px 10px; }
+  .viewModes { display:flex;gap:3px;padding:3px;margin-bottom:10px;background:var(--bg);border-radius:9px }
+  .viewModes button{flex:1;background:transparent;color:var(--text-dim);padding:6px;border:0;border-radius:6px;cursor:pointer}
+  .viewModes button[aria-pressed=true]{color:white;background:var(--accent-dim)}
+  #transfer{display:flex;gap:5px;padding-top:8px}
+  #transfer .btn{flex:1;padding-inline:5px}
+  .modal.ask p{max-height:48vh;overflow:auto;white-space:pre-wrap}
   #search { margin: 0 0 12px; }
   #navlist { flex: 1; overflow-y: auto; }
   .nav-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px;
@@ -202,7 +208,9 @@
 <div id="app">
   <nav aria-label="Settings pages">
     <input id="search" type="text" placeholder="Search settings" aria-label="Search settings" autocomplete="off">
+    <div class="viewModes" aria-label="Settings view"><button id="basic">Basic</button><button id="advanced">Advanced</button></div>
     <div id="navlist"></div>
+    <div id="transfer"><button class="btn" id="importPrefs">Import</button><button class="btn" id="exportPrefs">Export</button></div>
   </nav>
   <main>
     <div id="content"></div>
@@ -462,21 +470,61 @@ el("btn-discard").onclick = discardAll;
 
 /* Called by the window's X when something is unsaved. */
 let askingClose = false;
-async function askClose() {
+async function askClose(exiting = false) {
   api().close_seen();
-  if (askingClose) return;
+  if (askingClose) { if (exiting) await api().cancel_exit(); return; }
   if (!unsaved().length) { api().close_now(); return; }
   askingClose = true;
-  const a = await ask("Save your changes?", "Not saved yet: " + unsaved().map(s => s.title).join(", ") + ".", [
+  const a = await ask(exiting ? "Save changes before exiting DeskPilot?" : "Save your changes?", "Not saved yet: " + unsaved().map(s => s.title).join(", ") + ".", [
     { id: "save", label: "Save", kind: "primary" }, { id: "discard", label: "Discard" },
-    { id: "keep", label: "Keep editing" }]);
-  askingClose = false;
-  if (a === "discard") api().close_now();
-  if (a === "save" && await saveAll()) api().close_now();
+    { id: "keep", label: exiting ? "Cancel exit" : "Keep editing" }]);
+  try {
+    if (a === "discard" || (a === "save" && await saveAll() && !unsaved().length)) {
+      api().close_now();
+    } else if (exiting) await api().cancel_exit();
+  } catch (error) {
+    if (exiting) await api().cancel_exit();
+    setStatus("Could not save. Check your changes and try again.", "bad");
+  } finally { askingClose = false; }
 }
 
 /* ── side list ────────────────────────────────────────────── */
+let basic=!!PAYLOAD.basic;
+async function chooseMode(next){
+  if(basic===next)return;
+  const result=await api().set_basic(next);
+  if(!result?.ok)return setStatus("Could not save the settings view.","bad");
+  basic=next;if(next)state.open={};render();
+}
+el("basic").onclick=()=>chooseMode(true);
+el("advanced").onclick=()=>chooseMode(false);
+document.addEventListener("keydown",e=>{
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="f"&&!document.querySelector(".modal-scrim")){
+    e.preventDefault();el("search").focus();el("search").select()
+  }
+});
+async function transfer(action){
+  if(unsaved().length)return setStatus("Save or discard pending changes first.","bad");
+  if(action==="export" && await ask("Export preferences?",
+    "Includes numeric and toggle settings for sampling, chats, agents, appearance and notifications. Connections, credentials, personal text, workspace profiles, paths and permissions stay on this device.",
+    [{id:"cancel",label:"Cancel"},{id:"yes",label:"Export settings",kind:"primary"}])!=="yes")return;
+  const result=await api().configuration(action);
+  if(result.cancelled)return;
+  if(result.error)return setStatus(result.error,"bad");
+  if(result.path)return setStatus("Saved to "+result.path,"ok");
+  const changes=Object.entries(result.values).filter(([k,v])=>String(state.values[k]??"")!==String(v));
+  if(!changes.length)return setStatus("These preferences already match.","ok");
+  const lines=changes.map(([k,v])=>FIELD[k].label+"   "+(state.values[k]===""?"default":state.values[k])+" → "+(v===""?"default":v));
+  if(await ask("Review "+changes.length+(changes.length===1?" change":" changes"),lines.join("\n"),
+    [{id:"cancel",label:"Cancel"},{id:"yes",label:"Import settings",kind:"primary"}])!=="yes")return;
+  Object.assign(state.values,Object.fromEntries(changes));render();
+  setStatus("Settings imported. Choose Save to apply them or Discard to undo the import.","ok")
+}
+el("importPrefs").onclick=()=>transfer("import");
+el("exportPrefs").onclick=()=>transfer("export");
 function renderNav() {
+  el("basic").setAttribute("aria-pressed",String(basic));
+  el("advanced").setAttribute("aria-pressed",String(!basic));
   const nav = el("navlist");
   nav.innerHTML = "";
   for (const sec of state.sections) {
@@ -562,6 +610,14 @@ function fieldEl(f) {
       cb.checked = !want;
       setStatus("Not saved: " + (Object.values((res && res.errors) || {})[0] || "could not reach the app"), "bad");
     };
+  } else if (f.type === "choice") {
+    const menu=document.createElement("select");
+    menu.className="txt";
+    menu.style.maxWidth="100%";
+    for(const [v,label] of f.choices)menu.add(new Option(label,v));
+    fc.appendChild(typed(menu));
+    if(menu.selectedIndex<0)menu.value=f.default;
+    menu.onchange=menu.oninput;
   } else if (f.type === "path") {
     const row = document.createElement("div");
     row.className = "path-row";
@@ -702,10 +758,33 @@ function render() {
   touch();
 }
 
+const preferenceTips=[
+ ["Workspace profiles","Open the layout menu in the main window and choose Workspace profiles to save a theme, layout or inspector position.","panels colors sidebar sizes controls"],
+ ["System monitor","Click the connection status at the bottom of the main window for server health, latency and local CPU, RAM, GPU and VRAM readings.","resources performance memory"],
+ ["Transfer preferences","Use Import and Export below the settings list. Imports show changes for review before saving. Credentials stay on this device.","configuration backup restore JSON"],
+ ["Settings view","Choose Basic or Advanced above the settings list. Press Ctrl+F to search both views.","simple mode"]
+];
+function showTips(tips){
+ if(!tips.length)return;
+ const container=document.createElement("section");container.className="group";
+ container.innerHTML='<div class="group-head"><h2>Quick guide</h2></div><div class="card"></div>';
+ for(const [name,description] of tips){
+  const line=document.createElement("div");line.className="line";
+  line.innerHTML='<div class="body"><div class="name">'+escapeHtml(name)+'</div><div class="desc">'+escapeHtml(description)+'</div></div>';
+  container.lastElementChild.append(line)
+ }
+ content.append(container)
+}
 function renderPage(sec) {
   content.insertAdjacentHTML("beforeend", `<div class="sec-head"><h1>${escapeHtml(sec.title)}</h1><p>${escapeHtml(sec.subtitle)}</p></div>`);
   for (const g of sec.groups) {
     const id = "g-" + g.id;
+    if(basic && (g.advanced||["consultant","subagents","mcp","mainreview","review"].includes(g.id))
+       && !state.open[id] && !g.keys.some(k=>state.errors[k])){
+      const reveal=document.createElement("button");reveal.className="btn";
+      reveal.textContent="Show "+(g.title||g.id);reveal.style.margin="0 6px 10px 0";
+      reveal.onclick=()=>goTo(sec.id,g.id);content.appendChild(reveal);continue
+    }
     const box = document.createElement(g.advanced ? "details" : "section");
     box.className = "group";
     box.id = id;
@@ -730,6 +809,7 @@ function renderPage(sec) {
     if (rows.length) box.appendChild(card);
     if (g.kind === "reviewers") PANELS[g.kind](card);      /* its line sits inside the card */
   }
+  if(sec.id==="general")showTips(preferenceTips);
 }
 
 /* ── search: settings, plus everything that lives in a panel ─ */
@@ -761,7 +841,8 @@ function searchTopics() {
 }
 function renderSearch() {
   const q = state.filter.toLowerCase();
-  const has = (s) => s.toLowerCase().includes(q);
+  const words=q.split(/[\s_-]+/).filter(Boolean);
+  const has = (s) => words.length>0 && words.every(word=>String(s).toLowerCase().includes(word));
   content.insertAdjacentHTML("beforeend", `<div class="sec-head"><h1>Search</h1></div>`);
   const topics = searchTopics().filter(t => has(t.label + " " + t.words + " " + t.page.title));
   topics.sort((a, b) => has(b.label) - has(a.label));
@@ -769,7 +850,7 @@ function renderSearch() {
   if (topics.length) {
     const card = document.createElement("div");
     card.className = "card group";
-    for (const t of topics.slice(0, 12)) {
+    for (const t of topics) {
       const line = document.createElement("div");
       line.className = "line hit";
       line.innerHTML = `<div class="body"><div class="name">${escapeHtml(t.label)}</div><div class="desc">${escapeHtml((t.what ? t.what + " · " : "") + t.page.title)}</div></div><button class="btn">Open</button>`;
@@ -780,7 +861,7 @@ function renderSearch() {
     content.appendChild(card);
   }
   for (const sec of state.sections) {
-    const found = sec.fields.filter(f => !f.panel && has([f.label, f.help, f.more || "", f.key, sec.title].join(" ")));
+    const found = sec.fields.filter(f => !f.panel && has([f.label, f.help, f.more || "", f.key, sec.title,sec.groups.find(g=>g.id===f.group)?.title].join(" ")));
     if (!found.length) continue;
     const box = document.createElement("section");
     box.className = "group";
@@ -789,6 +870,8 @@ function renderSearch() {
     content.appendChild(box);
     hits += found.length;
   }
+  const tips=preferenceTips.filter(t=>has(t.join(" ")));showTips(tips);hits+=tips.length;
+  content.querySelector("h1").textContent="Search · "+hits+" results across all settings";
   if (!hits) content.insertAdjacentHTML("beforeend", `<div class="empty">Nothing matches “${escapeHtml(state.filter)}”.</div>`);
 }
 el("search").addEventListener("input", (e) => {

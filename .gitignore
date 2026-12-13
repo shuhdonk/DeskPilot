@@ -34,3 +34,16 @@ _*.bak
 *.bak
 *.bak-*
 *.pre-*
+
+# Local profile and recovery data
+deskpilot_chats.sqlite3*
+deskpilot_chats.json.*
+deskpilot_settings.json.*
+productivity.json
+SYSTEMPROMPT.md
+backups/
+logs/
+recovery/
+deskpilot_data/
+*.log
+.env

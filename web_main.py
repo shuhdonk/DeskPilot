@@ -26,6 +26,7 @@ Anything that opens a real Tk window (the ⇌ prompt editor, the skills manager,
 workspace browser) is reported through the toast rather than silently doing nothing.
 """
 import json
+import desktop_runtime as runtime
 import os
 import re
 import sys
@@ -41,7 +42,7 @@ sys.path.insert(0, str(HERE))
 import deskpilot as app                      # noqa: E402
 from transcript_buffer import TranscriptBuffer   # noqa: E402
 from transcript_html import HtmlRenderer     # noqa: E402
-from web_dialogs import (DialogRouter, FileDialogRouter, SimpleDialogRouter,  # noqa: E402
+from web_dialogs import (EditClipboard, with_edit_menu, DialogRouter, FileDialogRouter, SimpleDialogRouter,  # noqa: E402
                          _win_clipboard_get, _win_clipboard_set)
 from web_shim import (AfterScheduler, ComboShim, EntryShim, FrameShim,   # noqa: E402
                       ListboxShim, RootShim, VarShim, WidgetShim)
@@ -82,6 +83,7 @@ _CHECKS = ("prompt_check", "studio_check")
 
 class WebApp(app.DeskpilotApp):
     """DeskpilotApp with the web shell swapped in."""
+    _web_composer = True
 
     # Agent-team Batch D: this shell shows an agent's permission request as a card in the Agents
     # tab (the user answers it there), so a background agent never opens a modal here.
@@ -164,6 +166,14 @@ class WebApp(app.DeskpilotApp):
         self._pump = threading.Thread(target=self._pump_loop, daemon=True,
                                       name="dp-ui")
         app._UI_THREAD[0] = self._pump
+        import productivity
+        self._productivity = productivity.Desk(self)
+        import model_lab
+        self._lab = model_lab.Lab(self)
+        import workflows
+        self._flows = workflows.Manager(self)
+        import recovery
+        self._recovery = recovery.Session(self)
         self._pump.start()
 
         # ── the same startup sequence Tk's _init_ui runs ───────────────────
@@ -173,6 +183,7 @@ class WebApp(app.DeskpilotApp):
             self.chat_text.delete("1.0", "end")
             self._render_welcome()
             self._refresh_chat_list()
+        self._recovery.resume()
         # Same restore Tk does at deskpilot.py:9925 - a collapsed sidebar stays collapsed
         # across restarts. save=False: this is applying stored state, not new user intent.
         if self.settings.get("sidebar_collapsed"):
@@ -252,7 +263,8 @@ class WebApp(app.DeskpilotApp):
                 next_push = now + PUSH_INTERVAL
                 try:
                     self._push_view()
-                except Exception:
+                except Exception as exc:
+                    runtime.event("desktop.render_failed",exc)
                     traceback.print_exc()
             time.sleep(0.005)
         # Drain whatever is left so a Stop-then-close does not lose the final render.
@@ -440,6 +452,8 @@ class WebApp(app.DeskpilotApp):
         # scoped to the same id rather than being app-global on the row.
         awaiting = bool(getattr(self, "_awaiting_user", lambda: False)())
         done_unseen = str(getattr(self, "_turn_done_unseen", "") or "")
+        activity = self._productivity.status() if hasattr(self, "_productivity") else {}
+        unread_chats = {x["cid"] for x in activity.get("replies", [])}
         for cid in visible:
             c = self.chats["chats"].get(cid) or {}
             chats.append({
@@ -453,7 +467,7 @@ class WebApp(app.DeskpilotApp):
                             and (m.get("content") or "") != ""),
                 "running": bool(busy and cid == running),
                 "pending": bool(awaiting and cid == running),
-                "finished": bool(cid == done_unseen),
+                "finished": bool(cid == done_unseen), "unread_reply": cid in unread_chats,
             })
         cur = self.current_chat_id
         chat = self.chats["chats"].get(cur) if cur else None
@@ -474,7 +488,12 @@ class WebApp(app.DeskpilotApp):
         pct = round(100.0 * used / total, 1) if total else 0
         return {
             "chats": chats,
+            "productivity": activity,
+            "workflow": self._flows.badge(cur) if hasattr(self, "_flows") else "",
+            "routing": self._lab.status(cur) if hasattr(self, "_lab") else {},
             "current": cur,
+            "endpoint_status": getattr(self, "_endpoint_status", "Unknown"),
+            "permission_sections": self._permission_sections(),
             "busy": bool(self._busy),
             "title": chat.get("title") or "New Chat",
             "project": chat.get("project") or "",
@@ -538,6 +557,8 @@ class WebApp(app.DeskpilotApp):
         # web-only (the Tk Text widget has a fixed row count), hence no Tk counterpart.
         "composer_height": _safe_int(self.settings.get("composer_height"), 0),
         # The inspector panel, from the same persisted-settings path as the width above.
+        "inspector_left": bool(self.settings.get("inspector_left")),
+        "wide_inspector": bool(self.settings.get("wide_inspector")),
         "panel_open": bool(self.settings.get("panel_open", False)),
         "panel_width": _clamp_panel_w(self.settings.get("panel_width")),
         "panel_tab": _clamp_panel_tab(self.settings.get("panel_tab")),
@@ -598,6 +619,41 @@ class WebApp(app.DeskpilotApp):
         if app.plan_tool_blocked(self._plan_chat_view(), name):
             return "\U0001F4CB Plan mode refuses this tool until the plan is approved. " + tip
         return tip
+
+    def _permission_sections(self):
+        """Group the effective states without changing the tool list sent to models."""
+        groups = {
+            "Files": "list_directory search_files read_local_file write_local_file edit_local_file read_archive",
+            "Web": "searxng_search exa_search firecrawl_scrape fetch_url",
+            "Run": "run_javascript run_shell run_background processes",
+            "Media": "generate_local_image capture_screen get_clipboard_text set_clipboard transcribe_audio",
+            "Memory": "list_skills load_skill search_chats remember read_ledger search_memory set_project memory_note",
+            "Agents": "delegate_task check_agents stop_agent message_agent apply_agent_changes team_notes ask_expert ask_user_question write_plan exit_plan_mode todo_write",
+            "MCP": "list_mcp_resources read_mcp_resource list_mcp_prompts get_mcp_prompt",
+        }
+        index = {n: label for label, names in groups.items() for n in names.split()}
+        sections = {label: [] for label in groups}
+        plan, studio = self._plan_chat_view(), self._studio_chat_view()
+        grants = app.studio_tool_grants(self.current_chat())
+        hide = self.settings.get("studio_tools_off", True)
+        def row(name, label):
+            reason = ""
+            if app.plan_tool_blocked(plan, name):
+                reason = "Plan"
+            elif app.studio_tool_withheld(studio, name, hide):
+                reason = "Studio"
+            elif self._studio_active() and hide and name in grants:
+                reason = "Granted"
+            state = self._tool_chip_state(name)
+            if self._perm_get(name) == "off":
+                state = "off"
+            return {"name": name, "label": label, "state": state, "mode": reason,
+                    "stored": self._perm_get(name)}
+        for name, _ in app.TOOLS:
+            sections.setdefault(index.get(name, "Other"), []).append(row(name, name.replace("_", " ").capitalize()))
+        for name, (server, raw) in list((getattr(self, "_mcp_tool_map", {}) or {}).items()):
+            sections.setdefault("MCP / " + server, []).append(row(name, raw))
+        return sections
 
     def _tool_chip_list(self) -> List[dict]:
         """One row per chip: name, display label, effective state, tip.
@@ -979,9 +1035,16 @@ class WebApp(app.DeskpilotApp):
             return {"action": "decline"}
         return {"action": "accept", "content": out}
 
+    def load_chat(self, cid, force=False, jump_to=None):
+        super().load_chat(cid, force=force, jump_to=jump_to)
+        if hasattr(self, "_recovery"):
+            self._recovery.queue()
+
     def _render_chips(self) -> None:
         """Attachment chips live in the page's input row (chrome.attachments)."""
         self._chrome_dirty = True
+        if hasattr(self, "_recovery"):
+            self._recovery.queue()
 
     def _embed_pil_image(self, img, path: Optional[str] = None,
                          full_uri: Optional[str] = None) -> bool:
@@ -1141,8 +1204,18 @@ class WebApp(app.DeskpilotApp):
         return _win_clipboard_set(text)
 
     # ── shutdown ──────────────────────────────────────────────────────────
+    def _wait_for_settings(self):
+        editor = getattr(self, "_settings_editor", None)
+        if not editor:
+            return False
+        try:
+            editor[1].touch()
+        except OSError:
+            self._set_status("Close Settings before exiting DeskPilot.")
+        return True
+
     def on_close(self) -> None:
-        if getattr(self, "_closed", False):
+        if getattr(self, "_closed", False) or self._wait_for_settings():
             return
         # v1.2.165: stop the pump and wait for it (bounded) BEFORE the saves. It used to keep
         # running UI callbacks on its own thread while on_close serialised the chats on this
@@ -1153,6 +1226,8 @@ class WebApp(app.DeskpilotApp):
         if pump is not None and pump is not threading.current_thread() and pump.is_alive():
             pump.join(timeout=3.0)
         try:
+            if hasattr(self, "_recovery"):
+                self._recovery.close()
             super().on_close()
         except Exception:
             traceback.print_exc()
@@ -1363,6 +1438,8 @@ class Api:
 
     def __init__(self, w: WebApp):
         self.w = w
+        if hasattr(w, "_flows"):
+            w._flows.call = self._call
 
     def _call(self, fn, *a, timeout: float = 300.0) -> Any:
         """Run fn on the UI thread and wait for its result.
@@ -1431,6 +1508,8 @@ class Api:
     def boot(self) -> dict:
         def snap():
             return {"chrome": self.w._chrome_state(),
+                    "recovery": self.w._recovery.boot() if hasattr(self.w, "_recovery") else {},
+                    "appearance": self.w.settings.get("desktop_appearance", {}),
                     "css": self.w._html.stylesheet(),
                     "html": self.w._html.render(self.w.chat_text)}
         r = self._call(snap)
@@ -1443,58 +1522,282 @@ class Api:
     def state(self) -> dict:
         return self._state()
 
-    # ── actions ───────────────────────────────────────────────────────────
-    def send(self, text: str, replace_index=None, attachments=None) -> dict:
+    def save_session(self, client: str, seq: int, drafts: dict) -> dict:
+        return self.w._recovery.update(client, seq, drafts)
+
+    def dismiss_session(self, ident: str) -> dict:
+        return self.w._recovery.dismiss(ident)
+
+    def branch_history(self, cid: str) -> dict:
+        import recovery
+        def view():
+            if not cid or cid != self.w.current_chat_id:
+                return {"error": "Select a conversation first."}
+            return recovery.history(self.w.current_chat())
+        return self._call(view)
+
+    def branch_chat(self, data: dict) -> dict:
+        import recovery
+        result = self._call(recovery.branch, self.w, data)
+        if result.get("error"):
+            return {"error": result["error"]}
+        return dict(self._state(), branch_result=result)
+
+    def open_development(self, profile: dict, rel: str = "", game: bool = False) -> dict:
+        import development
+        try:
+            return development.launch(self, profile, rel, UI_HTML.with_name("development.html"), game)
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    def memory_manager(self, action: str, data: dict) -> dict:
+        import memory_hub
+        try:
+            args=dict(data or {})
+            if action=="export":
+                args["path"]=app.filedialog.asksaveasfilename(initialfile="DeskPilot-memory.zip",
+                                                              filetypes=[("ZIP archive","*.zip")])
+            if action=="import":
+                if not args.get("token"):
+                    self._memory_archive=app.filedialog.askopenfilename(filetypes=[("ZIP archive","*.zip")])
+                args["path"]=getattr(self,"_memory_archive","")
+            with memory_hub.LOCK:
+                store=memory_hub.Store(dict(self.w.settings))
+                if action!="status" and args.get("root")!=str(store.ws):
+                    raise ValueError("File Workspace changed. Reopen Memory.")
+                return store.dispatch(action,args)
+        except Exception as exc:
+            return {"error":str(exc)[:500]}
+
+    def projects(self, action: str, data: dict) -> dict:
+        import project_hub
+        try:
+            if action.startswith("snapshot_"):
+                import recovery
+                return recovery.snapshots(self.w, action, data)
+            return project_hub.dispatch(self, action, data)
+        except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def inspector_state(self) -> dict:
+        return self._call(lambda: {"chrome": self.w._chrome_state(),
+                                   "appearance": self.w.settings.get("desktop_appearance", {})})
+
+    def save_appearance(self, values: dict) -> dict:
         def go():
-            # send_message() reads self.input_text, so the shell writes the browser's
-            # textarea into it and lets the real method do everything else.
+            if not isinstance(values, dict) or len(json.dumps(values)) > 131072:
+                return {"ok": False, "error": "Appearance settings too large."}
+            updated = dict(self.w.settings, desktop_appearance=values)
+            if not app.save_settings(updated):
+                return {"ok": False, "error": "Could not save appearance settings."}
+            self.w.settings["desktop_appearance"] = values
+            return {"ok": True}
+        return self._call(go)
+
+    def desktop_info(self, action: str) -> dict:
+        return runtime.info(action, app.VERSION, app._active_store())
+
+    def workspace(self, action: str, data: dict) -> dict:
+        import workspace
+        try:
+            if action == "health":
+                return workspace.health(self)
+            if action == "resources":
+                return workspace.resources()
+            result = self._call(workspace.profiles, self.w, action, data, _clamp_panel_tab, _clamp_panel_w)
+            if action in ("apply", "position") and not self._is_error(result):
+                result.update(self._state())
+            return result
+        except Exception as exc:
+            return {"error": str(exc)[:240]}
+
+    def productivity(self, action: str, data: dict) -> dict:
+        import productivity
+        try:
+            return productivity.handle(self, action, data)
+        except Exception as exc:
+            return {"error": str(exc)[:500]}
+
+    def workflows(self, action: str, data: dict) -> dict:
+        if action == "probe":
+            import workflows, workflow_ai
+            catalog = self._call(lambda: workflows.models(self.w))
+            if self._is_error(catalog):
+                return catalog
+            try:
+                checked = workflow_ai.probe(catalog)
+            except Exception as exc:
+                return {"error": str(exc)[:200]}
+            def finish():
+                if data.get("cid") != self.w.current_chat_id:
+                    raise ValueError("Chat changed. Reopen Workflows.")
+                self.w._flows.access.health.update(checked)
+                return self.w._flows.dispatch("get", data)
+            return self._call(finish)
+        if action == "start" and any(s.get("role") == "Test" for s in data.get("steps", [])):
+            import workflow_ai
+            info=self._call(lambda: self.w._flows.dispatch("get",data))
+            if self._is_error(info):
+                return info
+            labels=[data.get("test","") if s["role"]=="Test" else
+                    info["models"].get(s.get("model"),"Missing model") for s in data["steps"]]
+            if not workflow_ai.confirm(self.w,data,labels,manual=True):
+                return {"cancelled":True}
+        return self._call(lambda: self.w._flows.dispatch(action, data))
+
+    def lab(self, action: str, data: dict) -> dict:
+        try:
+            cid = self._call(lambda: self.w.current_chat_id)
+            if data.get("cid", cid) != cid:
+                return {"error": "Chat changed. Reopen Model Lab."}
+            if action == "run":
+                return self.w._lab.dispatch(action, data, cid)
+            return self._call(lambda: self.w._lab.dispatch(action, data, cid))
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    def model_menu(self) -> dict:
+        def go():
+            s = self.w.settings
+            import model_lab
+            starred = lambda c: self.w._lab.data["configs"].get(model_lab.identity(c), {}).get("favorite", False)
+            return {"stars": [n for n in getattr(self.w, "_listed_models", []) if starred(dict(s,model_name=n))],
+                    "profiles": [{"name": p["name"], "model": p["model_name"], "star": starred(app.profile_apply(s,p["name"]))}
+                                 for p in app._profiles(s)],
+                    "models": getattr(self.w, "_listed_models", []),
+                    "server": s.get("server_url", "")}
+        return self._call(go)
+
+    def choose_model(self, kind: str, value: str, server: str) -> dict:
+        def go():
+            w = self.w
+            if w._busy or w.settings.get("server_url", "") != server:
+                return {"ok": False, "error": "Wait for the turn to finish and reopen the model menu."}
+            if kind == "profile":
+                changes = app.profile_apply(w.settings, value)
+            elif kind == "model" and value in getattr(w, "_listed_models", []):
+                changes = {"model_name": value}
+            else:
+                changes = {}
+            if not changes or not changes.get("model_name"):
+                return {"ok": False, "error": "Select a configured model in Settings."}
+            if not app.save_settings(dict(w.settings, **changes)):
+                return {"ok": False, "error": "Could not save the new model."}
+            w.settings.update(changes)
+            w._invalidate_clients()
+            w._update_topbar_labels()
+            w.speed_label.configure(text="")
+            w._ctx_segments = {}
+            w._refresh_ctx_topbar()
+            w._chrome_dirty = True
+        return self._state_or(self._call(go))
+
+    def permission_level(self, section: str, name: str, level: str, cid: str) -> dict:
+        def go():
+            w = self.w
+            rows = w._permission_sections().get(section, [])
+            if (not rows or level not in app.PERM_CYCLE or (w._tools_off_snapshot() and not name)
+                    or (w.current_chat_id or "") != cid):
+                return {"ok": False, "error": "Tool availability changed. Reopen the group."}
+            targets = [r for r in rows if not name or r["name"] == name]
+            if not targets or any(r["mode"] for r in targets):
+                return {"ok": False, "error": "This permission is controlled by the current mode."}
+            tp = dict(w.settings.get("tool_permissions") or {})
+            for r in targets:
+                tp[r["name"]] = level
+            updated = dict(w.settings, tool_permissions=tp)
+            single = w._tools_off_snapshot() and level != "off"
+            if single:
+                updated.pop("tools_off_snapshot", None)
+            if not app.save_settings(updated):
+                return {"ok": False, "error": "Could not save permissions."}
+            if single:
+                w.settings.pop("tools_off_snapshot", None)
+                w._set_status("Enabled only " + name + ". Other tools remain off.")
+            w.settings["tool_permissions"] = tp
+            w._chrome_dirty = True
+        return self._state_or(self._call(go))
+
+    def code_file(self, action: str, suggested: str, source: str) -> dict:
+        """The native picker owns the path for both actions."""
+        import difflib
+        if action == "save":
+            safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(suggested))[:120]
+            path = app.filedialog.asksaveasfilename(initialfile=safe, filetypes=[("All files", "*.*")])
+        elif action == "compare":
+            path = app.filedialog.askopenfilename(filetypes=[("All files", "*.*")])
+        else:
+            return {"ok": False, "error": "Unknown file action"}
+        if not path:
+            return {"cancelled": True}
+        p = Path(path)
+        try:
+            if action == "save":
+                p.write_text(source, encoding="utf-8", newline="")
+                return {"saved": p.name}
+            if p.stat().st_size > 2000000 or len(source) > 2000000:
+                return {"ok": False, "error": "Compare supports text files up to 2 MB."}
+            old = p.read_text(encoding="utf-8-sig")
+            diff = difflib.unified_diff(old.splitlines(), source.splitlines(),
+                                        fromfile=p.name, tofile="Chat version", lineterm="")
+            return {"diff": "\n".join(diff), "name": p.name}
+        except (OSError, UnicodeError) as e:
+            return {"ok": False, "error": str(e)}
+
+    def detach_inspector(self, tab: str) -> dict:
+        tab = _clamp_panel_tab(tab)
+        if tab not in ("files", "plan", "agents", "shell", "context"):
+            return {"ok": False, "error": "Unknown inspector tab."}
+        pops = self.__dict__.setdefault("_popouts", {})
+        key = "inspector:" + tab
+        if key in pops:
+            pops[key].restore()
+            pops[key].show()
+            return {"ok": True}
+        html = UI_HTML.read_text(encoding="utf-8").replace("<body>", '<body data-detached="' + tab + '">', 1)
+        import window_layout
+        win = window_layout.create(webview.create_window, "inspector:"+tab, 520,720,
+                                   title="DeskPilot - Inspector",html=html,js_api=self,
+                                   min_size=(350,300),text_select=True)
+        pops[key] = win
+        def gone(*_):
+            pops.pop(key, None)
+        win.events.closed += gone
+        return {"ok": True}
+
+    def focus_fullscreen(self) -> dict:
+        try:
+            self.w._win.toggle_fullscreen()
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    # ── actions ───────────────────────────────────────────────────────────
+    def send(self, text: str, replace_index=None, attachments=None, chat_id=None) -> dict:
+        def go():
+            if chat_id is not None and chat_id != (self.w.current_chat_id or ""):
+                return {"sent": False, "error": "Chat changed before sending. Draft kept."}
             self.w.input_text.delete("1.0", "end")
             if text:
                 self.w.input_text.insert("1.0", text)
-            # Agent-team Batch D: the page clears its composer on send without an input event,
-            # so the "user is typing" flag auto-wake honours is cleared here.
-            self.w._composer_nonempty = False
-            # C10 resend: stage the rewind, and carry the old message's attachments back in, then
-            # let the ONE normal send path do the rest. Staging rather than truncating here is what
-            # keeps cancelling free - nothing is destroyed until send_message() actually runs.
             idx = replace_index if isinstance(replace_index, int) else None
             self.w._replace_index = idx
-            # v1.2.181: capture what the user typed BEFORE send_message(), which clears the
-            # composer on success. Reading it afterwards compared against "" and reported
-            # every normal send as refused, so the page put the text back each time.
-            _typed = self.w.input_text.get("1.0", "end-1c").strip()
-            if idx is not None and attachments:
-                # Kept if send_message() bails early: staged attachments that stay VISIBLE in the
-                # composer are honest, silently rolled-back ones are not.
-                # Path, not str. _attachment_to_part does p.suffix / p.read_bytes() straight
-                # onto whatever lands here, so a str raised AttributeError. Api.attach stores
-                # Path objects, which is why this only bit on the edit+resend path - the one
-                # place an attachment arrives as a plain string.
-                self.w._attachments = [Path(str(p)) for p in attachments
-                                       if str(p).strip()]
-                self.w._render_chips()
+            staged = self.w._attachments
+            accepted = False
             try:
-                self.w.send_message()
+                # Reused images are a temporary overlay. On refusal the browser still
+                # owns the edit and its chips, and the picked files stay untouched.
+                if idx is not None and attachments:
+                    old = [Path(str(p)) for p in attachments if str(p).strip()]
+                    self.w._attachments = list(dict.fromkeys(old + list(staged)))
+                accepted = self.w.send_message() is True
+                return {"sent": accepted}
             finally:
-                # send_message() has five early returns before its _apply_pending_edit hook (no
-                # openai class, empty input, steering-while-busy). If the flag survived one of
-                # those, the NEXT ordinary send would rewind the chat - silent data loss on an
-                # unrelated turn. Clearing here is required, not defensive.
                 self.w._replace_index = None
-            # v1.2.181: the page clears its composer BEFORE this call (web_ui.html doSend does
-            # `ta.value = ""` then call("send")), so a refusal inside send_message() left the
-            # typed text nowhere. Report whether the message left the box so doSend can put it
-            # back.
-            # v1.2.182: decided by the BOX, not the chat. Every path that takes the message empties
-            # input_text - the normal send AND the steering queue (a message sent during a turn,
-            # which is NOT appended to the chat until the next step). Every refusal returns before
-            # that. 1.2.181 asked "is it the chat's last message?", so every message sent during a
-            # turn read as refused and the page put it back: Enter seemed to do nothing (owner).
-            try:
-                _sent = (not _typed) or not self.w.input_text.get("1.0", "end-1c").strip()
-            except Exception:
-                _sent = True        # unknown -> do not fight the user for their text
-            return {"sent": _sent}
+                if not accepted:
+                    self.w._attachments = staged
+                self.w._composer_nonempty = bool(text) and not accepted
+                self.w._chrome_dirty = True
         r = self._call(go)
         if isinstance(r, dict) and r.get("error"):
             return r
@@ -1787,6 +2090,9 @@ class Api:
                                               "report": "",
                                               "note": "the app did not answer"}
 
+    def review_last_changes(self, cid: str) -> dict:
+        return self._call(lambda: self.w._mr_repeat(cid))
+
     def panel_agent_transcript(self, run_id: str, since: int = 0) -> dict:
         """Agent-team Batch C: one agent's transcript after seq `since` - a DELTA, polled only
         while its card is open and it is still working. Containment is enforced app-side."""
@@ -1851,9 +2157,10 @@ class Api:
             return {"ok": False, "note": "pywebview is not available"}
         api = PopoutApi(self, str(info.get("chat_id") or ""), rid)
         try:
-            win = webview.create_window(
-                "Agent %s - %s" % (str(info.get("title") or rid).strip(), app.APP_NAME),
-                html=POPOUT_HTML, js_api=api, width=560, height=720, min_size=(360, 300),
+            import window_layout
+            win = window_layout.create(webview.create_window, "agent", 560,720,
+                title="Agent %s - %s" % (str(info.get("title") or rid).strip(), app.APP_NAME),
+                html=with_edit_menu(POPOUT_HTML), js_api=api, min_size=(360, 300),
                 text_select=True)
         except Exception as e:
             return {"ok": False, "note": "could not open a window: %s" % e}
@@ -1871,6 +2178,8 @@ class Api:
         """Main window closing: take every pop-out with it. Never raises."""
         for win in list((self.__dict__.get("_popouts") or {}).values()):
             try:
+                if hasattr(win,"_desk_layout"):
+                    win._desk_layout.save()
                 win.destroy()
             except Exception:
                 pass
@@ -2195,14 +2504,16 @@ class Api:
         self._call(self.w.open_settings)
         return {"ok": True}
 
-    def attach(self) -> dict:
+    def attach(self, chat_id=None) -> dict:
         def go():
+            if chat_id is not None and chat_id != (self.w.current_chat_id or ""):
+                return {"ok": False, "error": "Chat changed. Pick the file again."}
             self.w.attach_files()
             self.w._chrome_dirty = True
         r = self._call(go)
         return self._state_or(r)
 
-    def attach_data(self, name: str, b64: str) -> dict:
+    def attach_data(self, name: str, b64: str, chat_id=None) -> dict:
         """v1.2.161: a file dropped on, or pasted into, the composer.
 
         The page cannot hand over a path (WebView2 does not expose one for a drop or a paste),
@@ -2226,6 +2537,8 @@ class Api:
         folder = Path(tempfile.gettempdir()) / "deskpilot_drops" / uuid.uuid4().hex[:8]
 
         def go():
+            if chat_id is not None and chat_id != (self.w.current_chat_id or ""):
+                return {"ok": False, "error": "Chat changed. Drop the file again."}
             folder.mkdir(parents=True, exist_ok=True)
             p = folder / safe
             p.write_bytes(data)
@@ -2234,8 +2547,10 @@ class Api:
         r = self._call(go)
         return self._state_or(r)
 
-    def remove_attachment(self, path: str) -> dict:
+    def remove_attachment(self, path: str, chat_id=None) -> dict:
         def go():
+            if chat_id is not None and chat_id != (self.w.current_chat_id or ""):
+                return {"ok": False, "error": "Chat changed. Attachment left in place."}
             try:
                 self.w._remove_attachment(Path(path))
             except Exception:
@@ -2394,74 +2709,7 @@ class Api:
         return {"ok": True}
 
 
-def _split_geometry(geo: str) -> tuple:
-    m = re.match(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geo or "")
-    if m:
-        return int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
-    m = re.match(r"(\d+)x(\d+)", geo or "")
-    if m:
-        return int(m.group(1)), int(m.group(2)), 100, 100
-    return 1280, 800, 100, 100
-
-
-def _geometry_string(logical: tuple, scale: float, requested: tuple) -> str:
-    """Device-pixel geometry string, from what the window reports now.
-
-    `logical` is (width, height, x, y) as pywebview reports them; `requested` is the DEVICE
-    geometry we asked create_window for. When the window has not been resized or moved, the
-    original device values are written back VERBATIM: converting device -> logical -> device
-    truncates in both directions, so a naive round trip loses a pixel per launch (2082 ->
-    2081 -> 2080) and the window creeps toward the origin. Skipping the conversion when
-    nothing changed makes the common case exactly stable, and only a real resize pays for it.
-    """
-    want = tuple(int(v / scale) for v in requested)
-    got = tuple(int(v) for v in logical)
-    # Tolerance, not equality: if the window manager reports a constant small offset from what
-    # we asked for (decorations, rounding), strict equality would never take the verbatim path
-    # and the 1px/launch creep would be back. A real user resize is tens of pixels, so it is
-    # still detected; a few px of slop on a drag is not worth losing stability for.
-    if all(abs(a - b) <= 6 for a, b in zip(got, want)):
-        return "%dx%d%+d%+d" % tuple(int(v) for v in requested)
-    return "%dx%d%+d%+d" % tuple(int(v * scale) for v in got)
-
-
-def _on_a_screen(width: int, left: int, top: int) -> tuple:
-    """(left, top), or (100, 100) when the title bar would be on no monitor (one was unplugged).
-    Windows only: Linux window managers do this themselves."""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        f = ctypes.windll.user32.MonitorFromPoint
-        f.argtypes, f.restype = [wintypes.POINT, wintypes.DWORD], ctypes.c_void_p
-        if not f(wintypes.POINT(int(left + width / 2), int(top + 20)), 0):
-            return 100, 100
-    except Exception:
-        pass
-    return left, top
-
-
-def remember_geometry(w: Any, win: Any, scale: float, requested: tuple, drift: Any = (0, 0)) -> None:
-    """Store device pixels, using the SAME scale create_window divided by.
-
-    The old code read getattr(win, "scale", 1.0). webview.Window has no `scale` property
-    (width/x are plain gui.get_size()/get_position()), so that was a constant 1.0 while the
-    load side divided by the real DPI scale - not an inverse pair. Each launch therefore
-    shrank the window by that factor (2082 -> 1885 -> 1707 at 106 DPI) and slid it toward
-    the origin, which is what "position/size is never saved" looked like: it WAS saved,
-    then re-read at the wrong scale.
-
-    v1.2.155: and then on_close() wrote root.geometry() over it - the shim's copy from startup - so
-    nothing was ever kept. The shim is told too, like the sidebar's width."""
-    try:
-        now = (int(win.width), int(win.height), int(win.x) - drift[0], int(win.y) - drift[1])
-        if now[0] < 500 or now[1] < 300 or min(now[2:]) < -15000:
-            return                      # closed while minimized: Windows reports a tiny parked window
-        geo = _geometry_string(now, scale, requested)
-        w.settings["window_geometry"] = geo
-        w.root.geometry(geo)
-        app.save_settings(w.settings)
-    except Exception:
-        pass
+from main_geometry import _split_geometry, _geometry_string, _on_a_screen, remember_geometry
 
 
 def _web_profile(live_dir: Path) -> Path:
@@ -2477,10 +2725,12 @@ def _web_profile(live_dir: Path) -> Path:
     to see real transcripts render, and a welcome screen proves nothing about the
     renderer.
     """
-    prof = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "DeskpilotWeb"
+    prof = runtime.profile_root("DeskpilotWeb")
     prof.mkdir(parents=True, exist_ok=True)
     for name in ("deskpilot_settings.json", "deskpilot_chats.json"):
         dst = prof / name
+        if name == "deskpilot_chats.json" and dst.with_suffix(".sqlite3").exists() and "--resync" not in sys.argv:
+            continue
         srcf = live_dir / name
         if srcf.exists() and (not dst.exists()
                               or dst.stat().st_size == 0
@@ -2534,7 +2784,7 @@ def _settings_window_child(argv: List[str]) -> int:
     return app._run_settings_window_child(prof)
 
 
-class PopoutApi:
+class PopoutApi(EditClipboard):
     """Agent-team Batch G: the bridge of ONE popped-out agent window.
 
     Pinned to the chat and agent it was opened for (the main window's current chat may change
@@ -2799,8 +3049,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     # Isolate BEFORE anything reads a path. --live opts out and runs on the real store.
-    if "--live" not in argv:
-        live = Path(app.resolve_data_dir())
+    live = Path(app.resolve_data_dir())
+    if "--live" in argv:
+        app.DATA_DIR = live
+        app.SETTINGS_FILE = live / "deskpilot_settings.json"
+        app.CHATS_FILE = live / "deskpilot_chats.json"
+        app.GEN_DIR = live / "generated_images"
+    else:
         prof = _web_profile(live)
         # These four are the ONLY assignable path globals (verified against the module:
         # there is no SYSTEM_PROMPT_FILE and no BACKUP_DIR - my first attempt assigned
@@ -2851,7 +3106,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Exception as e:
         print("[web] instance lock unavailable (%s) - continuing" % e)
 
-    w = WebApp()
+    from conversation_store import Store
+    runtime.configure(Path(app.CHATS_FILE).parent)
+    runtime.event("desktop.start")
+    app._store = Store(app.CHATS_FILE, app._atomic_write)
+    try:
+        w = WebApp()
+    except Exception as exc:
+        runtime.event("desktop.start_failed",exc)
+        message = ("DeskPilot could not start. Check the history files and logs in " +
+                   str(Path(app.CHATS_FILE).parent) + " before retrying. " + type(exc).__name__)
+        print(message, file=sys.stderr)
+        try:
+            app.messagebox.showerror("DeskPilot startup", message)
+        except Exception:
+            pass
+        return 1
+    runtime.event("desktop.ready", ms=int((time.monotonic()-runtime.started)*1000))
     api = Api(w)
     if not UI_HTML.exists():
         print("missing %s" % UI_HTML, file=sys.stderr)
@@ -2878,6 +3149,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         min_size=(760, 480), text_select=True)
     w._win = win
 
+    def project_drop(event):
+        files = event.get("dataTransfer", {}).get("files", [])
+        path = files[0].get("pywebviewFullPath") if len(files) == 1 else None
+        folder = path if path and Path(path).is_dir() else ""
+        win.evaluate_js("window.projectDrop(" + json.dumps(folder) + ")")
+
+    def project_listener(*_):
+        try:
+            win.dom.get_element("#projectDrop").on("drop", project_drop)
+        except Exception as exc:
+            print("Project drop unavailable, use Browse:", exc)
+    win.events.loaded += project_listener
+
     drift = [0, 0]
 
     def on_loaded(*_a):
@@ -2896,10 +3180,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             pass
 
     def on_closing():
+        if getattr(w, "_closed", False):
+            return
+        if w._wait_for_settings():
+            return False
         remember_geometry(w, win, scale, requested_device, drift)
         api._popouts_close()        # Batch G: agent pop-outs close with the main window
         w.on_close()
 
+    w._finish_settings_exit = on_closing
     try:
         win.events.closing += on_closing
     except Exception:

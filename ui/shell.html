@@ -1,0 +1,1856 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Deskpilot</title>
+<style>
+/* ═══ tokens ══════════════════════════════════════════════════════════ */
+:root{
+  --bg:#0F1115; --surface:#161A21; --surface2:#1E232C; --surface3:#262C37;
+  --border:#2A3140; --text:#E6EAF2; --dim:#8C96A8; --faint:#5C6678;
+  --accent:#4C8DFF; --accent2:#2F6FED; --success:#3FB950; --warning:#D29922;
+  --danger:#F85149; --user:#1E232C; --asst:#161A21;
+  --pad-x:14px; --r:10px;
+  --mono:ui-monospace,"SF Mono","Cascadia Mono",Consolas,monospace;
+  --sans:"Segoe UI",-apple-system,Inter,Roboto,sans-serif;
+  --fs:13px;
+  --cfs:13px;
+}
+html[data-theme="light"]{
+  --bg:#F7F6F2; --surface:#FFFFFF; --surface2:#F1F0EA; --surface3:#E8E7E1;
+  --border:#D8D6CF; --text:#1F2933; --dim:#6B7280; --faint:#9AA3AE;
+  --accent:#2F6FED; --accent2:#2559C6; --success:#1A7F37; --warning:#9A6700;
+  --danger:#C0392B; --user:#F1F0EA; --asst:#FFFFFF;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  background:var(--bg); color:var(--text); font-family:var(--sans);
+  font-size:var(--fs); overflow:hidden;
+  display:flex; flex-direction:column;
+}
+button{font-family:inherit; font-size:inherit; color:inherit; cursor:pointer}
+select{font-family:inherit; font-size:inherit}
+
+/* ═══ top bar ═════════════════════════════════════════════════════════ */
+.topbar{
+  display:flex; align-items:center; gap:10px;
+  padding:9px var(--pad-x); border-bottom:1px solid var(--border);
+  background:var(--surface); flex:0 0 auto;
+}
+.brand{display:flex; align-items:center; gap:8px}
+.brand-mark{
+  width:22px; height:22px; border-radius:6px; display:grid; place-items:center;
+  background:var(--accent2); color:#fff; font-size:calc(var(--fs) * 10 / 13); font-weight:700;
+  letter-spacing:.5px;
+}
+.brand-name{font-weight:650; letter-spacing:.2px}
+#t-title{
+  font-weight:600; max-width:340px; overflow:hidden; white-space:nowrap;
+  text-overflow:ellipsis;
+}
+/* The active project for the current chat - it decides which project's MEMORY.md is injected,
+   so it is information, not chrome. Owner 2026-11-13: keep it, but green (--success) instead of
+   the old --dim gray that made it read as decoration. --success is defined in BOTH themes. */
+.proj{color:var(--success); font-weight:650; font-size:calc(var(--fs) * 11.5 / 13)}
+.proj:empty{display:none}
+.spacer{flex:1}
+.metrics{display:flex; align-items:center; gap:6px; flex-wrap:wrap}
+.pill{
+  font-family:var(--mono); font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim);
+  padding:3px 8px; border:1px solid var(--border); border-radius:999px;
+  background:var(--surface2); white-space:nowrap;
+}
+.pill:empty{display:none}
+.pill.model{color:var(--text)}
+.icon-btn{
+  width:30px; height:30px; border-radius:8px; border:1px solid var(--border);
+  background:var(--surface2); display:grid; place-items:center; font-size:calc(var(--fs) * 14 / 13);
+}
+.icon-btn.active{background:var(--accent2); border-color:var(--accent2); color:#fff}
+.icon-btn:hover{background:var(--surface3)}
+
+/* ═══ shell ═══════════════════════════════════════════════════════════ */
+/* v1.2.147: whatever height the top bar leaves. It was calc(100% - 49px), but the bar's pills wrap
+   onto a second line in a narrower window - the bar grew and the page's bottom (the controls row,
+   Revert turn) was cut off until the window was widened (owner 2026-12-06). */
+.shell{display:flex; flex:1 1 0; min-height:0}
+.sash{
+  position:relative; flex:0 0 6px; cursor:col-resize; background:transparent;
+  margin:0 -3px; z-index:2;
+}
+/* The visible 6px band measured only ~5px of working hit target (elementFromPoint:
+   #chats 240-242, #sash 244-248, #transcript from 250) - too easy to miss. The ::after is
+   hit-tested as part of the sash, so widening it to 12px centred on the line doubles the
+   grab area without moving any layout. */
+.sash::after{content:''; position:absolute; top:0; bottom:0; left:-3px; width:12px;
+  background:transparent; transition:background .12s}
+.sash:hover::after,.sash.active::after{background:color-mix(in srgb, var(--accent) 30%, transparent)}
+.sash.hidden{display:none}
+.sidebar{
+  width:var(--side-w, 246px); flex:0 0 var(--side-w, 246px); display:flex; flex-direction:column;
+  border-right:1px solid var(--border); background:var(--surface); min-height:0;
+}
+/* display:none, not width:0: .shell is a flex row, so removing the aside from layout
+   lets the transcript take the whole width - what Tk's pane.forget() achieves. A zero
+   width would leave its 1px border and let focus reach hidden controls. */
+.sidebar.collapsed{display:none}
+
+
+/* ── right-hand inspector panel (SOW batch 3, restyled in batch 4) ────────
+   A third flex child of .shell: .main{flex:1} gives up width on its own, so the transcript needs
+   no changes. Width comes from --panel-w, set from persisted settings at boot and by the sash while
+   dragging - never read off a widget at close time (SOW 7a).
+   Restyled to match the reference the owner screenshotted: titled header with a close affordance,
+   icon tabs with count badges, softer cards. No dependency added - the icons are inline SVG on
+   currentColor so they inherit the tab's colour and scale with --fs. */
+.panel{
+  width:var(--panel-w, 380px); flex:0 0 var(--panel-w, 380px);
+  display:flex; flex-direction:column; min-height:0; min-width:0;
+  border-left:1px solid var(--border); background:var(--surface);
+}
+/* The inspector's sash must not overhang LEFTWARD the way the sidebar's does. The transcript's
+   scrollbar lives in the last ~10px INSIDE the pane (measured: pane right edge 900, scrollbar
+   890-900), and the generic .sash is 6px wide with margin:0 -3px, so its box started at 897 and sat
+   on top of the thumb: dragging the scrollbar resized the panel instead (owner 2026-11-10: "you
+   can't grab the scroll thingy in the chat, it only allows you to click and expand the right hand
+   side"). Overhang RIGHTWARD instead, and keep the flex contribution at zero (6px basis - 6px right
+   margin) so nothing else moves: the sash now spans 900-906 over the panel's own left padding, which
+   has no scrollbar to steal (the panel's is on its far right edge). */
+.panel-sash{flex:0 0 6px; cursor:col-resize; margin:0 -6px 0 0}
+.panel-sash::after{left:0; width:12px}
+.panel-head{display:flex; align-items:center; gap:8px; padding:10px 12px 8px}
+.panel-title{
+  font-size:calc(var(--fs) * 11 / 13); color:var(--dim); font-weight:650;
+  text-transform:uppercase; letter-spacing:.09em; flex:1 1 auto;
+}
+.panel-close{
+  border:0; background:transparent; color:var(--faint); cursor:pointer; line-height:1;
+  font-size:calc(var(--fs) * 15 / 13); padding:2px 4px; border-radius:6px;
+}
+.panel-close:hover{background:var(--surface3); color:var(--text)}
+.panel-tabs{
+  display:flex; gap:2px; padding:0 8px 9px;
+  border-bottom:1px solid var(--border);
+}
+/* v1.2.149: always one row. v1.2.157 (owner): every tab always shows its name. */
+.panel{ container-type:inline-size; font-size:var(--fs); }
+.p-tab{
+  display:inline-flex; align-items:center; gap:5px;
+  border:1px solid transparent; background:transparent; color:var(--dim);
+  cursor:pointer; font:inherit; font-size:calc(var(--fs) * 11.5 / 13);
+  padding:4px 9px 4px 8px; border-radius:999px; transition:background .12s, color .12s;
+}
+.p-tab svg{width:14px; height:14px; flex:0 0 auto}
+.p-tab:hover{background:var(--surface2); color:var(--text)}
+.p-tab.active{background:var(--surface3); color:var(--text); border-color:var(--border)}
+.p-tab.soon{opacity:.4}
+.p-tab.soon:hover{background:transparent; color:var(--dim)}
+.p-count{
+  font-size:calc(var(--fs) * 9.5 / 13); font-weight:650; color:var(--faint);
+  background:var(--surface3); border-radius:999px; padding:1px 5px; min-width:14px;
+  text-align:center;
+}
+.p-tab.active .p-count{color:var(--bg); background:var(--accent)}
+/* Too narrow for names beside the icons: they go underneath. cqw keeps all five in one row at the
+   smallest panel and the largest text size. */
+@container (max-width:calc(18em + 225px)){
+  .p-tab{ flex:1 1 0; min-width:0; flex-direction:column; justify-content:center; gap:3px;
+    position:relative; padding:5px 0 4px; border-radius:9px;
+    font-size:min(calc(var(--fs) * 11 / 13), 4cqw); }
+  .p-tab .p-count{ position:absolute; top:1px; left:calc(50% + 5px); padding:0 3px;
+    font-size:min(calc(var(--fs) * 9 / 13), 3.4cqw); }
+}
+.panel-body{flex:1 1 auto; overflow:auto; min-height:0; padding:10px}
+.p-card{
+  border:1px solid var(--border); border-radius:10px; background:var(--surface2);
+  padding:9px 11px; margin-bottom:7px; cursor:pointer;
+  transition:border-color .12s, background .12s, transform .12s;
+}
+.p-card:hover{border-color:var(--accent); background:var(--surface3); transform:translateY(-1px)}
+.p-card.sel{border-color:var(--accent); background:var(--surface3)}
+/* The file name reads as the thing you click, so it takes the accent hue; the state pill beside it
+   already carries new/modified/deleted in green/amber/red. */
+.p-name{
+  font-family:var(--mono); font-size:calc(var(--fs) * 12 / 13); color:var(--accent);
+  word-break:break-all; display:flex; align-items:center; gap:7px;
+}
+.p-nm{min-width:0}
+.p-dir{font-size:calc(var(--fs) * 10 / 13); color:var(--faint); word-break:break-all;
+  margin-top:3px}
+.p-meta{display:flex; gap:8px; align-items:center; margin-top:7px;
+  font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim)}
+.p-state{padding:1px 7px; border-radius:999px; border:1px solid var(--border);
+  text-transform:lowercase; font-weight:600}
+.p-state.new{color:var(--success); border-color:color-mix(in srgb, var(--success) 45%, transparent)}
+.p-state.modified{color:var(--warning); border-color:color-mix(in srgb, var(--warning) 45%, transparent)}
+.p-state.deleted{color:var(--danger); border-color:color-mix(in srgb, var(--danger) 45%, transparent)}
+.p-state.too-large,.p-state.no-snapshot,.p-state.binary,.p-state.unchanged,
+.p-state.missing,.p-state.error{color:var(--faint)}
+.p-empty,.p-note{color:var(--dim); font-size:calc(var(--fs) * 11.5 / 13);
+  line-height:1.55; padding:10px 4px}
+/* C14 command log. .p-out reuses .p-diff's shape but WRAPS: a shell command's output is prose
+   and stack traces, and a horizontal scrollbar per card is unreadable in a 380px pane. */
+.p-args{ font-family:var(--mono); font-size:calc(var(--fs) * 11 / 13); color:var(--dim);
+  word-break:break-all; margin-top:5px; line-height:1.45; }
+.p-out{ font-family:var(--mono); font-size:calc(var(--fs) * 11.5 / 13); white-space:pre-wrap;
+  word-break:break-word; background:var(--bg); border:1px solid var(--border);
+  border-radius:10px; padding:9px; overflow:auto; margin:8px 0 0; line-height:1.45;
+  max-height:60vh; }
+/* .p-state.error is already in the grouped FAINT rule above; this later rule of equal
+   specificity is what turns it red. Order matters here, so it is stated rather than assumed. */
+.p-state.ok{color:var(--success);
+  border-color:color-mix(in srgb, var(--success) 45%, transparent)}
+.p-state.error{color:var(--danger);
+  border-color:color-mix(in srgb, var(--danger) 45%, transparent)}
+/* Batch 7 plan tab. .pl-doc is the escaped pre-wrap block described in planHtml(); the
+   mode banner uses --warning because plan mode is a caution state, not an error one. */
+.pl-mode{ display:flex; align-items:center; gap:8px; padding:9px 11px; margin-bottom:10px;
+  border:1px solid color-mix(in srgb, var(--warning) 45%, transparent); border-radius:10px;
+  background:color-mix(in srgb, var(--warning) 12%, transparent);
+  font-size:calc(var(--fs) * 11.5 / 13); color:var(--warning); line-height:1.45; }
+.pl-doc{ font-family:var(--mono); font-size:calc(var(--fs) * 11.5 / 13); white-space:pre-wrap;
+  word-break:break-word; background:var(--bg); border:1px solid var(--border);
+  border-radius:10px; padding:10px; margin:8px 0 0; line-height:1.5; max-height:52vh;
+  overflow:auto; }
+.pl-head{ display:flex; align-items:baseline; gap:8px; margin-top:14px; }
+.pl-title{ font-size:calc(var(--fs) * 12 / 13); font-weight:650; color:var(--text); }
+.pl-sub{ font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim); }
+.pl-item{ display:flex; gap:9px; align-items:flex-start; padding:7px 9px;
+  border:1px solid var(--border); border-radius:10px; margin-top:6px;
+  font-size:calc(var(--fs) * 11.5 / 13); line-height:1.45; }
+.pl-item .tick{ flex:0 0 auto; font-family:var(--mono); color:var(--faint); }
+.pl-item.done{ color:var(--dim); }
+.pl-item.done .tick{ color:var(--success); }
+.pl-item.done .txt{ text-decoration:line-through; text-decoration-color:var(--faint); }
+/* Batch 8 Agents tab. The task is the card heading, mirroring the Shell tab's rule that
+   the thing asked IS the heading; the report body is escaped pre-wrap for the same reason
+   the Plan tab's is - Python owns markdown here and a JS parser would be a second one. */
+.acard{ padding:9px 11px; }
+.acard.sel{ background:var(--surface3); border-color:color-mix(in srgb, var(--accent) 40%, transparent); }
+.acard.bad{ border-left:2px solid var(--danger); }
+/* Agent-team Batch C: the agent transcript. Bounded height with its own scroll so a long run
+   does not push the report off the panel. */
+.alog{ max-height:52vh; overflow:auto; margin-top:6px; border:1px solid var(--border);
+  border-radius:10px; padding:6px 8px; background:var(--bg); }
+.alog .al-pre{ font-family:var(--mono); font-size:calc(var(--fs) * 11 / 13); white-space:pre-wrap;
+  word-break:break-word; line-height:1.45; color:var(--text); }
+.alog .al-lab{ font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim); margin:6px 0 2px; }
+.alog details{ margin:4px 0; border-left:2px solid var(--border); padding-left:7px; }
+.alog details > summary{ cursor:pointer; font-size:calc(var(--fs) * 11.5 / 13); color:var(--text);
+  display:flex; gap:6px; align-items:baseline; list-style:none; }
+.alog details > .al-pre{ margin-top:4px; max-height:40vh; overflow:auto; }
+.alog .al-tool{ font-family:var(--mono); font-weight:600; }
+.alog .al-args{ color:var(--dim); font-family:var(--mono); overflow:hidden; text-overflow:ellipsis;
+  white-space:nowrap; flex:1 1 auto; min-width:0; }
+.alog .al-err{ color:var(--danger); font-size:calc(var(--fs) * 11.5 / 13); margin:4px 0; }
+.alog .al-end{ margin:8px 0 2px; font-size:calc(var(--fs) * 11.5 / 13); }
+.alog .al-end.ok{ color:var(--success); }
+.alog .al-end.bad{ color:var(--danger); }
+/* Agent-team Batch B: a background agent still running or queued. */
+.acard.live{ border-left:2px solid var(--accent); }
+.p-state.live{color:var(--accent);
+  border-color:color-mix(in srgb, var(--accent) 45%, transparent)}
+/* Agent-team Batch D: employees. WAITING (a question for the lead, a permission card for you) is
+   amber - the app's "needs attention" hue - and sorts first. IDLE is calm: on the team, not busy. */
+.acard.wait{ border-left:2px solid var(--warning); }
+.p-state.wait{color:var(--warning);
+  border-color:color-mix(in srgb, var(--warning) 45%, transparent)}
+.acard.idle{ border-left:2px solid var(--success); }
+.p-state.idle{color:var(--success);
+  border-color:color-mix(in srgb, var(--success) 45%, transparent)}
+.p-count.need{ background:var(--warning); color:var(--bg); }
+/* Agent-team Batch E: an agent that MAY be stuck - red, with the reason in words. Never killed. */
+.acard.hung{ border-left:2px solid var(--danger); }
+.ahung{ margin-top:6px; color:var(--danger); font-size:calc(var(--fs) * 11 / 13); }
+.alog .al-hung{ margin:4px 0; color:var(--danger); font-size:calc(var(--fs) * 11 / 13); }
+.actl{ display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+/* SOW H6: the review badge on a row (amber while reviewing, red with findings, green clean), the
+   folder link, and the Review section in the open card. */
+.arev{ font-family:var(--mono); font-size:calc(var(--fs) * 10.5 / 13); padding:0 6px;
+  border:1px solid var(--border); border-radius:5px; margin-left:6px; white-space:nowrap; }
+.arev.run{ color:var(--warning); border-color:color-mix(in srgb, var(--warning) 45%, transparent); }
+.arev.find{ color:var(--danger); border-color:color-mix(in srgb, var(--danger) 45%, transparent); }
+.arev.clean{ color:var(--success); border-color:color-mix(in srgb, var(--success) 45%, transparent); }
+.afold{ font-family:var(--mono); font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim);
+  cursor:pointer; margin-left:6px; white-space:nowrap; }
+.afold:hover{ color:var(--accent); text-decoration:underline; }
+.areview{ margin-top:8px; border-top:1px solid var(--border); padding-top:6px; }
+.arv{ margin:3px 0; font-size:calc(var(--fs) * 11 / 13); }
+.arv.bad{ color:var(--danger); }
+.arvtxt{ font-family:var(--mono); font-size:calc(var(--fs) * 10.5 / 13); white-space:pre-wrap;
+  word-break:break-word; margin:6px 0; max-height:40vh; overflow:auto; }
+/* Agent-team Batch F: the Changes tab - the workspace diff on demand, each file with what an
+   apply would do to it. READY is green; REFUSED (the real file moved on) is red and never applied. */
+.achg{ margin-top:8px; border-top:1px solid var(--border); padding-top:6px; }
+.achf{ margin:3px 0; }
+.achf summary{ cursor:pointer; font-family:var(--mono); font-size:calc(var(--fs) * 11 / 13); }
+.achf .al-pre{ font-family:var(--mono); font-size:calc(var(--fs) * 10.5 / 13); white-space:pre-wrap;
+  word-break:break-word; margin:4px 0 6px; max-height:32vh; overflow:auto; }
+.achk{ color:var(--dim); }
+.achk.ok{ color:var(--success); }
+.achk.bad{ color:var(--danger); }
+.abtn{ font-family:var(--mono); font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim);
+  cursor:pointer; padding:2px 8px; border:1px solid var(--border); border-radius:5px;
+  background:transparent; }
+.abtn:hover{ color:var(--text); border-color:var(--accent); }
+.abtn.danger:hover{ color:var(--danger); border-color:var(--danger); }
+.abtn.go{ color:var(--accent); border-color:color-mix(in srgb, var(--accent) 45%, transparent); }
+.apend{ margin-top:8px; border:1px solid color-mix(in srgb, var(--warning) 55%, transparent);
+  border-radius:10px; padding:8px 10px; background:color-mix(in srgb, var(--warning) 7%, transparent); }
+.apend .al-pre{ font-family:var(--mono); font-size:calc(var(--fs) * 11 / 13); white-space:pre-wrap;
+  word-break:break-word; margin:4px 0; max-height:24vh; overflow:auto; }
+.apend .alab{ font-size:calc(var(--fs) * 11 / 13); color:var(--warning); font-weight:600; }
+.acomp{ margin-top:10px; display:flex; flex-direction:column; gap:6px; }
+.acomp textarea{ width:100%; box-sizing:border-box; min-height:3.2em; resize:vertical;
+  font:inherit; font-size:calc(var(--fs) * 12 / 13); color:var(--text); background:var(--bg);
+  border:1px solid var(--border); border-radius:8px; padding:6px 8px; }
+.acomp .arow{ display:flex; align-items:center; justify-content:space-between; gap:8px;
+  font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim); }
+.ssum label{ display:inline-flex; align-items:center; gap:5px; margin-left:6px; cursor:pointer; }
+.alog .al-msg{ margin:6px 0; padding:4px 8px; border-left:2px solid var(--accent);
+  font-size:calc(var(--fs) * 11.5 / 13); }
+.alog .al-msg.user{ border-left-color:var(--success); }
+.alog .al-prog{ margin:6px 0; color:var(--accent); font-size:calc(var(--fs) * 11.5 / 13); }
+.alog .al-q{ margin:6px 0; color:var(--warning); font-size:calc(var(--fs) * 11.5 / 13); }
+.alog .al-note{ margin:4px 0; color:var(--faint); font-size:calc(var(--fs) * 11 / 13); }
+.atask{ font-size:calc(var(--fs) * 12 / 13); color:var(--text); font-weight:600;
+  line-height:1.4; word-break:break-word; }
+.asub{ display:flex; flex-wrap:wrap; align-items:center; gap:4px 9px; margin-top:5px;
+  font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim); }
+/* v1.2.147: the stats take their own line and the badges wrap below - on one line, the review badge
+   and the folder link pushed the card wider than the panel. */
+.asub > span:first-child{ flex:1 1 100%; min-width:0; overflow-wrap:anywhere; }
+.asub > .arev, .asub > .afold{ margin-left:0; }
+/* v1.2.148: the agent card - who and how it is going, the job, what it is doing now, the foot. */
+.ssum.atop{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ssum.atop b{order:-1;flex:1 0 100%;overflow-wrap:anywhere}
+.ssum.atop .wfLaunch,.ssum.atop label{flex:none;white-space:nowrap;margin:0}
+.ssum.atop .wfLaunch{width:auto;min-width:0;padding:5px 10px}
+#flows .wfChoice{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--border);cursor:pointer;color:var(--text)}
+#flows .wfChoice input{width:16px;height:16px;flex:none;accent-color:var(--accent)}
+#flows .wfChoice span{overflow-wrap:anywhere}
+#flows .wfChoice small{margin:0}
+#flows .pair>*{min-width:0}
+#flows select{max-width:100%;text-overflow:ellipsis}
+@media(max-width:720px){#flows .pair{grid-template-columns:1fr}}
+.ssum.atop b{ color:var(--text); font-size:calc(var(--fs) * 12.5 / 13); font-weight:650; }
+.ahd{ display:flex; align-items:center; flex-wrap:wrap; gap:5px 8px; }
+.anm{ font-size:calc(var(--fs) * 13.5 / 13); font-weight:650; color:var(--text); flex:0 1 auto; min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.acard.rcard .anm{ flex-basis:100%; }
+.arole{ flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-size:calc(var(--fs) * 11 / 13); color:var(--dim); }
+.ahd .p-state{ flex:0 0 auto; font-size:calc(var(--fs) * 11 / 13); text-transform:none; }
+.aft [data-pop]{ margin-left:auto; }
+.aft .abtn.go{ margin-left:auto; }
+.aft .abtn.go + [data-pop]{ margin-left:0; }
+.acard{ margin-bottom:9px; }
+/* v1.2.162: reviewer rows sit indented under the agent they review */
+.acard.rcard{ margin-left:16px; padding:7px 10px; cursor:pointer; }
+.acard.rcard .anm{ font-size:calc(var(--fs) * 12 / 13); }
+.acard.rcard .atask{ margin-top:3px; font-weight:400; color:var(--dim); }
+.acard.rcard .adoing.rbad{ color:var(--danger); }
+.acard.rcard pre.rtext{ margin:7px 0 2px; padding:8px; max-height:320px; overflow:auto;
+  white-space:pre-wrap; font-family:var(--mono); font-size:calc(var(--fs) * 11 / 13);
+  background:var(--surface2); border:1px solid var(--border); border-radius:6px; }
+.acard .atask{ margin-top:6px; font-weight:500; font-size:calc(var(--fs) * 12.5 / 13); }
+.adoing{ margin-top:3px; font-size:calc(var(--fs) * 11 / 13); color:var(--dim); line-height:1.45;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+  overflow-wrap:anywhere; }
+.aft{ display:flex; flex-wrap:wrap; align-items:center; gap:5px 8px; margin-top:8px; }
+.aft .awhere{ flex:1 1 auto; font-size:calc(var(--fs) * 11 / 13); color:var(--dim);
+  overflow-wrap:anywhere; }
+.aft .awhere.fell{ color:var(--warning); }
+.aft .arev{ margin-left:0; }
+.apendn{ font-size:calc(var(--fs) * 11 / 13); color:var(--warning); }
+.afinh{ display:flex; justify-content:space-between; align-items:center; gap:8px; width:100%;
+  padding:10px 2px; margin-top:4px; border:0; border-top:1px solid var(--border);
+  background:transparent; color:var(--text); font-size:calc(var(--fs) * 12 / 13); cursor:pointer; }
+.afinh:hover{ color:var(--accent); }
+.afin.shut{ display:none; }
+.acard.fin:not(.sel) .anm{ font-size:calc(var(--fs) * 12.5 / 13); }
+.acard.fin:not(.sel) .atask{ color:var(--dim); margin-top:3px; }
+.aprev{ margin-top:6px; font-size:calc(var(--fs) * 11 / 13); color:var(--dim);
+  line-height:1.45; }
+.arep{ font-family:var(--mono); font-size:calc(var(--fs) * 11.5 / 13); white-space:pre-wrap;
+  word-break:break-word; background:var(--bg); border:1px solid var(--border);
+  border-radius:10px; padding:10px; margin-top:8px; line-height:1.5; max-height:46vh;
+  overflow:auto; }
+.ahead{ display:flex; align-items:baseline; gap:8px; margin-top:12px; }
+/* ── Shell tab: terminal cards ─────────────────────────────────────────────────────────── */
+.ssum{ font-size:calc(var(--fs) * 11 / 13); color:var(--dim); padding:2px 2px 10px; }
+.scard{ padding:9px 11px; }
+.scard.sel{ background:var(--surface3); border-color:color-mix(in srgb, var(--success) 40%, transparent); }
+.scard.bad{ border-left:2px solid var(--danger); }
+/* Batch 10 (A4): a LIVE background command. Amber while it runs (the app's existing
+   --warning), deliberately not the red .bad already owns - a running job is not a failure.
+   Once it ends the border and the state word both go neutral, so "still running" stays the
+   one thing the eye is looking for. "stop" is a text affordance like .scopy, not a button:
+   the panel has no button styling and inventing one here would fight the rest of the tab. */
+.scard.live{ border-left:2px solid var(--warning); }
+.scard.live.done{ border-left:2px solid var(--dim); }
+.slive{ font-family:var(--mono); font-size:calc(var(--fs) * 10 / 13);
+        letter-spacing:.04em; color:var(--warning); }
+.scard.live.done .slive{ color:var(--dim); }
+.skill{ font-family:var(--mono); font-size:calc(var(--fs) * 10 / 13); color:var(--dim);
+        cursor:pointer; padding:1px 6px; border:1px solid var(--border);
+        border-radius:4px; flex:none; }
+.skill:hover{ color:var(--danger); border-color:var(--danger); }
+/* The command IS the heading - mono, brighter than everything else in the card, and wrapping
+   because a long one-line command is the normal case, not the exception. */
+.scmd{ font-family:var(--mono); font-size:calc(var(--fs) * 12.5 / 13); color:var(--accent);
+  font-weight:600; word-break:break-all; line-height:1.4; }
+/* A shell command is a different act from a file read, and the owner asked to tell them apart at a
+   glance. The hue is the SAME rule the transcript drawer uses (orange for shell, blue for any other
+   tool call), driven by the `kind` the backend computes - so the two views cannot disagree. */
+.scmd.shell{ color:var(--warning); }
+.ssub{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px;
+  font-size:calc(var(--fs) * 11 / 13); color:var(--dim); }
+.xpill{ font-family:var(--mono); font-size:calc(var(--fs) * 10 / 13); padding:1px 7px;
+  border-radius:5px; flex:none; border:1px solid transparent; }
+.xpill.z{ color:var(--success); background:color-mix(in srgb, var(--success) 14%, transparent);
+  border-color:color-mix(in srgb, var(--success) 34%, transparent); }
+.xpill.n{ color:var(--danger); background:color-mix(in srgb, var(--danger) 14%, transparent);
+  border-color:color-mix(in srgb, var(--danger) 34%, transparent); }
+.slog{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin:12px 0 6px;
+  font-family:var(--mono); font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim); }
+/* The output belongs UNDER THE COMMAND IT EXPLAINS, so it is a sibling inserted after that one card
+   rather than a block appended after the whole list. Sibling, NOT child: .p-card is the click target,
+   so nesting the output inside it would make selecting a line of output re-fetch and wipe it.
+   The negative top margin pulls it tight against the card it belongs to. */
+.sdetail{ margin:-2px 0 9px; }
+.sdetail .slog{ margin:0 0 5px; }
+.scopy{ cursor:pointer; color:var(--dim); }
+.scopy:hover{ color:var(--accent); }
+/* The terminal block: dark green ground, prompt line, output verbatim. pre-wrap because a stack
+   trace with a horizontal scrollbar per card is unreadable in a 380px pane. */
+.sterm{ font-family:var(--mono); font-size:calc(var(--fs) * 11.5 / 13); white-space:pre-wrap;
+  word-break:break-word; line-height:1.5; margin:0; padding:12px 13px; overflow:auto;
+  max-height:58vh; border-radius:12px; color:color-mix(in srgb, var(--success) 14%, var(--text));
+  background:color-mix(in srgb, var(--success) 12%, var(--bg));
+  border:1px solid color-mix(in srgb, var(--success) 26%, transparent); }
+.sprompt{ color:var(--success); font-weight:700; }
+
+/* v1.2.149: Files (one line per file, under its folder), Activity titles, Plan progress */
+.fbar{ display:flex; align-items:center; gap:9px; margin-bottom:4px;
+  font-size:calc(var(--fs) * 11 / 13); color:var(--dim); white-space:nowrap; }
+.fq{ flex:1 1 auto; min-width:0; font:inherit; font-size:calc(var(--fs) * 12 / 13); color:var(--text);
+  background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:6px 9px; }
+.fq:focus{ outline:0; border-color:var(--accent); }
+.fdir{ margin:12px 2px 6px; font-size:calc(var(--fs) * 11 / 13); font-weight:650; color:var(--dim);
+  overflow-wrap:anywhere; }
+.fcard{ display:flex; align-items:center; gap:8px; padding:7px 10px; margin-bottom:5px; }
+.fcard .p-nm{ flex:1 1 auto; font-family:var(--mono); font-size:calc(var(--fs) * 12 / 13);
+  color:var(--accent); overflow-wrap:anywhere; }
+.fcard .fmeta{ flex:0 0 auto; font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim); }
+.fcard .p-state{ flex:0 0 auto; font-size:calc(var(--fs) * 10.5 / 13); }
+.fdetail{ margin:0 0 12px; }
+.fdetail .p-diff{ max-height:58vh; }
+.fedits{ display:flex; flex-wrap:wrap; gap:5px; }
+.fedit,.sfail{ font:inherit; font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim); cursor:pointer;
+  background:transparent; border:1px solid var(--border); border-radius:999px; padding:2px 9px; }
+.fedit:hover,.fedit.on{ color:var(--accent); border-color:var(--accent); }
+.sbar{ display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:8px; }
+.sfail{ color:var(--danger); border-color:color-mix(in srgb, var(--danger) 45%, transparent); }
+.sfail.on{ color:var(--bg); background:var(--danger); }
+.scmd.plain{ font-family:inherit; word-break:normal; overflow-wrap:anywhere; }
+.sdet{ margin-top:3px; font-family:var(--mono); font-size:calc(var(--fs) * 11 / 13); color:var(--text);
+  overflow-wrap:anywhere;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.pl-bar{ height:7px; margin:8px 0 10px; border-radius:4px; background:var(--surface3); overflow:hidden; }
+.pl-bar i{ display:block; height:100%; border-radius:4px; background:var(--success); }
+.pl-item.now{ border-color:var(--accent); background:var(--surface3); font-weight:600; }
+.pl-item.now .tick{ color:var(--accent); }
+.pl-more{ display:block; width:100%; text-align:left; font:inherit; cursor:pointer; color:var(--dim);
+  font-size:calc(var(--fs) * 11.5 / 13); background:transparent; border:0; padding:10px 2px 4px; }
+.pl-more:hover{ color:var(--accent); }
+
+/* ── Context tab: donut, figures, segment legend, stacked bar ──────────────────────────── */
+.ctx-top{ display:flex; align-items:center; gap:16px; padding:4px 2px 14px; }
+.ctx-act{ display:flex; justify-content:flex-end; padding:0 2px 12px; }
+/* conic-gradient rather than SVG: it scales with --fs, needs no dependency, and the arc is one
+   custom property. The track is the remaining angle in the same gradient. */
+.donut{ width:calc(var(--fs) * 6.2); height:calc(var(--fs) * 6.2); flex:none; border-radius:50%;
+  display:grid; place-items:center; position:relative;
+  background:conic-gradient(var(--success) 0deg var(--deg), var(--surface3) var(--deg) 360deg); }
+.donut.hot{ background:conic-gradient(var(--warning) 0deg var(--deg), var(--surface3) var(--deg) 360deg); }
+.donut.full{ background:conic-gradient(var(--danger) 0deg var(--deg), var(--surface3) var(--deg) 360deg); }
+/* The hole is an inset disc, so the ring thickness is one value and the label stays centred. */
+.donut > div{ width:78%; height:78%; border-radius:50%; background:var(--surface);
+  display:grid; place-items:center; text-align:center; line-height:1.15; }
+.donut b{ font-size:calc(var(--fs) * 17 / 13); font-weight:700; color:var(--text); display:block; }
+.donut span{ font-size:calc(var(--fs) * 9.5 / 13); color:var(--dim); }
+.ctx-fig{ flex:1; min-width:0; }
+.fig{ display:flex; align-items:center; gap:8px; padding:5px 0;
+  border-bottom:1px solid var(--border); font-size:calc(var(--fs) * 12 / 13); }
+.fig:last-child{ border-bottom:0; }
+.fig .lab{ color:var(--dim); flex:1; }
+.fig .num{ font-family:var(--mono); font-weight:700; color:var(--text); }
+.dot{ width:7px; height:7px; border-radius:50%; background:var(--faint); flex:none; }
+.dot.ok{ background:var(--success); }
+.dot.warn{ background:var(--warning); }
+.ctx-segs{ padding:6px 0 2px; }
+.srow{ display:grid; grid-template-columns:14px 1fr auto auto; align-items:center; gap:8px;
+  padding:5px 0; font-size:calc(var(--fs) * 12 / 13); }
+.srow .lab{ color:var(--text); }
+.srow .num{ font-family:var(--mono); color:var(--dim); }
+.srow .pct{ font-family:var(--mono); color:var(--dim); min-width:44px; text-align:right; }
+/* The percentage is the number that needs attention, so it takes the segment's own hue and the row
+   and the stacked bar below it read as one object. --sw is set per row where the swatch is set. */
+.srow .pct{ color:var(--sw, var(--dim)); }
+/* Was justify-content:space-between, which needs two children to push the number right. With the
+   "All windows" label gone there is one child, and space-between parks it at the LEFT - so the
+   figure would have jumped across the panel. flex-end keeps it exactly where it was. */
+.ctx-all{ display:flex; align-items:baseline; justify-content:flex-end; margin:12px 0 6px;
+  font-size:calc(var(--fs) * 11.5 / 13); color:var(--dim); }
+/* ── Batch 11: the Live tab ─────────────────────────────────────── */
+.lv-card{ border:1px solid var(--border); border-radius:8px; margin:0 0 8px; overflow:hidden;
+  background:var(--surface2); }
+.lv-card.run{ border-color:var(--warning); }
+.lv-head{ display:flex; align-items:center; gap:8px; padding:7px 9px; cursor:pointer;
+  font-size:calc(var(--fs) * 11.5 / 13); color:var(--text); }
+.lv-head:hover{ background:var(--surface3); }
+.lv-cmd{ font-family:var(--mono); font-size:calc(var(--fs) * 11 / 13); color:var(--warning);
+  flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.lv-pill{ font-family:var(--mono); font-size:calc(var(--fs) * 10 / 13); padding:1px 6px;
+  border-radius:999px; border:1px solid var(--border); color:var(--dim); flex:0 0 auto; }
+.lv-pill.ok{ color:var(--success); border-color:var(--success); }
+.lv-pill.error{ color:var(--danger); border-color:var(--danger); }
+.lv-pill.killed{ color:var(--warning); border-color:var(--warning); }
+.lv-pill.running{ color:var(--warning); border-color:var(--warning); }
+.lv-body{ border-top:1px solid var(--border); background:var(--bg); }
+.lv-bar{ display:flex; align-items:center; gap:8px; padding:5px 9px;
+  font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim);
+  border-bottom:1px solid var(--border); }
+.lv-bar button{ background:var(--surface3); color:var(--text); border:1px solid var(--border);
+  border-radius:5px; padding:2px 8px; cursor:pointer;
+  font-size:calc(var(--fs) * 10.5 / 13); font-family:inherit; }
+.lv-bar button.on{ color:var(--success); border-color:var(--success); }
+.lv-tail{ margin:0; padding:8px 10px; max-height:46vh; overflow:auto; white-space:pre-wrap;
+  word-break:break-word; font-family:var(--mono);
+  font-size:calc(var(--fs) * 11 / 13); color:var(--text); line-height:1.45; }
+.lv-note{ padding:6px 10px; font-size:calc(var(--fs) * 10.5 / 13); color:var(--warning);
+  border-top:1px solid var(--border); }
+.ctx-all .num{ font-family:var(--mono); color:var(--text); }
+.stack{ display:flex; height:9px; border-radius:5px; overflow:hidden; gap:2px;
+  background:var(--surface3); }
+.stack i{ display:block; height:100%; min-width:2px; }
+
+.p-diff{
+  font-family:var(--mono); font-size:calc(var(--fs) * 11.5 / 13); white-space:pre;
+  background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:9px;
+  overflow:auto; margin:8px 0 0; line-height:1.45;
+}
+.p-diff .add{color:var(--success)}
+.p-diff .del{color:var(--danger)}
+.p-diff .hunk{color:var(--accent)}
+.p-diff .meta{color:var(--faint)}
+.panel-foot{border-top:1px solid var(--border); padding:9px 12px; display:flex; gap:8px;
+  align-items:center}
+.p-btn{
+  border:1px solid var(--border); background:var(--surface2); color:var(--text);
+  font:inherit; font-size:calc(var(--fs) * 11.5 / 13); padding:5px 11px; border-radius:8px;
+  cursor:pointer; transition:background .12s, border-color .12s;
+}
+.p-btn:hover:not(:disabled){background:var(--surface3); border-color:var(--accent)}
+.p-btn:disabled{opacity:.4; cursor:default}
+.p-btn.warn{color:var(--danger); border-color:color-mix(in srgb, var(--danger) 40%, transparent)}
+/* ── Context tab (SOW batch 4, C3 + S2) ─────────────────────────────── */
+.cx-total{display:flex; align-items:baseline; gap:8px; margin-bottom:3px}
+.cx-big{font-size:calc(var(--fs) * 21 / 13); font-weight:700; color:var(--text);
+  font-family:var(--mono); letter-spacing:-.01em}
+.cx-of{font-size:calc(var(--fs) * 11 / 13); color:var(--dim)}
+.cx-pct{margin-left:auto; font-size:calc(var(--fs) * 12 / 13); font-weight:650;
+  font-family:var(--mono)}
+.cx-meter{height:6px; border-radius:999px; background:var(--surface3); overflow:hidden;
+  margin:8px 0 14px}
+.cx-meter i{display:block; height:100%; border-radius:999px; background:var(--accent);
+  transition:width .2s}
+.cx-meter i.hot{background:var(--warning)}
+.cx-meter i.full{background:var(--danger)}
+.cx-row{margin-bottom:11px}
+.cx-lab{display:flex; align-items:baseline; gap:7px;
+  font-size:calc(var(--fs) * 11.5 / 13); color:var(--text)}
+.cx-lab b{font-weight:600}
+.cx-val{margin-left:auto; font-family:var(--mono); font-size:calc(var(--fs) * 11 / 13);
+  color:var(--dim)}
+.cx-bar{height:4px; border-radius:999px; background:var(--surface2); overflow:hidden;
+  margin-top:5px}
+.cx-bar i{display:block; height:100%; border-radius:999px}
+.cx-sub{font-size:calc(var(--fs) * 10 / 13); color:var(--faint); margin-top:3px}
+.cx-note{font-size:calc(var(--fs) * 10.5 / 13); color:var(--faint); line-height:1.5;
+  margin:12px 0 0; padding-top:10px; border-top:1px solid var(--border)}
+.side-head{display:flex; gap:6px; padding:9px 10px; border-bottom:1px solid var(--border)}
+.filter{
+  flex:1; min-width:0; background:var(--surface2); border:1px solid var(--border);
+  border-radius:8px; padding:6px 9px; color:var(--text); font-size:calc(var(--fs) * 12.5 / 13);
+  outline:none;
+}
+.filter:focus{border-color:var(--accent)}
+.newchat{
+  width:32px; height:32px; flex:0 0 32px; border-radius:8px; border:none;
+  background:var(--accent2); color:#fff; font-size:calc(var(--fs) * 17 / 13); line-height:1;
+  display:grid; place-items:center;
+}
+.newchat:hover{background:var(--accent)}
+.chatlist{flex:1; overflow-y:auto; padding:6px; min-height:0}
+/* ── project grouping + running indicator (SOW batch 6, items 4 and C12) ──
+   Grouping is a VIEW over chat["project"]. It cannot change what gets injected:
+   _active_project_block() is fed chat_project(chat), which reads the stored field, and move_chats
+   never writes it - so the SOW's warning about dragging between groups was a false premise. Drops
+   are still restricted to the same group, for a UX reason rather than a safety one: a row dropped
+   into another project's section would snap back on the next render. */
+.cgroup{
+  display:flex; align-items:center; gap:6px; cursor:pointer; user-select:none;
+  padding:7px 8px 4px; margin-top:4px; color:var(--dim);
+  font-size:calc(var(--fs) * 10 / 13); font-weight:650;
+  text-transform:uppercase; letter-spacing:.07em;
+}
+.cgroup:hover{color:var(--text)}
+.cgroup .chev{width:9px; height:9px; flex:0 0 auto; transition:transform .12s}
+.cgroup.closed .chev{transform:rotate(-90deg)}
+.cgroup .cname{min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.cgroup .cn{margin-left:auto; font-weight:500; color:var(--faint)}
+.crun{
+  width:7px; height:7px; border-radius:50%; background:var(--success); flex:0 0 auto;
+  animation:crunpulse 1.1s ease-in-out infinite;
+}
+/* C12 state words: OPAQUE hue chip. Measured, not eyeballed - test_chat_states_c12.py computes the
+   contrast of every chip from its OWN painted background, in both themes. Coloured text straight on
+   the row fails: the row's background changes with rest/hover/.sel/.multi/.dragging, and in the
+   LIGHT theme every hue token drops under AA on a selected row (--warning 3.93, --accent 3.67); in
+   dark, --accent is 4.38 on --surface3. Giving the word its own solid background removes that
+   dependency entirely - the row's state cannot move the number. --surface as the text colour clears
+   AA on both hues in both themes: amber 6.91 dark / 4.87 light, blue 5.45 / 4.55. Hue family is
+   preserved (pending=amber, done=blue) per the standing colour rule; only the treatment changed. */
+.cstate{
+  flex:0 0 auto; font-family:var(--mono); font-weight:700;
+  font-size:calc(var(--fs) * 9.5 / 13); letter-spacing:.02em;
+  padding:1px 5px; border-radius:4px; color:var(--surface);
+}
+.cstate.pend{background:var(--warning)}
+.cstate.done{background:var(--accent)}
+@keyframes crunpulse{0%,100%{opacity:1}50%{opacity:.25}}
+.groupbtn{
+  border:1px solid var(--border); background:var(--surface2); color:var(--dim);
+  font:inherit; font-size:calc(var(--fs) * 10.5 / 13); padding:3px 8px; border-radius:999px;
+  cursor:pointer; white-space:nowrap; margin:6px 6px 0; align-self:flex-start;
+}
+.groupbtn:hover{color:var(--text); background:var(--surface3)}
+.groupbtn.on{color:var(--bg); background:var(--accent); border-color:var(--accent)}
+.chatrow{
+  position:relative; padding:8px 9px; border-radius:9px; cursor:pointer;
+  border:1px solid transparent; margin-bottom:3px;
+}
+.chatrow:hover{background:var(--surface2)}
+.chatrow.sel{background:var(--surface3); border-color:var(--border)}
+.ctitle{
+  font-size:calc(var(--fs) * 12.5 / 13); font-weight:600; white-space:nowrap; overflow:hidden;
+  text-overflow:ellipsis; padding-right:44px;
+}
+.cmeta{
+  display:flex; align-items:center; gap:6px; font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim);
+  margin-top:3px;
+}
+.tag{
+  font-family:var(--mono); font-size:calc(var(--fs) * 9.5 / 13); font-weight:600; color:var(--accent);
+  background:color-mix(in srgb, var(--accent) 14%, transparent);
+  padding:1px 6px; border-radius:5px; white-space:nowrap;
+  max-width:130px; overflow:hidden; text-overflow:ellipsis;
+}
+.chat-acts{
+  position:absolute; right:6px; top:6px; display:flex; gap:2px;
+  opacity:0; transition:opacity .12s;
+}
+.chatrow:hover .chat-acts{opacity:1}
+.chat-acts button{
+  width:22px; height:22px; border-radius:6px; border:none; background:transparent;
+  color:var(--dim); font-size:calc(var(--fs) * 11 / 13); display:grid; place-items:center;
+}
+.chat-acts button:hover{background:var(--surface); color:var(--text)}
+.chat-acts button.del:hover{color:var(--danger)}
+/* v1.2.161: Undo bar for a held delete, and the composer's drop highlight. */
+#undoBar{position:fixed; left:50%; bottom:24px; transform:translate(-50%, 20px); opacity:0;
+  pointer-events:none; display:flex; gap:14px; align-items:center; padding:9px 10px 9px 16px;
+  background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:10px;
+  box-shadow:0 8px 28px rgba(0,0,0,.35); transition:opacity .15s, transform .15s; z-index:60}
+#undoBar.show{opacity:1; transform:translate(-50%, 0); pointer-events:auto}
+#undoBar .u-btn{background:var(--accent); color:#fff; border:0; border-radius:7px; padding:5px 12px;
+  font:inherit; font-weight:600; cursor:pointer}
+.drop-on{outline:2px dashed var(--accent); outline-offset:-4px}
+/* full-text hits */
+.hitnote{
+  padding:6px 10px; font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim);
+  border-bottom:1px solid var(--border);
+}
+.hit{padding:7px 9px; border-radius:8px; cursor:pointer; margin-bottom:2px}
+.hit:hover{background:var(--surface2)}
+.hit .ht{font-size:calc(var(--fs) * 11.5 / 13); font-weight:600}
+.hit .hs{font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim); margin-top:2px; line-height:1.4}
+.hidden{display:none !important}
+
+/* ═══ main ════════════════════════════════════════════════════════════ */
+.main{flex:1; display:flex; flex-direction:column; min-width:0; min-height:0}
+/* position:relative is REQUIRED: .modal-scrim is absolute and must centre on the
+   TRANSCRIPT pane (as the mockup does), not escape to the window. */
+.transcript-wrap{position:relative; flex:1; min-height:0; display:flex; flex-direction:column}
+.transcript{
+  font-size:var(--cfs);
+  flex:1; overflow-y:auto; padding:14px var(--pad-x); min-height:0;
+  scrollbar-gutter:stable;
+  /* A URL has no soft wrap opportunity, so an over-long one could not break: it ran straight past
+     the right border of the user bubble (owner screenshot 2026-11-15). `break-word` breaks it only
+     when it would overflow, and unlike `anywhere` it does NOT change min-content sizing, so the
+     bubble keeps its measured width. Inherited, which is the point: the assistant side has no
+     max-width, so there the same missing property showed up as a horizontal scrollbar rather than
+     text outside a box - a different symptom of one bug. Code blocks are unaffected because
+     `white-space:pre` gives no wrap opportunities at all and they keep scrolling horizontally. */
+  overflow-wrap:break-word;
+}
+/* Stop a drag-select bleeding OUT of the transcript into the surrounding chrome.
+
+   Measured with real mouse events over CDP (not a synthetic Range - a Range cannot reproduce a
+   drag). Dragging up from a message until the pointer crosses the pane's top edge: the selection
+   focus left #transcript and landed on button.icon-btn in the top bar, and the selected text BEGAN
+   with the sidebar's own control glyphs and labels (collapse, new chat, the chat title, "9 msgs",
+   rename, delete) before reaching "Assistant". Copying that gives you chrome mixed into the quoted
+   text. With this rule the focus stays in the feed and the selection starts at "Assistant".
+
+   WHAT THIS DOES NOT FIX, stated plainly because an earlier version of this comment overclaimed it:
+   it does not stop a drag selecting a LOT of the chat. That is Chromium's drag auto-scroll, and it
+   is standard behaviour - measured, an 83px drag scrolled the pane 764px and selected 2676 of 5216
+   chars WITH the guard in place (2693 without: a 17-char difference). Guarded and unguarded select
+   essentially the same amount of chat; the only change is that the run-off now stops at the feed
+   boundary instead of continuing into the sidebar and top bar. So "drag up selects everything above"
+   is the browser, not a DeskPilot defect, and it is why the owner's clue fits: no scrollbar means no
+   auto-scroll, so the symptom needs a scrolling transcript. Upstream hit the same thing and shipped
+   the same cure for the same narrower reason (OpenHands #18673: focus=header before, focus=msg after).
+
+   The panel is deliberately NOT guarded: it holds diffs, shell output and file lists that exist to be
+   copied. The three text fields are re-enabled explicitly, because user-select:none inherits and
+   would otherwise stop you selecting text you typed. */
+header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
+  user-select:none; -webkit-user-select:none;
+}
+#text, #search, #m-input{
+  user-select:text; -webkit-user-select:text;
+}
+/* the transcript HTML is emitted by Python (MarkdownStream -> HTML), so this
+   stylesheet must cover the classes it emits: h1..h6, p, pre.code_block,
+   pre.mdtable, code, blockquote, .embed, .thumb, .rule, .blank */
+.transcript h1,.transcript h2,.transcript h3,
+.transcript h4,.transcript h5,.transcript h6{
+  margin:14px 0 6px; font-size:1.05em; font-weight:650; letter-spacing:.2px;
+  border-bottom:1px solid var(--border); padding-bottom:5px;
+}
+.transcript h1{font-size:1.25em}
+.transcript p{margin:0 0 8px; line-height:1.62}
+.transcript ul,.transcript ol{margin:0 0 8px; padding-left:20px; line-height:1.6}
+.transcript li{margin:2px 0}
+.transcript code{
+  font-family:var(--mono); font-size:.9em; background:var(--surface2);
+  padding:1px 5px; border-radius:4px;
+}
+.transcript pre{
+  font-family:var(--mono); font-size:calc(var(--fs) * 11.5 / 13); line-height:1.55;
+  background:var(--surface2); border:1px solid var(--border); border-radius:8px;
+  padding:10px 12px; margin:0 0 8px; overflow-x:auto; white-space:pre;
+}
+.transcript pre.code_block{position:relative}
+.transcript pre.mdtable{background:var(--surface2)}
+/* v1.2.161: Markdown tables are real tables now (transcript_html._table_html). */
+.transcript .mdtable-wrap{overflow-x:auto; margin:4px 0 10px; border:1px solid var(--border);
+  border-radius:8px}
+.transcript table.mdtable{border-collapse:collapse; width:max-content; min-width:100%;
+  max-width:none; font-size:.95em; line-height:1.5}
+.transcript table.mdtable th,.transcript table.mdtable td{padding:6px 12px; vertical-align:top;
+  border-bottom:1px solid var(--border); text-align:left; max-width:46ch; overflow-wrap:anywhere}
+.transcript table.mdtable th{background:var(--surface2); font-weight:650; white-space:nowrap}
+.transcript table.mdtable tbody tr:last-child td{border-bottom:0}
+.transcript table.mdtable tbody tr:nth-child(even) td{background:color-mix(in srgb, var(--surface2) 45%, transparent)}
+.transcript .copy{
+  position:absolute; right:8px; top:6px; font-size:calc(var(--fs) * 10 / 13); padding:3px 8px;
+  border-radius:6px; border:1px solid var(--border); background:var(--surface);
+  color:var(--dim); font-family:var(--sans);
+  /* C7: without this, dragging a selection across a code block can pull the word "copy"
+     into the quote, because the button is a child of the <pre> the quote is read from. */
+  user-select:none;
+}
+.transcript .copy:hover{color:var(--text)}
+/* C8: mount a model-written SVG/HTML block as a real rendered element. Sits LEFT of .copy (right:
+   8px) so the two never overlap, and carries the same user-select:none for the same reason - it is a
+   child of the <pre> that C7 reads a quote from. */
+.transcript .view{
+  position:absolute; right:62px; top:6px; font-size:calc(var(--fs) * 10 / 13); padding:3px 8px;
+  border-radius:6px; border:1px solid var(--border); background:var(--surface);
+  color:var(--dim); font-family:var(--sans); user-select:none;
+}
+.transcript .view:hover{color:var(--text)}
+.artifact{
+  position:fixed; inset:0; display:flex; flex-direction:column; align-items:center;
+  justify-content:center; background:rgba(0,0,0,.82); z-index:41; padding:16px; cursor:zoom-out;
+}
+.art-bar{
+  display:flex; gap:12px; align-items:baseline; width:min(1100px,100%); margin-bottom:8px;
+  font-family:var(--mono); font-size:calc(var(--fs) * 10 / 13); color:var(--dim);
+}
+.art-bar .art-title{color:var(--text); font-weight:600}
+.artifact iframe{
+  width:min(1100px,100%); flex:1 1 auto; min-height:0; border:1px solid var(--border);
+  border-radius:8px; background:#fff; cursor:default;
+}
+.transcript blockquote{
+  margin:0 0 8px; padding:6px 12px; border-left:3px solid var(--border);
+  color:var(--dim);
+}
+.transcript hr.rule{border:none; border-top:1px solid var(--border); margin:12px 0}
+.transcript .embedbtn{
+  font-family:var(--mono); font-size:calc(var(--fs) * 10 / 13); padding:2px 8px; border-radius:6px;
+  border:1px solid var(--border); background:var(--surface2); color:var(--dim);
+  margin-bottom:6px;
+}
+.transcript img.thumb{
+  max-width:100%; border-radius:8px; border:1px solid var(--border);
+  cursor:zoom-in; display:block; margin:6px 0;
+}
+/* C15: view a transcript image larger. The cursor has said zoom-in since the mockup, but the handler
+   was window.open(src,"_blank") - a silent no-op in a pywebview window, which has no tab to open.
+   An in-page overlay needs no window, no bridge round-trip and no OS viewer, and it is the only
+   thing that works for the data: URLs the renderer emits (a file path would be useless there). */
+.lightbox{
+  /* FIXED, not absolute-in-the-pane. The permission modal is deliberately scoped to the transcript
+     pane so the sidebar stays usable; an image viewer wants the opposite - every pixel available.
+     Measured in the 1200x900 test window: scoped to the pane it showed 604x410 of a 1400x950
+     original; fixed it shows 960x652. No transform/opacity on any ancestor, so the containing block
+     really is the viewport, and .transcript-wrap sets no z-index so it creates no stacking context -
+     the 40 vs the modal's 30 still decides who is on top. */
+  position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+  background:rgba(0,0,0,.82); z-index:40; padding:20px; cursor:zoom-out;
+}
+.lightbox img{
+  max-width:100%; max-height:100%; border-radius:8px; border:1px solid var(--border);
+  box-shadow:0 18px 60px rgba(0,0,0,.6); background:var(--surface); cursor:default;
+}
+.lightbox .lb-hint{
+  position:absolute; bottom:10px; left:50%; transform:translateX(-50%);
+  font-family:var(--mono); font-size:calc(var(--fs) * 10 / 13); color:var(--dim);
+  background:var(--surface); border:1px solid var(--border); border-radius:6px; padding:2px 8px;
+}
+
+/* ═══ composer ════════════════════════════════════════════════════════ */
+.composer-wrap{padding:5px var(--pad-x) 6px; flex:0 0 auto}
+.composer-inner{max-width:var(--col, none); margin:0 auto}
+.chips{display:flex; gap:6px; flex-wrap:wrap; margin-bottom:7px}
+.filechip{
+  display:flex; align-items:center; gap:6px; font-size:calc(var(--fs) * 11 / 13); padding:3px 8px;
+  border-radius:7px; background:var(--surface2); border:1px solid var(--border);
+  color:var(--dim);
+}
+.filechip .ft{
+  font-family:var(--mono); font-size:calc(var(--fs) * 8.5 / 13); font-weight:700; color:var(--accent);
+  background:color-mix(in srgb, var(--accent) 14%, transparent);
+  padding:1px 5px; border-radius:4px;
+}
+.filechip .x{cursor:pointer; color:var(--faint)}
+.filechip .x:hover{color:var(--danger)}
+
+/* C7: the selection-quote popover (ports Quecto's QuotePopover.svelte). A quote is NOT an
+   attachment and NOT a new wire format - it is a markdown blockquote prepended to the typed text
+   at send time, exactly as Quecto's lib/quote.ts does it, so the session log needs no field. */
+.qpop{position:fixed;z-index:25;display:flex;gap:2px;padding:3px;background:var(--surface3);
+     border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.4)}
+.qpop button{background:transparent;border:0;color:var(--text);cursor:pointer;font-family:inherit;
+     font-size:calc(var(--fs) * 11 / 13);padding:3px 8px;border-radius:5px;white-space:nowrap}
+.qpop button:hover{background:var(--surface2);color:var(--accent)}
+.qpop kbd{font-family:var(--mono);font-size:calc(var(--fs) * 9.5 / 13);color:var(--dim);
+     border:1px solid var(--border);border-radius:3px;padding:0 3px;margin-left:4px}
+.qchip{display:flex;align-items:flex-start;gap:6px;font-size:calc(var(--fs) * 11 / 13);
+      padding:3px 8px;border-radius:7px;background:var(--surface2);border:1px solid var(--border);
+      color:var(--dim);max-width:100%}
+.qchip .qt{font-family:var(--mono);font-size:calc(var(--fs) * 8.5 / 13);font-weight:700;
+      color:var(--warning);background:color-mix(in srgb, var(--warning) 14%, transparent);
+      padding:1px 5px;border-radius:4px;flex:none}
+.qchip .qm{white-space:pre-wrap;overflow:hidden;max-height:3.2em}
+.qchip .x{cursor:pointer;color:var(--faint);flex:none}
+.qchip .x:hover{color:var(--danger)}
+
+.composer{
+  position:relative; background:var(--surface); border:1px solid var(--border);
+  border-radius:var(--r); display:flex; flex-direction:column;
+}
+.composer:focus-within{border-color:var(--accent)}
+.grip{
+  /* 3px above the box used to sit on top of the textarea's own 6px padding, so a single typed line
+     started ~20px below the top of the card. Trimmed with the padding below. (owner 2026-11-11:
+     "one line but still rather large, a lot of empty space above and below the typed line") */
+  height:6px; margin:2px auto 0; width:44px; border-radius:3px;
+  background:var(--surface3); cursor:ns-resize;
+}
+#text{
+  width:100%; resize:none; border:none; outline:none; background:transparent;
+  color:var(--text); font-family:inherit; font-size:var(--cfs);
+  padding:3px 12px 2px;
+  /* The air the owner measured is mostly HERE, not in the box height: line-height 1.5 put 4px of
+     half-leading above AND below a 16px glyph, and 6/4 padding added 10 more, so one typed line sat
+     in 34px of box. 1.25 + 3/2 keeps it readable and reclaims ~9px. The floor is then exactly the
+     line box plus this element's own vertical padding (box-sizing:border-box), so it still scales
+     with the Chat font size and never reserves more than one line needs.
+     minTextHeight() READS min-height rather than repeating it, so autosize() follows automatically.
+     (owner 2026-11-11: "one line but still rather large, a lot of empty space above and below the
+     typed line") */
+  line-height:1.25;
+  min-height:calc(var(--cfs) * 1.25 + 5px); max-height:var(--text-max, 220px); overflow-y:auto;
+  display:block;
+}
+#text::placeholder{color:var(--faint)}
+/* The row of icon buttons is 46px of the 117px card; trimming its padding is the single biggest
+   saving available without shrinking a click target below 28px. */
+.composer-foot{display:flex; align-items:center; gap:4px; padding:2px 8px 5px}
+.icon-action{
+  width:30px; height:30px; border-radius:8px; border:none; background:transparent;
+  color:var(--dim); font-size:calc(var(--fs) * 14 / 13); display:grid; place-items:center;
+}
+.icon-action:hover{background:var(--surface2); color:var(--text)}
+.icon-action.on{color:var(--accent); background:color-mix(in srgb, var(--accent) 14%, transparent)}
+.send-spacer{flex:1}
+.send{
+  border:none; border-radius:8px; padding:7px 18px; font-weight:600; font-size:calc(var(--fs) * 12.5 / 13);
+  background:var(--accent2); color:#fff;
+}
+.send:hover{background:var(--accent)}
+.send:disabled{opacity:.5; cursor:default}
+.stop{
+  border:1px solid var(--danger); border-radius:8px; padding:6px 14px;
+  background:transparent; color:var(--danger); font-weight:600; font-size:calc(var(--fs) * 12.5 / 13);
+}
+.stop:hover{background:color-mix(in srgb, var(--danger) 16%, transparent)}
+
+/* ═══ tool strip — attached to the BOTTOM of the composer card ═════════ */
+.toolstrip{
+  /* Row gap is the "too much air between the tool rows" the owner saw; 2px keeps the two
+     rows visually distinct without the 5px gap plus tall chips reading as separate bands. */
+  display:flex; flex-wrap:wrap; align-items:center; gap:1px 5px;
+  border-top:1px solid var(--border); padding:2px 9px 3px;
+  border-radius:0 0 var(--r) var(--r);
+  background:var(--surface);
+  /* Capped, and it scrolls instead of growing. Expanding a 25-tool MCP server measured 9 rows
+     (~145px); the strip sits in the composer column while .transcript-wrap is flex:1 min-height:0, so
+     an uncapped strip eats the chat - the clutter the owner just asked to remove, re-created by the
+     affordance that removes it. Folding is the default, so this only bites once a user deliberately
+     expands a big server, and then the chat still wins. */
+  max-height:calc(var(--fs) * 5.5); overflow-y:auto;
+}
+/* display:contents removes this box from layout, so .tb-title and .tb-key become
+   direct items of .toolstrip's flex row - label, key and chips share ONE line and wrap
+   together. The legend deliberately stays OUTSIDE #tools because renderTools() clears that
+   element's innerHTML on every paint. */
+/* The legend used to be `display:contents`, which made its parts raw flex items of the strip: same
+   baseline, same height, and "Tools" with a leading lock the same icon+word silhouette as "Web" with
+   its magnifier - so the key to the strip read as one more tool (owner 2026-11-11: "it just looks
+   like an additional tool").
+   Now one contained unit: a faint pill with a DASHED hairline. Dashed, not solid, because a solid
+   bordered box is exactly what the MCP server header looks like and that IS a control - the same
+   mistake in the other direction. Deliberately quiet: no hover, no fill worth noticing, and it stays
+   within the chips' own line height so the strip gains no rows. */
+.tb-head{
+  display:inline-flex; align-items:center; gap:8px; flex:0 0 auto;
+  padding:0 8px 0 7px; margin-right:1px;
+  border:1px dashed var(--border); border-radius:999px;
+  background:var(--surface2);
+}
+/* Uppercase + tracked + sans is the label idiom this UI already uses (.panel-title), and it is what
+   separates a heading from a chip: chips are mono and sentence-case. The lock was dropped from the
+   markup for the same reason - every chip leads with a colour emoji, so an emoji-led word IS the tool
+   silhouette in this strip. */
+/* The heading is the brightest thing in the pill, and the key words below it are one step down - a
+   hierarchy that only works if BOTH clear the floor. Last turn I set the keys to --faint (2.72:1
+   against this pill, below WCAG AA's 4.5) while quieting the legend as a whole, which is why they
+   read as smudges (owner 2026-11-11: "too faint, very hard to see/read"). */
+.tb-title{font-size:calc(var(--fs) * 9.5 / 13); font-weight:650; color:var(--text);
+        text-transform:uppercase;
+           letter-spacing:.09em}
+/* The border-right divider is gone: the pill's own edge now separates the legend from the chips, and
+   a vertical rule inside a bordered pill reads as a stray line. */
+/* --dim (5.29:1) rather than --text: these words LABEL the dots, so they must be readable without
+   outshining the heading or the chips they explain. Same size as a chip (10.5) and weight 600 - the
+   faintness was partly size, not only colour: 9.5px uppercase at weight 400 is thin enough to blur at
+   this contrast. Still inside the chips' own line height, so the strip gains no row. */
+.tb-key{display:inline-flex; align-items:center; gap:9px;
+        font-size:calc(var(--fs) * 10.5 / 13); font-weight:600; color:var(--dim);
+        text-transform:uppercase; letter-spacing:.05em}
+.tb-key span{display:flex; align-items:center; gap:4px}
+/* v1.2.145: the heading word is the strip's fold control (owner 2026-12-06: "click to show and hide
+   all tools"). Only the WORD is the control - the pill around it stays an unclickable legend, so the
+   key dots never read as buttons. Folded, the key and every chip are hidden and the pill is all
+   that is left. */
+.tb-title{cursor:pointer; border-radius:4px; padding:0 2px; user-select:none}
+.tb-title:hover{background:var(--surface3)}
+.tb-title:focus-visible{outline:1px solid var(--accent); outline-offset:1px}
+.tb-fold{display:inline-block; margin-left:2px; letter-spacing:0; opacity:.85}
+.toolstrip.collapsed .tb-key, .toolstrip.collapsed #tools .tb-chip{display:none}
+/* 8px with a 1px ring of the strip's own background: the dot sits on --surface2, and a darker rim is
+   what makes a small filled circle read as a crisp dot instead of a smudge bleeding into the pill. */
+.keydot{width:8px; height:8px; border-radius:50%; display:inline-block;
+  box-shadow:0 0 0 1px var(--surface)}
+#tools,#tools.tb-grid{display:contents}
+.tb-chip{ font-family:var(--mono); font-size:calc(var(--fs) * 10.5 / 13); padding:0 6px; border-radius:6px; border:1px solid transparent; background:transparent; color:var(--dim); white-space:nowrap; line-height:1.3; }
+.tb-chip:hover{background:var(--surface2)}
+.tb-chip.always{color:var(--success)}
+.tb-chip.allow{color:var(--success)}
+.tb-chip.ask{color:var(--warning)}
+.tb-chip.off{color:var(--danger)}
+.tb-chip.withheld{color:var(--danger)}
+.tb-chip.granted{color:var(--success); font-weight:700}
+/* No colour rule keyed to MCP membership. There used to be `.tb-chip.mcp{color:var(--accent)}` here:
+   same specificity as .allow/.ask/.off and later in the file, so it won and painted every MCP chip the
+   same blue whatever its permission. The chips were clickable and their state was changing - the
+   feedback that would have shown it was deleted by a stylesheet line (owner 2026-11-11: "you can't
+   click on each one once you open it up"). A chip's colour means its permission and nothing else, so
+   the `mcp` class carries identity for scripting and styling hooks and deliberately paints nothing. */
+/* A server header is a control, not a permission: boxed and bolder than the chips it folds, so the
+   strip reads as "one server, N tools" instead of offering one more tool to click by mistake. */
+.tb-chip.grp{border:1px solid var(--border); background:var(--surface2); font-weight:650;
+  letter-spacing:.02em; display:inline-flex; align-items:center; gap:5px; padding-right:6px}
+.tb-chip.grp:hover{border-color:var(--accent)}
+/* The two halves of a server header. The arrow is boxed so it reads as a separate control rather
+   than part of the label you would click to bulk-set. */
+.tb-chip.grp .gnm{cursor:pointer}
+.tb-chip.grp .garw{cursor:pointer; padding:0 3px; border-radius:4px; opacity:.85}
+.tb-chip.grp .garw:hover{background:var(--surface3); opacity:1}
+/* A mixed server has no single permission, so it claims none: neutral text, unlike the green/amber/red
+   of a unanimous group. Painting "ask" here is what made a mixed server indistinguishable from one
+   where every tool genuinely asks. */
+.tb-chip.mixed{color:var(--text)}
+
+/* ═══ controls row ════════════════════════════════════════════════════ */
+.controls{padding:0 var(--pad-x) 10px; flex:0 0 auto}
+.controls-inner{
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+  max-width:var(--col, none); margin:0 auto;
+}
+.ctrl{display:flex; align-items:center; gap:6px}
+.ctrl-label{font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim); letter-spacing:.2px}
+.select{
+  background:var(--surface2); border:1px solid var(--border); color:var(--text);
+  border-radius:7px; padding:5px 8px; font-size:calc(var(--fs) * 11.5 / 13); outline:none;
+}
+.select:focus{border-color:var(--accent)}
+.toggle{
+  display:flex; align-items:center; gap:6px; font-size:calc(var(--fs) * 11 / 13); color:var(--dim);
+  padding:4px 9px; border-radius:7px; border:1px solid var(--border);
+  background:var(--surface2); cursor:pointer; user-select:none;
+}
+.toggle input{margin:0; accent-color:var(--accent2)}
+.toggle.on{color:var(--accent); border-color:var(--accent)}
+.ctrl-spacer{flex:1}
+.meter-block{display:flex; align-items:center; gap:7px}
+.meter-track{
+  width:90px; height:5px; border-radius:3px; background:var(--surface3);
+  overflow:hidden;
+}
+.meter-fill{height:100%; width:0; background:var(--accent2); transition:width .2s}
+.meter-fill.warn{background:var(--warning)}
+.meter-fill.crit{background:var(--danger)}
+.meter-pct{font-family:var(--mono); font-size:calc(var(--fs) * 10.5 / 13); color:var(--dim)}
+.meter-max{font-family:var(--mono); font-size:calc(var(--fs) * 9.5 / 13); color:var(--faint)}
+
+/* ═══ toast ═══════════════════════════════════════════════════════════ */
+#toast{
+  position:fixed; bottom:18px; left:50%; transform:translateX(-50%) translateY(14px);
+  background:var(--surface); border:1px solid var(--border); border-radius:9px;
+  padding:9px 16px; font-size:calc(var(--fs) * 12 / 13); color:var(--text); opacity:0;
+  transition:opacity .18s, transform .18s; max-width:70%; pointer-events:none;
+  box-shadow:0 8px 24px rgba(0,0,0,.35); z-index:40;
+}
+/* v1.2.159: a click on a message closes it. It used to fall through to the button behind, and the
+   owner switched all tools off that way without seeing it. */
+#toast.show{opacity:1; transform:translateX(-50%) translateY(0); pointer-events:auto; cursor:pointer}
+.tools-off-bar{
+  display:flex; align-items:center; gap:10px; margin-bottom:7px; padding:6px 8px 6px 12px;
+  border:1px solid var(--warning); border-radius:9px; color:var(--warning);
+  font-size:calc(var(--fs) * 12 / 13);
+}
+.tools-off-bar.hidden{display:none}
+.tools-off-bar span{flex:1 1 auto}
+
+/* ═══ modal ═══════════════════════════════════════════════════════════ */
+.modal-scrim{
+  position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+  background:rgba(0,0,0,.42); z-index:30; padding:20px;
+}
+.modal{
+  width:min(560px, 100%); background:var(--surface); border:1px solid var(--border);
+  border-radius:12px; padding:16px 18px; box-shadow:0 16px 44px rgba(0,0,0,.45);
+}
+.modal-head{display:flex; align-items:center; gap:9px; margin-bottom:8px}
+.modal-icon{
+  width:22px; height:22px; border-radius:50%; display:grid; place-items:center;
+  background:color-mix(in srgb, var(--warning) 22%, transparent); color:var(--warning);
+  font-weight:700; font-size:calc(var(--fs) * 12 / 13);
+}
+.modal-title{font-weight:650}
+.modal-sub{margin:0 0 10px; color:var(--dim); font-size:calc(var(--fs) * 12 / 13); line-height:1.55;
+  /* A permission preview arrives as `message` (see web_dialogs._ask). HTML collapses
+     newlines by default, which would show a tool's arguments as one run-on line -
+     the user would be approving something that looks different from what runs. */
+  white-space:pre-wrap; word-break:break-word; max-height:240px; overflow-y:auto}
+.modal-sub.mono{font-family:var(--mono); font-size:calc(var(--fs) * 10.5 / 13); line-height:1.5;
+  background:var(--surface2); border:1px solid var(--border); border-radius:8px;
+  padding:8px 10px}
+.modal-sub code{font-family:var(--mono); font-size:calc(var(--fs) * 11 / 13); color:var(--text)}
+.preview{
+  font-family:var(--mono); font-size:calc(var(--fs) * 10.5 / 13); line-height:1.5;
+  background:var(--surface2); border:1px solid var(--border); border-radius:8px;
+  padding:8px 10px; white-space:pre-wrap; word-break:break-word;
+  max-height:240px; overflow-y:auto; color:var(--dim);
+}
+.preview .p-label{display:block; font-weight:700; color:var(--text); margin-bottom:6px}
+.modal-actions{display:flex; justify-content:flex-end; gap:8px; margin-top:14px}
+.btn{
+  border:1px solid var(--border); background:var(--surface2); border-radius:8px;
+  padding:7px 14px; font-size:calc(var(--fs) * 12 / 13);
+}
+.btn:hover{background:var(--surface3)}
+.btn.primary{background:var(--accent2); border-color:var(--accent2); color:#fff; font-weight:600}
+.btn.primary:hover{background:var(--accent)}
+#m-input{
+  width:100%; background:var(--surface2); border:1px solid var(--border);
+  border-radius:8px; padding:8px 10px; color:var(--text); font-family:inherit;
+  font-size:calc(var(--fs) * 12.5 / 13); margin-bottom:10px; outline:none;
+}
+#m-input:focus{border-color:var(--accent)}
+
+/* scrollbars */
+::-webkit-scrollbar{width:10px; height:10px}
+::-webkit-scrollbar-thumb{background:var(--surface3); border-radius:6px}
+::-webkit-scrollbar-thumb:hover{background:var(--border)}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ═══ green readouts (tok/s, TTFT, context) ═══════════════════════════ */
+#t-tps, #t-ttft, #ctx-t, #ctx-max{color:var(--success)}
+#t-tps:empty, #t-ttft:empty, #t-status:empty{display:none}
+/* The activity readout. Amber in the Tk build (COL["warning"] on status_label), so amber here.
+   .metrics is flex-wrap:wrap, so an uncapped long status would not overflow - it would wrap the
+   whole metrics row onto a SECOND LINE and grow the header height, shifting everything below.
+   Capping it truncates instead, and the full text stays available via title. */
+#t-status{color:var(--warning); max-width:34ch; overflow:hidden;
+          text-overflow:ellipsis; white-space:nowrap; flex:0 1 auto}
+
+/* ══ transcript blocks — spacing ported from the Tk build, not invented ══
+   chat_text is created with widget-level spacing1=2 + spacing3=2 (deskpilot.py:10188), so
+   in the desktop app EVERY line pair sits 4 px apart and NOTHING else adds space: section
+   separation comes only from the blank lines the app inserts itself. One uniform bottom
+   margin reproduces that exactly - and it must live on THESE selectors, because a later
+   rule here at (0,2,0) outranks `.transcript > div` at (0,1,1). Bottom-only: with no
+   margin-top anywhere the gap is simply the previous box's margin-bottom, so nothing
+   collapses. Paragraph = 4 + one blank line (21) + 4 = 29 px; two bullets = 4 px. */
+.transcript .body,.transcript .asst_body,.transcript .dim,.transcript .note,
+.transcript .error,.transcript .marker,.transcript .managed{
+  margin:0 0 calc(var(--cfs) * 0.31); line-height:1.62; white-space:pre-wrap;
+}
+.transcript .user_hdr{
+  margin:0 0 calc(var(--cfs) * 0.31); font-weight:650; color:var(--accent);
+  border-bottom:1px solid var(--border); padding-bottom:4px;
+}
+.transcript .asst_hdr{
+  margin:0 0 calc(var(--cfs) * 0.31); font-weight:650; color:var(--success);
+  border-bottom:1px solid var(--border); padding-bottom:4px;
+}
+.transcript .acc_hdr{
+  margin:0 0 calc(var(--cfs) * 0.31); padding:6px 10px; border:1px solid var(--border);
+  border-radius:8px; background:var(--surface2); color:var(--dim);
+  font-size:calc(var(--fs) * 11.5 / 13); font-weight:600;
+}
+.transcript .acc_hdr.clickable{cursor:pointer}
+.transcript .acc_hdr.clickable:hover{color:var(--text); border-color:var(--accent)}
+/* "Load earlier messages" in the web build. The app emits it as a `note` line carrying a
+   bound tag, so the renderer gives it .clickable + data-hook (see _render_earlier_button).
+   It needs a rule HERE rather than a colour from tag_configure: stylesheet() ships only the
+   boot tag table, and this tag is minted per render, so a Tk-side foreground would never
+   reach the page - the same trap that left every drawer colourless before _refresh_styles. */
+.transcript .note.clickable{
+  cursor:pointer; color:var(--dim); background:var(--surface2);
+  border:1px solid var(--border); border-radius:8px; padding:5px 10px;
+  font-size:calc(var(--fs) * 11.5 / 13); font-weight:600;
+}
+.transcript .note.clickable:hover{color:var(--text); border-color:var(--accent)}
+/* The handoff's three actions in the web build (Copy Summary / Start New Session /
+   Auto-Continue). Same .note.clickable shape as "Load earlier messages".
+
+   ⚠ Matched on [data-hook], NOT on a .handoff_copy class. _wrap_block builds the class from
+   the BLOCK tag ("note") and puts the bound tag in data-hook, so `.note.clickable.handoff_copy`
+   matches nothing - the selector would parse, the rule would sit in the sheet, and the control
+   would render as plain text with no error anywhere. That is the same silent-no-match class as
+   the .allow/.always chip colour bug, caught here by reading _wrap_block instead of assuming.
+   Attribute prefix selector keeps one rule for all three actions. */
+.transcript .note.clickable[data-hook^="handoff_"]{
+  display:inline-block; margin:2px 6px 2px 0;
+  cursor:pointer; color:var(--dim); background:var(--surface2);
+  border:1px solid var(--border); border-radius:8px; padding:5px 10px;
+  font-size:calc(var(--fs) * 11.5 / 13); font-weight:600;
+}
+.transcript .note.clickable[data-hook^="handoff_"]:hover{color:var(--text); border-color:var(--accent)}
+/* An empty RUNNING Live card explains itself (see liveDetailHtml). Dimmer than .lv-note on
+   purpose: the truncation note is a fact about captured output, this one is a hint about why
+   there is none yet, and they must not read as the same kind of message. */
+.lv-idle{
+  margin:8px 0 0; padding:7px 10px; border-radius:7px;
+  border:1px dashed var(--border); background:var(--surface);
+  color:var(--dim); font-size:calc(var(--fs) * 11 / 13); font-style:italic;
+}
+.transcript .acc_body{margin:0 0 calc(var(--cfs) * 0.31); padding:0 0 0 10px; border-left:2px solid var(--border)}
+/* A blank IS an empty text line in Tk -> one full line of the transcript font,
+   and Tk's widget spacing applies to it too, so it carries the same 4 px below. */
+.transcript .blank{height:calc(var(--cfs) * 1.62); min-height:calc(var(--cfs) * 1.62); margin:0 0 calc(var(--cfs) * 0.31)}
+/* v1.2.161 (owner: "apply medium"): reply text is semibold, not bold - so **bold** inside a reply
+   stands out again. Segoe UI has no 500 face, so 600 is the medium that actually renders. */
+.transcript .asst_body{font-weight:600}
+.transcript .asst_body strong{font-weight:800}
+/* v1.2.161: tighter rhythm. The stream writes a blank row around every heading, code block and
+   table, and the table writer adds one more, so 2-3 empty rows stacked up on top of the margin
+   those blocks already carry. Only the LAST of a run of blanks shows, and none touching a block
+   that has its own margin. One blank between two paragraphs is untouched. CSS only: the HTML
+   (and so the Tk view and the blank-row counts the tests pin) is unchanged. */
+.transcript .blank:has(+ .blank),
+.transcript :is(h1,h2,h3,pre,hr,.mdtable-wrap,blockquote) + .blank,
+.transcript .blank:has(+ :is(h1,h2,h3,pre,hr,.mdtable-wrap,blockquote)){display:none}
+.transcript .reason_hdr{margin:0 0 calc(var(--cfs) * 0.31); color:var(--dim); font-weight:600}
+.transcript .reason_body{margin:0 0 calc(var(--cfs) * 0.31); color:var(--dim); line-height:1.55}
+
+/* Chat bubbles. The renderer groups consecutive same-role blocks into one .turn, so a whole
+   answer - prose, drawers, code, tables - sits in ONE container rather than each line getting its
+   own box. Your turns are a right-aligned bubble; everything the model produced stays flush left
+   with no bubble at all, which is what makes the two sides readable at a glance.
+
+   margin-left:auto right-aligns a block with a max-width, so this needs no flex on .transcript -
+   the pane keeps its plain block flow and the scroll-stick maths (scrollHeight / clientHeight /
+   scrollTop) is untouched.
+
+   The cap used to be min(78%, 64ch). The 64ch term was the one actually binding - at the owner's
+   chat font that is ~430px, so a wide window still produced a narrow bubble (owner 2026-11-16:
+   "is there a reason why the width can't be wider?"). A prose measure in ch is the right instinct
+   for the ASSISTANT side, but that side has no cap at all, so the user side was the only one being
+   squeezed, and pasted terminal output is exactly the content that wants the full pane. Now a
+   percentage only: it still leaves a right-edge gutter so the bubble never touches the scrollbar,
+   and it scales with the window instead of with the font.
+
+   92% was too wide (owner photo 2026-11-16, red line drawn where the left edge should sit). The
+   mark solves to 67% against the measured geometry of that same window - content box 1329px, bubble
+   left edge wanted at 458px - so that is the value. Percentage, NOT min(%, ch): the ch term is what
+   made this un-widenable in the first place, and putting it back would reintroduce the bug while
+   looking like a reasonable measure. On a maximised 2082px window this is ~1370px, about 205 chars
+   at the 11px chat font - wide enough for the pasted terminal output that prompted the change.
+   One number to nudge if this is still not the look. */
+.transcript .turn{display:block}
+.transcript .turn.asst{margin:0 0 calc(var(--cfs) * 0.62)}
+/* width:fit-content makes the bubble SHRINK-WRAP: a block box fills its column whatever the
+   content is, so "its done" measured exactly the same 567px as a 400-word message (measured in
+   Chromium, 2026-11-16 - that is why every message looked like a full-width bar). With fit-content
+   the turn is only as wide as its widest child's max-content, still capped at 67%, so the bubble
+   grows leftward as the message gets longer and only then wraps. margin-left:auto keeps it pinned
+   right at every width.
+   The floor is the "YOU <date>" header, which is a child of the turn and therefore also sets a
+   minimum: a two-word message gets a bubble as wide as that timestamp line rather than as wide as
+   two words. That is deliberate - the header sits directly above the bubble and sharing a left edge
+   is what makes the pair look like one object. Excluding it would mean taking the header out of the
+   flow, which moves the bubble up into the previous turn's spacing. */
+ .transcript .turn.user{width:fit-content; margin:0 0 calc(var(--cfs) * 0.62) auto; max-width:67%;
+  box-sizing:border-box;overflow-wrap:anywhere;
+  background:color-mix(in srgb, var(--accent) 13%, var(--surface));
+  border:1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  border-radius:14px;padding:calc(var(--cfs) * 0.52) calc(var(--cfs) * 0.8)}
+.transcript .turn.user > *{margin:0}
+.transcript .turn.user .blank{display:block;margin:0}
+.copyPrompt{color:var(--accent);background:transparent;border:0;font-size:inherit;cursor:pointer;padding:2px 5px;margin-left:10px}
+.copyPrompt:hover{text-decoration:underline}
+.transcript .turn.user .user_hdr{background:none; border:0; padding:0; margin:0;
+  font-size:calc(var(--cfs) * 0.77); letter-spacing:.06em; text-transform:uppercase;
+  color:var(--dim); font-weight:700}
+.transcript .turn.user .body{color:var(--text)}
+/* A blank line between turns is spacing, and the renderer emits it OUTSIDE the bubbles, so it must
+   not pick up bubble chrome even if a future grouping change moves it inside. */
+.transcript .turn.user .blank{background:none; border:0; padding:0}
+
+/* ═══ chat multi-select ═══════════════════════════════════════════════ */
+.selbar{display:flex; align-items:center; gap:6px; padding:6px 10px;
+        border-bottom:1px solid var(--border); background:var(--surface2);
+        font-size:calc(var(--fs) * 11.5 / 13); color:var(--dim)}
+.selbar.hidden{display:none}
+.selbar button{border:1px solid var(--border); background:var(--surface);
+               border-radius:6px; padding:2px 8px; font-size:inherit; color:var(--text)}
+.selbar button:hover{border-color:var(--accent); color:var(--accent)}
+.chatrow.multi{background:color-mix(in srgb, var(--accent) 14%, transparent);
+               box-shadow:inset 0 0 0 1px var(--accent)}
+/* Dragging. Tk swaps to cursor="fleur" for the whole drag; here the row itself goes
+   translucent so the gap left behind shows where it will land, and the list keeps a
+   grabbing cursor even after the pointer leaves the row (the listener is on window). */
+.chatrow.dragging{opacity:.45; box-shadow:inset 0 0 0 1px var(--accent); background:var(--surface3)}
+.chatlist.dragging,.chatlist.dragging *{cursor:grabbing !important; user-select:none}
+
+/* Phase 1 desktop shell */
+:root{--dim:#a4afc2;--faint:#8591a7;--r:10px}
+html[data-theme=light]{--dim:#566174;--faint:#687486}
+html[data-theme=midnight]{--bg:#0a1020;--surface:#101a30;--surface2:#192540;--surface3:#253457;--border:#304261;--user:#192540;--asst:#101a30}
+html[data-theme=oled]{--bg:#000;--surface:#080808;--surface2:#131313;--surface3:#222;--border:#303030;--user:#171717;--asst:#080808}
+html[data-theme=nord]{--bg:#252c38;--surface:#2e3440;--surface2:#3b4252;--surface3:#434c5e;--border:#4c566a;--user:#3b4252;--asst:#2e3440;--text:#eceff4;--dim:#c1cbdd;--faint:#adb8cc;--success:#a3be8c;--warning:#ebcb8b;--danger:#e9959c}
+svg.ico{display:inline-block;vertical-align:middle;width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.dbtn,.dtext,.dline{display:inline-flex;align-items:center;gap:7px;min-width:0;font-size:max(11px,.92em)}
+.dbtn,.dtext{padding:6px 9px;background:var(--surface2);border:1px solid var(--border);border-radius:7px;white-space:nowrap}
+.dtext{border-color:transparent;background:transparent;color:var(--dim);padding:4px 5px}
+.dbtn:hover,.dtext:hover,.dbtn[aria-expanded=true],.dtext[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.topbar{gap:10px;padding:8px 13px;min-height:49px}
+#projectTrail{max-width:24%;font-weight:600;border-left:1px solid var(--border);padding-left:14px;color:var(--success)}
+#projectTrail span,#modelName,#t-model,#t-title,.dbtn .cut{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#t-title{font-size:1em;min-width:60px}
+#modelPick{max-width:27vw;font-weight:600}
+#modelPick svg:first-child{color:var(--accent)}
+.topbar .icon-btn{flex:none}
+.topbar .metrics{flex-wrap:nowrap;min-width:0}
+#deskStatus{background:var(--surface);border-top:1px solid var(--border);padding:6px 14px;display:flex;align-items:center;gap:9px;flex:none;min-height:36px;line-height:1.25;font-variant-numeric:tabular-nums;user-select:none}
+#deskStatus .pill{font-size:max(11px,.87em);padding:3px 9px}
+#deskStatus button{cursor:pointer}
+#t-model{max-width:36vw;min-width:82px;flex:0 1 auto}
+#t-ver{color:var(--dim)}
+#connection{color:var(--dim);flex:none}
+#connection.good{color:var(--success)}#connection.bad{color:var(--danger)}
+#jobs,#ctxBlock{border:0;background:transparent;color:var(--dim);padding:2px;white-space:nowrap}
+#jobs:hover,#ctxBlock:hover{color:var(--accent)}
+#ctxBlock .meter-track{width:clamp(44px,6vw,90px)}
+#ctxBlock span,.ctrl-label,.toggle{font-size:max(11px,.91em)}
+#ctxPercent{color:var(--text);font-weight:600}
+#ctx-t,#ctx-max{font-size:max(11px,.92em)}
+#jobs{display:flex;align-items:center;gap:6px}
+#jobs.active svg{color:var(--accent)}
+#navShortcuts{display:flex;gap:3px;padding:0 10px 8px;flex-wrap:wrap}
+#navShortcuts button{font-size:11px}
+#navShortcuts svg,.chat-acts .ico{width:13px;height:13px}
+.chatrow{display:flex;flex-direction:column;padding-block:5px 8px}
+.chatrow .ctitle{padding-right:0;order:1;min-width:0}
+.chatrow .cmeta{margin:0 0 3px;min-height:23px;overflow:hidden}
+.chatrow .chat-acts{top:5px;pointer-events:none;transition:none}
+.chatrow:is(:hover,:focus-within) .chat-acts{opacity:1;pointer-events:auto}
+.chatrow:is(:hover,:focus-within) .cmeta{padding-right:118px}
+.chatrow:is(:hover,:focus-within) .cmeta .tag{min-width:0}
+.chatrow:is(:hover,:focus-within) .cmeta .n{display:none}
+.chat-acts{background:var(--surface2);border-radius:6px}
+.chat-acts button{padding:2px;width:21px;height:22px}
+.chat-acts button.marked,.markStar{color:var(--warning)}
+.cmeta .ico{width:12px;height:12px}
+.chatrow.sel{box-shadow:inset 3px 0 var(--accent)}
+.ctitle{font-size:max(12px,.98em)}.cmeta{font-size:max(11px,.86em)}
+.transcript{line-height:1.6;scrollbar-width:thin}
+.composer{border-radius:12px;box-shadow:0 2px 10px #0000000d}
+.composer:focus-within{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 13%,transparent)}
+/* Keep the one-line height and padding defined with #text. */
+.composer-foot{gap:3px}
+.controls-inner{gap:8px}
+body.simple .controls-inner>.ctrl,body.simple #studioWrap:not(.on),body.simple #promptWrap{display:none}
+#advanced{font-size:11px}
+#permissions{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:6px 9px;border-top:1px solid var(--border);max-height:100px;overflow:auto}
+#permissions .dbtn{padding:5px 8px;gap:5px;font-size:max(11px,.9em)}
+#permissions .ico{width:14px;height:14px}
+#permissions .marks{display:flex;gap:3px}
+#permissions.folded{padding-block:2px}
+.dlamp{display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.marks .dlamp{width:6px;height:6px}
+.dalways{color:var(--success)!important}.dask{color:var(--warning)!important}.doff{color:var(--danger)!important}
+#deskMenu{position:fixed;z-index:26;max-width:calc(100vw - 16px);width:336px;max-height:min(74vh,620px);overflow:auto;background:var(--surface);border:1px solid var(--border);box-shadow:0 12px 38px #0005;border-radius:12px;padding:12px;scrollbar-width:thin}
+#deskMenu.wide{width:390px}
+#deskMenu .menuHead{display:flex;align-items:center;gap:8px;font-weight:600;padding:0 0 7px;overflow-wrap:anywhere}
+#deskMenu .menuHead button{margin-left:auto}
+#deskMenu .hint{font-size:max(11px,.9em);line-height:1.5;color:var(--dim);margin:5px 0 9px}
+#deskMenu .option{width:100%;margin-top:4px;white-space:normal;overflow-wrap:anywhere;text-align:left}
+#deskMenu .option.on{border-color:var(--accent);color:var(--accent)}
+#deskMenu .rowp{display:flex;align-items:center;gap:4px;border-top:1px solid var(--border);padding:7px 0;font-size:max(11px,.92em)}
+.rowp>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.rowp button{border:1px solid transparent;background:transparent;color:var(--dim);border-radius:5px;padding:4px 7px}
+.rowp button:hover{border-color:var(--border)}
+.rowp button.pick{border-color:currentColor;background:color-mix(in srgb,currentColor 9%,transparent);font-weight:600}
+.rowp button:disabled{opacity:.42;cursor:default}
+#deskMenu .rowp button svg{width:14px;height:14px}
+#deskMenu .swatch{border-radius:50%;width:22px;height:22px;border:2px solid var(--border)}
+#deskMenu .swatch:hover{outline:1px solid var(--text)}
+#deskMenu input[type=color]{background:none;border:0;width:33px;height:25px;cursor:pointer}
+#deskMenu input[type=search]{width:100%;margin-bottom:6px}
+.panel-head{gap:4px}.panel-head .dtext{padding:3px}
+.p-tab.pinned{box-shadow:inset 0 -2px var(--accent)}
+body.bigPanel #panel{flex-basis:min(65vw,960px);width:min(65vw,960px)}
+body.bigPanel{--overlay-width:min(65vw,960px)}
+body[data-detached] .shell>:not(#panel),body[data-detached] .topbar,body[data-detached] #deskStatus,body[data-detached] .panel-head button{display:none!important}
+body[data-detached] #panel{display:flex!important;flex:1;width:100%;max-width:100%}
+body[data-detached] .panel-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.focus .shell>:not(.main),body.focus .topbar>:not(#focusBtn):not(#t-title):not(.metrics):not(.spacer),body.focus #deskStatus,body.focus .controls,body.focus #permissions,body.focus .toolstrip{display:none!important}
+body.focus .main{width:100%;max-width:1050px;margin:auto}
+body.focus .topbar{padding-block:4px;min-height:38px}
+body[data-layout=Studio] .artifact{padding:8px}body[data-layout=Studio] .artifact iframe,body[data-layout=Studio] .art-bar{width:100%}
+body[data-layout=Studio] .lightbox img{max-width:98vw;max-height:96vh}
+#codeDiff{background:var(--surface);color:var(--text);width:min(960px,94vw);border-radius:10px;border:1px solid var(--border);max-height:85vh}
+#codeDiff::backdrop{background:#0009}#codeDiff pre{overflow:auto;max-height:68vh;font:13px/1.5 var(--mono)}
+.codeframe{position:relative;margin:8px 0 14px;min-width:0;max-width:100%}
+.codeframe .codehead{display:flex;align-items:center;gap:6px;background:var(--surface3);border:1px solid var(--border);border-radius:8px 8px 0 0;padding:4px 10px;min-height:33px;font:12px var(--sans);user-select:none}
+.codehead strong{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.codehead .lang{color:var(--dim);font-family:var(--mono)}
+.codeframe .codehead button{font-size:11px;padding:3px 5px}
+.transcript .codeframe pre.code_block{position:static;padding:10px 12px 10px var(--gutter);border-top:0;border-radius:0 0 8px 8px;margin:0;font-size:max(12px,.94em);line-height:1.55}
+.codeframe pre:before{content:attr(data-numbers);position:absolute;left:0;top:43px;text-align:right;color:var(--dim);width:calc(var(--gutter) - 12px);border-right:1px solid var(--border);padding-right:6px;box-sizing:border-box;user-select:none;pointer-events:none;white-space:pre}
+.transcript .codeframe .copy,.transcript .codeframe .view{position:absolute;top:5px;right:8px;padding:3px 6px;font:11px var(--sans)}
+.transcript .codeframe .view{right:71px}
+.codeframe .codehead{padding-right:76px}.codeframe:has(.view) .codehead{padding-right:132px}
+@media(max-width:1160px){.brand-name,#deskStatus .meter-track{display:none}#deskStatus{gap:6px;padding-inline:8px}#t-model{max-width:28vw}#layoutName{display:none}}
+@media(max-width:1000px){#deskStatus{flex-wrap:wrap;row-gap:4px}#t-model{max-width:44vw}#deskStatus .spacer{flex-basis:1px}.topbar{gap:6px}.topbar #t-status{max-width:18ch}.panel-head .ico{width:14px;height:14px}}
+@media(max-width:820px){#deskStatus .pill{padding:2px 5px}.topbar #t-status{max-width:13ch}.codehead .lang{display:none}#projectTrail{padding-left:6px}.topbar{padding-inline:7px}}
+body.tight:not([data-detached]) #panel:not(.hidden){position:absolute;right:0;top:0;bottom:0;z-index:6;max-width:90vw;box-shadow:-6px 0 20px #0003}
+body.tight:not([data-detached]) #panelSash:not(.hidden){
+ position:absolute;top:0;bottom:0;right:min(var(--overlay-width,var(--panel-w,380px)),90vw);
+ width:7px;margin:0 -7px 0 0;z-index:7;touch-action:none}
+body.leftInspect.tight:not([data-detached]) #panelSash:not(.hidden){
+ right:auto;left:min(var(--overlay-width,var(--panel-w,380px)),90vw);margin:0 0 0 -7px}
+.shell{position:relative}
+body.leftInspect:not(.tight) .shell>.main{order:3}
+body.leftInspect:not(.tight) #panel{order:1;border-right:1px solid var(--border)}
+body.leftInspect:not(.tight) #panelSash{order:2}
+body.leftInspect.tight:not([data-detached]) #panel:not(.hidden){right:auto;left:0}
+#connection{cursor:pointer;border:0;background:none;padding:0;font:inherit}
+#connection:hover{text-decoration:underline}
+#aboutDesk{width:min(680px,94vw);height:auto;max-height:90vh}
+#aboutDesk section{overflow:auto}
+#aboutDesk pre{max-height:27vh;overflow:auto;font-size:12px}
+#aboutDesk small{margin:6px 0 12px;user-select:text}
+#aboutDesk summary{cursor:pointer;color:var(--accent)}
+#deskStatus #t-ver:hover{border-color:var(--accent)}
+#wsDesk{width:min(735px,95vw);height:min(650px,92vh)}
+#wsDesk section{flex:1}
+#wsDesk article{padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--surface);margin:12px 0;overflow-wrap:anywhere}
+#wsDesk article small{margin-top:5px}
+#wsDesk progress{display:block;width:100%;accent-color:var(--accent);height:9px;margin:10px 0}
+#wsDesk #wsNote{padding:8px 18px;color:var(--dim);font-size:13px}
+#wsDesk #wsNote:empty{display:none}
+#wsDesk .hrow{margin-bottom:8px}
+body.slim .sidebar:not(.collapsed){position:absolute;top:0;bottom:0;left:0;z-index:7;box-shadow:5px 0 20px #0004}
+body.slim #sash{display:none}
+@media(max-height:620px){.composer-wrap{padding-block:3px}#permissions{max-height:68px}.controls{padding-bottom:4px}.topbar{padding-block:5px;min-height:41px}}
+
+.hub{width:min(1060px,96vw);height:min(760px,93vh);max-width:none;max-height:none;padding:0;overflow:hidden;border:1px solid var(--border);border-radius:16px;background:var(--bg);color:var(--text);box-shadow:0 24px 80px #0006;font:14px/1.45 var(--sans)}
+#memoryOpen{font:inherit;font-size:12px;flex:1;min-width:max-content;justify-content:center;white-space:nowrap;padding:7px 6px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:8px;cursor:pointer}
+#memoryOpen:hover{border-color:var(--accent)}
+#memoryManager header select{width:auto;max-width:min(45vw,300px);margin:0}
+#memoryManager main{grid-template-columns:178px minmax(0,1fr)}
+#memoryManager aside button{text-align:left;font-size:13px;padding:10px 12px}
+#memoryManager aside small{margin:20px 10px 3px;font-size:10px;letter-spacing:.1em}
+#memoryManager .mCard{border:1px solid var(--border);border-radius:11px;background:var(--surface);padding:13px 15px;margin:10px 0;min-width:0;overflow-wrap:anywhere}
+#memoryManager .mCard small{margin:5px 0}
+#memoryManager .mCard b{overflow-wrap:anywhere}
+#memoryManager .mCard button{font-size:12px}
+#memoryManager .mCard h3{margin:0 0 8px}
+#memoryManager .mMeter{margin-top:10px;height:5px;background:var(--surface3);border-radius:4px;overflow:hidden}
+#memoryManager .mMeter i{display:block;height:100%;background:var(--accent)}
+#memoryManager .mMeter.warn i{background:#df943a}
+#memoryManager .mGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:9px;margin-bottom:14px}
+#memoryManager .mGrid div{border:1px solid var(--border);background:var(--surface);border-radius:11px;padding:12px}
+#memoryManager .mGrid strong{font-size:22px;display:block;line-height:1.5}
+#memoryManager pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.55 var(--mono,monospace);max-height:42vh;overflow:auto;user-select:text;margin-bottom:12px}
+#memoryManager summary{cursor:pointer;overflow-wrap:anywhere}
+#memoryManager pre .minus{color:var(--danger)}
+#memoryManager pre .plus{color:var(--success)}
+#memoryManager .mCheck{display:flex;align-items:center;gap:9px;margin:9px 0;text-transform:none;letter-spacing:normal;font-size:13px;color:var(--text)}
+#memoryManager input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--accent);flex:none}
+#memoryManager label{letter-spacing:normal;text-transform:none}
+#memoryManager .pair>*{min-width:0}
+#memoryManager input,#memoryManager textarea,#memoryManager select{min-width:0;max-width:100%;font-size:13px}
+#memoryManager textarea{resize:vertical;font:13px/1.55 var(--mono,monospace)}
+#mNotice{border-top:1px solid var(--border);padding:9px 17px;font-size:12px;background:var(--surface2);overflow-wrap:anywhere}
+#mNotice.bad{color:var(--danger)}
+#memoryManager .mCaption{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--accent);margin-bottom:5px;font-weight:600}
+@media(max-width:760px){#memoryManager main{display:flex;flex-direction:column}#memoryManager aside{display:flex;flex:none;gap:5px;overflow:auto;padding:5px 10px;border-bottom:1px solid var(--border)}#memoryManager aside button{width:auto;white-space:nowrap}#memoryManager aside small,#memoryManager header .opt{display:none}#memoryManager section{padding:12px}#memoryManager .pair{grid-template-columns:minmax(0,1fr)}#memoryManager header{padding:10px;gap:6px}}
+.labLinks{display:flex;gap:5px;margin:0 10px 8px;flex-wrap:wrap}
+.labLinks #hubOpen,.labLinks #labOpen{margin:0;flex:1;white-space:nowrap;justify-content:center;padding:7px 6px;font-size:12px;min-width:max-content}
+#labOpen{border-radius:8px;color:var(--text);background:var(--surface2);border:1px solid var(--border);cursor:pointer}
+#labOpen:hover,#labSignal:hover{border-color:var(--accent);color:var(--accent)}
+#labSignal{max-width:95%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font:12px var(--sans);background:none;color:var(--accent);border:0;cursor:pointer;padding:4px 2px}
+#modelLab aside small{margin:25px 10px 4px}
+#modelLab aside b{color:var(--accent);margin-left:10px}
+#modelLab .labBox{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px;margin:12px 0;overflow-wrap:anywhere;min-width:0}
+#modelLab .cards .labBox,#modelLab .cards label{margin:0}
+#modelLab .hrow{margin-top:10px}
+#modelLab .hrow select{width:auto;max-width:100%}
+#modelLab .grow select{width:100%}
+#modelLab .labModel:not([hidden]){display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border);padding:9px 0;overflow-wrap:anywhere}
+#modelLab summary{cursor:pointer}
+#modelLab label{min-width:0;text-transform:none}
+#modelLab #labNote{padding:10px 18px;font-size:12px;background:var(--surface2);overflow-wrap:anywhere}
+@media(max-width:760px){#modelLab main{grid-template-columns:135px minmax(0,1fr)}#modelLab .pair,#modelLab .cards{grid-template-columns:minmax(0,1fr)}}
+.hub::backdrop{background:#04081199}
+.hub[open]{display:flex;flex-direction:column}
+.hub header,.hub .hrow{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.hub header{padding:14px 18px;border-bottom:1px solid var(--border);background:var(--surface)}
+.hub header strong{font-size:17px}
+.hub .grow{flex:1;min-width:0}
+.hub main{display:grid;grid-template-columns:clamp(176px,22%,235px) 1fr;min-height:0;flex:1}
+.hub aside{background:var(--surface);border-right:1px solid var(--border);padding:14px 10px;overflow:auto}
+.hub section{padding:18px 22px;overflow:auto;min-width:0}
+.hub h2,.hub h3,.hub p{margin:0 0 10px;overflow-wrap:anywhere}
+.hub h2{font-size:21px}.hub h3{font-size:14px;margin-top:16px}
+.hub small,.hub p,.hub label,.hub time{font-size:12px;color:var(--dim)}
+.hub small{display:block;overflow-wrap:anywhere}
+.hub button,#hubOpen{display:inline-flex;gap:7px;align-items:center;border:1px solid var(--border);border-radius:8px;font:inherit;font-size:13px;color:var(--text);background:var(--surface2);padding:7px 11px;cursor:pointer;text-align:left;overflow-wrap:anywhere}
+.hub button:hover,#hubOpen:hover{background:var(--surface3);border-color:var(--accent)}
+.hub button:disabled{opacity:.5;cursor:default}
+.hub button.active,.hub .primary,#hubOpen{background:color-mix(in srgb,var(--accent) 13%,var(--surface));border-color:color-mix(in srgb,var(--accent) 45%,var(--border));color:var(--accent);font-weight:600}
+#hubOpen{margin:0 10px 8px;justify-content:center}
+.hub aside button,.hub .entry{display:block;width:100%;border:1px solid transparent;background:transparent;margin:3px 0}
+.hub aside button small{font-weight:400;margin-top:4px}
+.hub .cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}
+.hub .cards button{display:block;padding:13px;background:var(--surface)}
+.hub .cards strong{font-size:19px;display:block;margin-top:4px}
+.hub nav{display:flex;gap:3px;flex-wrap:wrap;padding-bottom:10px;margin-bottom:15px;border-bottom:1px solid var(--border)}
+.hub nav button{padding:6px 9px;border-color:transparent;background:transparent}
+.hub .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.hub input,.hub textarea,.hub select{display:block;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:7px;font:14px/1.45 var(--sans);padding:8px 10px;width:100%;min-width:0;box-sizing:border-box}
+.hub label{display:block;margin-bottom:8px}.hub label>*{margin-top:4px}
+.hub textarea,.hub pre{font:13px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.hub pre{padding:12px;background:var(--surface);border-radius:8px;user-select:text}
+.hub textarea{resize:vertical}.hub .task select{width:100px}
+.hub .task{margin:8px 0}.hub .task.done input{text-decoration:line-through;color:var(--dim)}
+.hub #projectDrop{padding:15px 10px;border:1px dashed var(--border);text-align:center;margin-top:14px;border-radius:9px;font-size:12px;color:var(--dim)}
+.hub #projectDrop.over{border-color:var(--accent);color:var(--accent)}
+.hub #projectDrop>*{pointer-events:none}
+.hub #hubNote{padding:9px 16px;background:var(--surface2);font-size:13px;overflow-wrap:anywhere}
+.hub #hubNote:empty{display:none}
+.hub #hubNote.bad{color:var(--danger)}
+.hub mark{color:var(--text);background:color-mix(in srgb,var(--accent) 28%,transparent)}
+@media(max-width:860px){.hub section{padding:12px}.hub nav button{padding:5px}.hub .cards button{padding:8px}.hub main{grid-template-columns:164px 1fr}}
+#flowOpen{margin:0 10px 7px;font-size:12px;justify-content:center;display:flex;gap:8px}
+.pdRow{display:flex;flex-wrap:wrap;gap:4px;margin:0 10px 7px}
+.pdRow #flowOpen,#pdOpen{flex:1;display:flex;align-items:center;justify-content:center;gap:4px;margin:0;padding:5px;font-size:12px}
+#productivityDesk .pdSearch{position:relative;margin:16px 0 4px}
+#productivityDesk .pdSearch svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--dim);pointer-events:none}
+#productivityDesk .pdSearch input{padding-left:38px}
+#productivityDesk .pdHeading{margin-bottom:10px}
+#productivityDesk .pdHeading h2{margin:0}
+#productivityDesk .pdHeading button{background:var(--accent);color:var(--bg);font-weight:650}
+#productivityDesk .pdEmpty{padding:28px 16px;border:1px dashed var(--border);border-radius:12px;text-align:center;line-height:1.7}
+#pdQueue:not(:empty){color:var(--dim);font-weight:600}
+#replyAlert,#titleTip{position:fixed;z-index:1200;color:var(--text);background:var(--surface);border:1px solid var(--accent);box-shadow:0 5px 24px #0004;border-radius:10px;padding:10px 14px;overflow-wrap:anywhere}
+#replyAlert{right:18px;top:62px;display:flex;align-items:center;gap:10px;max-width:min(470px,90vw)}
+#replyAlert strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#replyAlert button{flex:none}
+#replyAlert[hidden],#titleTip[hidden]{display:none}
+#titleTip{pointer-events:none;max-width:min(420px,80vw);font-size:13px;max-height:45vh;overflow:hidden}
+#pdBadge:not(:empty){color:var(--accent);font-weight:600}
+#productivityDesk main{grid-template-columns:clamp(155px,21%,215px) minmax(0,1fr)}
+#productivityDesk article{border:1px solid var(--border);background:var(--surface);padding:12px;border-radius:10px;margin:10px 0;overflow-wrap:anywhere}
+#productivityDesk article pre{background:var(--surface2);max-height:220px;overflow:auto}
+#productivityDesk .hrow{margin:8px 0}
+#productivityDesk .entry{text-align:left;overflow-wrap:anywhere;white-space:normal;padding:9px}
+#productivityDesk .entry small{margin:4px 0}
+#productivityDesk .entry kbd{float:right;color:var(--dim)}
+#productivityDesk input[type=checkbox]{width:auto}
+#productivityDesk button{overflow-wrap:anywhere}
+#productivityDesk .pdList{margin:12px 0}
+#pdNotice:not(:empty){padding:10px 16px;color:var(--accent);font-size:13px;background:var(--surface);overflow-wrap:anywhere}
+.codeframe .codehead{flex-wrap:wrap}
+.codeframe pre:before{top:var(--lineTop,43px)}
+#flowBadge:not(:empty){color:var(--accent);font-weight:600}
+#flows #flowBar{padding:10px 16px;margin:0}
+#flows #flowPage{flex:1;overflow:auto;padding:18px 24px}
+#flows .flowCard{background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:14px;margin:10px 0;overflow-wrap:anywhere}
+#flows .flowCard small{margin:6px 0}
+#flows .flowCard input:not([type=checkbox]){margin:6px 0;background:var(--bg)}
+#flows .flowCard select{background:var(--bg)}
+#flows summary{cursor:pointer;color:var(--accent);padding:6px 0}
+#flows pre{background:var(--bg);max-height:360px;overflow:auto}
+#flows .wfDeps{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:8px}
+#flows .wfDeps label{display:flex;gap:5px;align-items:center;margin:0;cursor:pointer;color:var(--text)}
+#flows .wfDeps input{margin:0;width:15px;height:15px;accent-color:var(--accent)}
+#flows .wfLimits{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}
+#flows .wfState{font-size:12px;border-radius:12px;padding:3px 10px;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--bg))}
+#flows .wfState[data-state=Done]{color:light-dark(#13704b,#78d9ac);background:#349a7126}
+#flows .wfState:is([data-state=Failed],[data-state=Blocked]),#flows .wfWarn{color:var(--warning)}
+#flows progress{width:100%;height:10px;accent-color:var(--accent)}
+#flows #flowStatus{padding:10px 18px;font-size:12px;background:var(--surface2);overflow-wrap:anywhere}
+#flows #flowProject{max-width:32%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#historyTools{display:flex;flex-wrap:wrap;gap:5px;padding:0 10px 7px}
+#historyTools button{flex:1;font-size:12px;justify-content:center}
+#historyTools .hasPending{color:var(--warning);border-color:var(--warning)}
+#historyDialog{width:min(750px,95vw);height:min(680px,90vh)}
+#historyBox{overflow:auto;padding:18px 22px}
+#historyBox pre,#snapPreview pre{max-height:240px;overflow:auto;user-select:text}
+#historyBox .recoveryItem,.hub .snapshotTop,.hub .working{border:1px solid var(--border);background:var(--surface);padding:12px 14px;margin-bottom:12px;border-radius:10px}
+.hub .working,.hub .version.verified{border-color:var(--success);background:color-mix(in srgb,var(--success) 6%,var(--surface))}
+.hub .working strong,.hub .working small:first-child,.hub .verified b{color:var(--success)}
+.hub .version{display:flex;gap:8px;align-items:center;flex-wrap:wrap;overflow-wrap:anywhere;padding:12px 10px;border-left:2px solid var(--border);border-bottom:1px solid var(--border)}
+.hub .version .grow{flex:1 1 200px}
+.hub .version .sourceChat{color:var(--accent);padding:2px 0;border:0;background:none;font-size:12px}
+.hub .snapshotFiles{max-height:240px;overflow:auto;padding:4px 0}
+.hub .change{padding:3px 6px;border-bottom:1px solid var(--border)}
+.hub .change button{padding:3px;background:none;border-color:transparent;font-family:var(--mono);font-size:12px}
+.hub .change input{width:16px;accent-color:var(--accent)}
+.hub #snapDiff{margin-top:12px}
+.hub .version button{font-size:12px;padding:5px 8px}
+.hub .snapshotTop small{margin-top:5px}
+.hub nav{gap:1px}.hub nav button{padding:6px 8px}
+
+dialog.hub{box-sizing:border-box;container-type:inline-size;max-width:98vw;max-height:97vh;
+ min-width:min(450px,96vw);min-height:min(330px,93vh)}
+dialog.hub .sizeGrip{position:absolute;bottom:0;right:0;width:18px;height:18px;
+ cursor:nwse-resize;touch-action:none;z-index:4;background:linear-gradient(135deg,transparent 40%,var(--dim) 41% 47%,transparent 48% 57%,var(--dim) 58% 65%,transparent 66%)}
+dialog.hub .sizeGrip:hover,dialog.hub .sizeGrip:focus-visible{background-color:var(--accent);outline:0}
+dialog.hub[open]:has(.sizeGrip:active){user-select:none}
+@container (max-width:760px){
+ dialog.hub main{display:flex!important;flex-direction:column;min-width:0}
+ #flows #flowBar{flex:none;flex-wrap:nowrap;overflow-x:auto;white-space:nowrap}
+ #hub #hubFind{min-width:140px}
+ #hub #hubList{display:flex;gap:4px}
+ #hub #projectDrop,#hub aside h3{display:none}
+ dialog.hub main>aside{display:flex!important;flex:none;gap:5px;overflow:auto;padding:6px 10px;max-height:94px;align-items:center}
+ dialog.hub main>aside button{flex:none;width:auto!important;white-space:nowrap}
+ dialog.hub main>aside small,#memoryManager header .opt{display:none}
+ dialog.hub section{padding:12px;flex:1;min-height:0}
+ dialog.hub :is(.cards,.pair){grid-template-columns:minmax(0,1fr)!important}
+ dialog.hub header{padding:10px;gap:6px}
+}
+dialog.wfApproval{color-scheme:dark;color:#eef1f6;background:#191e27;border:1px solid #da6568;border-radius:15px;padding:0;width:min(540px,92vw);max-height:90vh;box-shadow:0 18px 60px #0008;font:14px/1.5 var(--sans)}
+.wfApproval[open]{display:flex;flex-direction:column}
+.wfApproval::backdrop{background:#080a10aa}
+.wfApproval header,.wfApproval section,.wfApproval footer{padding:16px 20px}
+.wfApproval header{border-bottom:1px solid #373e49}
+.wfApproval header small{font-size:11px;letter-spacing:.1em;color:#ffa6a6}
+.wfApproval h2{margin:3px 0 0;font-size:19px}
+.wfApproval section{overflow:auto;overflow-wrap:anywhere}
+.wfApproval article{border:1px solid #394150;background:#232a36;padding:12px;margin-top:10px;border-radius:10px}
+.wfApproval article div,.wfApproval footer{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.wfApproval article span{color:#b5d6ff;font-size:12px}
+.wfApproval p{white-space:pre-wrap;margin:5px 0;color:#bac5d5}
+.wfApproval .goal{color:#fff;padding-top:8px}
+.wfApproval footer{border-top:1px solid #373e49;justify-content:flex-end}
+.wfApproval footer .btn{color:#fff;background:#303847;border:1px solid #505969}
+.wfApproval footer .primary{background:#345fc2;border-color:#5a85ef}
+.wfApproval footer button:hover{filter:brightness(1.2)}
+#flows label:has(.wfAvailability){min-width:0;max-width:100%}
+#flows .wfAvailability{color:var(--accent);white-space:normal;overflow-wrap:anywhere}
+#flows .wfModelName{display:none;overflow-wrap:anywhere}
+#flows label:focus-within .wfModelName,#flows label:hover .wfModelName{display:block}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <!-- ☰ mirrors deskpilot.py:10120 - the same control, leftmost, same tooltip job. -->
+  <button class="icon-btn" id="sideBtn" title="Show / hide the chat list">☰</button>
+  <div class="brand"><span class="brand-mark">DP</span><span class="brand-name">DeskPilot</span></div>
+  <div id="projectTrail" class="dline hidden"><span id="t-proj"></span><span style="color:var(--dim)">/</span></div>
+  <span id="t-title">DeskPilot</span>
+  <div class="spacer"></div>
+  <div class="metrics"><span id="t-status" class="pill"></span></div>
+  <button class="dbtn" id="modelPick" title="Select model"></button>
+  <button class="dbtn" id="layoutBtn" title="Workspace layout"></button>
+  <button class="icon-btn" id="focusBtn" title="Fullscreen focus (F11)"></button>
+  <button class="icon-btn" id="themeBtn" title="Appearance and tool display"></button>
+  <button class="icon-btn" id="panelBtn" title="Inspector: files this conversation changed">⊟</button>
+</header>
+
+<div class="shell">
+  <aside class="sidebar">
+    <div class="side-head">
+      <input class="filter" id="search" placeholder="Filter chats…" autocomplete="off">
+      <button class="newchat" id="new" title="New chat (Ctrl+N)">+</button>
+    </div>
+    <div id="hitnote" class="hitnote hidden"></div>
+    <div id="selbar" class="selbar hidden"><span id="selcount"></span><button id="selDel">Delete</button><button id="selUp">↑</button><button id="selDown">↓</button></div>
+    <div id="hits" class="hidden"></div>
+    <!-- The grouping control sits with the list it re-orders, not in the top bar: it is a
+         view setting for this pane. Hidden when no chat has a project (see paintGroupBtn). -->
+    <div class="labLinks"><button id="hubOpen">Projects</button><button id="memoryOpen" title="Memory Manager">Memory</button><button id="labOpen" title="Routing, preferences, performance and benchmarks">Model Lab</button></div>
+    <div class="pdRow"><button class="dbtn" id="flowOpen" title="Build and monitor agent workflows">Workflows<span id="flowBadge"></span></button><button class="dbtn" id="pdOpen">Productivity<span id="pdBadge"></span><span id="pdQueue"></span></button></div>
+    <div id="historyTools"><button class="dbtn" id="branchOpen" title="Branch this conversation from a previous message">Branch</button><button class="dbtn" id="recoveryOpen">Recovery</button></div>
+    <div id="navShortcuts"><button class="dtext" id="pins" title="Pinned chats"></button><button class="dtext" id="stars" title="Favorites"></button><button class="dtext" id="recent" title="Recent projects"></button></div>
+    <button class="groupbtn hidden" id="navReset"></button>
+    <button class="groupbtn hidden" id="groupBtn" title="Group the chat list by project">Group by project</button>
+    <div class="chatlist" id="chats"></div>
+  </aside>
+
+  <!-- Sash: the web equivalent of Tk's ttk.Panedwindow divider. -->
+  <div class="sash" id="sash" title="Drag to resize the chat list"></div>
+  <main class="main">
+    <div class="transcript-wrap">
+      <div class="transcript" id="transcript"></div>
+      <div class="modal-scrim hidden" id="modal">
+        <div class="modal">
+          <div class="modal-head">
+            <span class="modal-icon" id="m-icon">!</span>
+            <span class="modal-title" id="m-title"></span>
+          </div>
+          <p class="modal-sub" id="m-msg"></p>
+          <div class="preview hidden" id="m-preview"></div>
+          <input id="m-input" class="hidden" autocomplete="off">
+          <div class="modal-actions" id="m-btns"></div>
+        </div>
+      </div>
+      <div class="lightbox hidden" id="lightbox">
+        <img id="lb-img" alt="image">
+        <span class="lb-hint">click outside, or press Esc, to close</span>
+      </div>
+      <div class="artifact hidden" id="artifact">
+        <div class="art-bar">
+          <span class="art-title" id="artTitle"></span>
+          <span>sandboxed: no network, no access to DeskPilot</span>
+        </div>
+        <iframe id="artFrame" sandbox="allow-scripts" title="artifact"></iframe>
+      </div>
+    </div>
+
+    <div class="composer-wrap">
+      <div class="composer-inner">
+        <div class="chips hidden" id="qchips"></div>
+        <div class="chips hidden" id="editbar"></div>
+        <button type="button" id="recoverDraft" class="p-btn hidden">Restore unsent draft</button>
+        <div class="tools-off-bar hidden" id="toolsOffBar" role="status">
+          <span>All tools are off, so the assistant can only talk.</span>
+          <button class="p-btn" id="toolsOnBtn">Restore previous permissions</button>
+        </div>
+        <div class="chips hidden" id="chips"></div>
+        <button id="labSignal" hidden></button>
+        <div class="composer">
+          <div class="grip" id="grip" title="Drag to resize"></div>
+          <textarea id="text" rows="1"
+                    placeholder="Message DeskPilot… (Enter to send, Shift+Enter for a new line)"></textarea>
+          <div class="composer-foot">
+            <button class="icon-action" id="attach" title="Attach files">📎</button>
+            <button class="icon-action" id="edit" title="Edit and resend your last message">&#9998;</button>
+            <button class="icon-action" id="mic" title="Dictate">🎤</button>
+            <button class="icon-action" id="tts" title="Read aloud">🔊</button>
+            <div class="send-spacer"></div>
+            <button class="stop hidden" id="stop">Stop</button>
+            <button class="send" id="send">Send</button>
+          </div>
+
+          <div id="permissions" class="hidden"></div>
+          <div class="toolstrip">
+            <div class="tb-head">
+              <span class="tb-title" id="toolsFold" role="button" tabindex="0"
+                    title="Hide or show the tools">Tools <span class="tb-fold" id="toolsFoldArw">▾</span></span>
+              <div class="tb-key">
+                <span><i class="keydot" style="background:var(--success)"></i>allow</span>
+                <span><i class="keydot" style="background:var(--warning)"></i>ask</span>
+                <span><i class="keydot" style="background:var(--danger)"></i>off</span>
+              </div>
+              
+            </div>
+            <div class="tb-grid" id="tools"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="controls-inner">
+        <div class="ctrl"><span class="ctrl-label">Thinking</span>
+          <select class="select" id="thinking" title="Thinking level">
+            <option value="none">off</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+          </select>
+        </div>
+        <div class="ctrl"><span class="ctrl-label">Temp</span>
+          <select class="select" id="temp" title="Temperature">
+            <option value="">server</option><option value="0.0">0.0</option><option value="0.1">0.1</option><option value="0.2">0.2</option><option value="0.3">0.3</option><option value="0.4">0.4</option><option value="0.5">0.5</option><option value="0.6">0.6</option><option value="0.7">0.7</option><option value="0.8">0.8</option><option value="0.9">0.9</option><option value="1.0">1.0</option><option value="1.1">1.1</option><option value="1.2">1.2</option><option value="1.3">1.3</option><option value="1.4">1.4</option><option value="1.5">1.5</option><option value="1.6">1.6</option><option value="1.7">1.7</option><option value="1.8">1.8</option><option value="1.9">1.9</option><option value="2.0">2.0</option>
+          </select>
+        </div>
+        <label class="toggle" id="studioWrap" title="Studio mode: off / full / pure">
+          <input type="checkbox" id="studioBox"><span id="studioLbl">Studio</span>
+        </label>
+        <label class="toggle" id="planWrap"
+               title="Plan mode: the assistant may read, research and draft a plan, but every tool that would change something is refused until you approve it">
+          <input type="checkbox" id="planBox"><span>Plan</span>
+        </label>
+        <label class="toggle" id="promptWrap" title="Toggle the custom system prompt (persona) injection">
+          <input type="checkbox" id="promptBox"><span>Prompt</span>
+        </label>
+        <label class="toggle" id="toolsOffWrap"
+               title="Turn every tool off at once; unchecking restores each tool's previous permission">
+          <input type="checkbox" id="toolsOffBox"><span>Tools off</span>
+        </label>
+        <div class="ctrl-spacer"></div>
+        <button class="dtext" id="advanced" title="Thinking, temperature, Studio and prompt"></button>
+        <button class="icon-btn" id="settings" title="Settings">⚙</button>
+      </div>
+    </div>
+  </main>
+  <!-- The inspector's sash sits OUTSIDE the panel so collapsing hides both together, exactly
+       like the sidebar's. -->
+  <div class="sash panel-sash hidden" id="panelSash" title="Drag to resize the inspector"></div>
+  <aside class="panel hidden" id="panel">
+    <div class="panel-head">
+      <span class="panel-title">Inspector</span>
+      <button class="dtext" id="tabOptions" title="Organize and pin inspector tabs"></button>
+      <button class="dtext" id="panelWide" title="Expand or restore inspector"></button>
+      <button class="dtext" id="popPanel" title="Detach inspector tab"></button>
+      <button class="panel-close" id="panelClose" title="Hide the inspector">&times;</button>
+    </div>
+    <div class="panel-tabs" id="panelTabs">
+      <button class="p-tab" data-tab="files" title="Files: what this conversation changed">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+             stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>
+        <span>Files</span></button>
+      <button class="p-tab" data-tab="plan" title="Plan: the steps, and how far along they are">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+             stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h9"/><path d="M9 12h9"/><path d="M9 20h9"/><path d="M4 4l1.5 1.5L8 3"/><path d="M4 12l1.5 1.5L8 11"/><path d="M4 20l1.5 1.5L8 19"/></svg>
+        <span>Plan</span><span class="p-count hidden" id="cPlan"></span></button>
+      <button class="p-tab" data-tab="agents"
+             title="Subagents: read-only research the assistant delegated, and what each one reported">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+             stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9.5" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9"/></svg>
+        <span>Agents</span><span class="p-count hidden" id="cAgents"></span></button>
+      <button class="p-tab" data-tab="shell"
+              title="Activity: what is running now, background commands too, and everything the assistant did before">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+             stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2 6 4-14 2 8h6"/></svg>
+        <span>Activity</span><span class="p-count hidden" id="cShell"></span></button>
+      <button class="p-tab" data-tab="context" title="Context: what the next request costs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+             stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18"/><path d="M12 8v4l3 2"/></svg>
+        <span>Context</span></button>
+    </div>
+    <div class="panel-body" id="panelBody"></div>
+    <div class="panel-foot">
+      <button class="p-btn warn" id="revertBtn" title="Undo the most recent tool turn's file changes">&#8634; Revert turn</button>
+      <span class="p-note" id="revertNote"></span>
+    </div>
+  </aside>
+</div>
+
+<footer id="deskStatus">
+  <button id="connection" class="dline" title="Open connection and resource monitor"><i class="dlamp"></i><span id="endpoint">Checking</span></button>
+  <span id="t-model" class="pill model"></span><span id="t-tps" class="pill"></span><span id="t-ttft" class="pill"></span>
+  <span class="spacer"></span><button id="jobs"></button>
+  <button class="meter-block" id="ctxBlock" title="Context used"><span class="ctrl-label">Context</span>
+    <span class="meter"><span class="meter-track" style="display:block"><span class="meter-fill" style="display:block" id="ctxFill"></span></span></span>
+    <span id="ctxPercent"></span><span class="meter-pct" id="ctx-t"></span><span class="meter-max" id="ctx-max"></span>
+  </button><button id="t-ver" class="pill ver" title="About DeskPilot · Updates and diagnostics" aria-label="About DeskPilot, updates and diagnostics"></button>
+</footer>
+<dialog class="hub" id="historyDialog" aria-labelledby="historyHeading"><header><strong class="grow" id="historyHeading"></strong><button id="historyClose">Close</button></header><section id="historyBox"></section></dialog>
+<dialog id="memoryManager" class="hub" aria-label="Memory Manager">
+<header><strong class="grow">Memory<span class="opt"> Manager</span></strong><select id="mScope" aria-label="Project scope"></select><button id="mRefresh" title="Refresh from disk" aria-label="Refresh">↻</button><button id="mClose">Close</button></header>
+<main><aside id="mNav"></aside><section id="mPage"></section></main><div id="mNotice" role="status"></div>
+</dialog>
+<dialog id="flows" class="hub" aria-label="Agent workflows">
+<header><strong class="grow">Agent workflows</strong><small id="flowProject"></small><button id="flowAgents">Open Agents</button><button id="flowClose">Close</button></header>
+<nav id="flowBar"></nav><section id="flowPage"></section><div id="flowStatus" role="status"></div>
+</dialog>
+<dialog id="modelLab" class="hub" aria-label="Model Lab">
+<header><strong class="grow">Model Lab</strong><button id="labRefresh">Refresh</button><button id="labClose">Close</button></header>
+<main><aside id="labNav"></aside><section id="labBody"></section></main><div id="labNote" role="status"></div>
+</dialog>
+<dialog id="hub" class="hub" aria-label="Projects">
+ <header><strong class="grow">Projects</strong><button id="hubImport">Import folder</button><button class="primary" id="hubNew">+ New project</button><button id="hubClose" aria-label="Close projects">Close</button></header>
+ <main><aside><input type="search" id="hubFind" placeholder="Find project" aria-label="Find project"><h3>Recent projects</h3><div id="hubList"></div><div id="projectDrop">Drop a project folder here</div></aside>
+ <section id="hubPage"></section></main><div id="hubNote" role="status"></div>
+</dialog>
+<div id="deskMenu" class="hidden"></div>
+<dialog id="codeDiff"><button class="dtext" style="float:right" id="diffClose">Close</button><strong id="diffTitle"></strong><pre class="p-diff" id="diffSource"></pre></dialog>
+<div id="toast"></div>
+
+<script>
