@@ -6,6 +6,8 @@
 
 ![DeskPilot 1.2.207 with file permissions and the Context inspector open](assets/DeskPilot.jpg)
 
+![DeskPilot 1.2.207 settings window](assets/DeskPilot-Settings.jpg)
+
 ## Agents and code review
 
 - **Agent teams** — Assign tasks to named agents, select models by role and run independent jobs in parallel.
