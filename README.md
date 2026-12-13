@@ -101,7 +101,9 @@ Set individual tool permissions to **Allow**, **Ask** or **Off**. Available tool
 
 ## Setup and data
 
-Download the [Windows installer or Linux ZIP](https://github.com/shuhdonk/DeskPilot/releases/latest). In **Settings → Models**, enter your API base URL and key if required, test the connection and select a model. Choose a tool-capable model for agent work.
+Download the Windows installer or Linux ZIP. In **Settings → Models**, enter your API base URL and key if required, test the connection and select a model. Choose a tool-capable model for agent work.
+
+[Download DeskPilot](https://github.com/shuhdonk/DeskPilot/releases/latest) · [Windows Installation Instructions](INSTALL_WINDOWS.md) · [Linux Installation Instructions](INSTALL_LINUX.md)
 
 <details>
 <summary>Settings screenshot · 1.2.207</summary>
