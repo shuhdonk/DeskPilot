@@ -19,6 +19,8 @@ side by side without sharing an instance lock or a settings file.
 from __future__ import annotations
 
 import json
+import hashlib
+import tempfile
 import os
 import sys
 import threading
@@ -1345,6 +1347,73 @@ class Api(EditClipboard):
                 "blocks": blocks, "unknown": unknown,
                 "cap": int(getattr(app, "CUSTOM_PROMPT_MAX", 0) or 0),
                 "size": len(text)}
+
+    def prompt_reset(self, which: str, baseline: str, persona: str,
+                     enabled: bool, token: str = "") -> Dict[str, Any]:
+        """Preview first. Recheck the displayed prompt and settings before committing."""
+        with self._lock:
+            try:
+                _fresh(self)
+                path = app.system_prompt_file()
+                raw = path.read_bytes()
+                original = app._sp_norm(raw.decode("utf-8"))
+                current = str(self._settings.get("custom_system_prompt") or "")
+                switch = bool(self._settings.get("custom_system_prompt_enabled", True))
+                if (original != app._sp_norm(baseline) or current != persona or switch != enabled):
+                    raise ValueError("The prompts changed. Reload before resetting.")
+                if self._path.exists() and json.loads(self._path.read_text("utf8")) != self._settings:
+                    raise ValueError("Settings changed. Reopen Settings before resetting.")
+                preview = app.reset_prompt_text(self._settings, original, which)
+                if not preview or len(preview.encode("utf8")) >= app.SYSTEMPROMPT_READ_MAX:
+                    raise ValueError("The resulting prompt is empty or too large.")
+                state_path = app._sp_state_path()
+                state = app._sp_read_state()
+                signature = hashlib.sha256(json.dumps(
+                    [which, original, current, switch, preview, state], sort_keys=True
+                ).encode()).hexdigest()
+                if not token:
+                    return {"ok": True, "preview": preview, "token": signature}
+                if token != signature:
+                    raise ValueError("The preview is out of date. Review the reset again.")
+                folder = path.parent / "prompt-backups"
+                folder.mkdir(exist_ok=True)
+                backup = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=folder))
+                (backup / path.name).write_bytes(raw)
+                (backup / "custom-prompt.json").write_text(json.dumps(dict(
+                    custom_system_prompt=current, custom_system_prompt_enabled=switch
+                ), ensure_ascii=False, indent=2), encoding="utf8")
+                if state_path.exists():
+                    (backup / state_path.name).write_bytes(state_path.read_bytes())
+                if path.read_bytes() != raw:
+                    raise ValueError("The file changed during backup. Reload and try again.")
+                updated = dict(self._settings)
+                if which in ("custom","both"):
+                    updated.update(custom_system_prompt="", custom_system_prompt_enabled=True)
+                before = self._settings
+                new_text = preview + "\n"
+                app._atomic_write(path, new_text)
+                app._SP_CACHE.clear()
+                try:
+                    if which != "custom":
+                        opt = ["persona"] if which=="system" and "persona" in state.get("opted_out",[]) else []
+                        app._atomic_write(state_path, json.dumps(dict(
+                            opted_out=opt, reason="reset",
+                            sha256=hashlib.sha256(new_text.encode()).hexdigest(),
+                            kinds=[k for k,_,_ in app._sp_managed_spans(preview)])))
+                    if updated != before:
+                        self._settings = updated
+                        if not self._persist():
+                            raise OSError("Could not save the custom prompt.")
+                except Exception:
+                    self._settings = before
+                    app._atomic_write(path, raw.decode("utf8"))
+                    app._SP_CACHE.clear()
+                    if which != "custom":
+                        app._atomic_write(state_path, json.dumps(state))
+                    raise
+                return dict(self.prompt_get(), backup=str(backup))
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
 
     def _persist_for_prompt(self, updated: Dict[str, Any]) -> bool:
         # save_prompt_text() may write the persona back into the settings dict it

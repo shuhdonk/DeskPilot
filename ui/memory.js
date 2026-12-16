@@ -168,30 +168,99 @@
      hits=result.rows;render();say(hits.length+(hits.length===1?' result':' results')+(result.note?' · '+result.note:'')+(result.ms!=null?' · '+N(result.ms)+' ms':''))});
    id('Query').onkeydown=e=>{if(e.key==='Enter')id('Search').click()};
  }
- async function knowledge(){
-   if(!project){page.innerHTML=head('Project knowledge','Choose a project above to record its current state, decisions or lessons.');return}
-   const {rows}=await api('records');
-   page.innerHTML=head('Project knowledge','Saved in history/deskpilot-records.md. Previous states and replaced records stay in the file and leave active recall.')+
-    card(row(select('Kind',['Note','State','Decision','Lesson'].map(x=>[x,x]),'Note')+
-      select('Previous',[['','New record'],...rows.map(r=>[r.id,'Replace '+r.title])],''))+text('Record','',5)+btn('RecordSave','Save record',true))+
-    rows.map(r=>card('<b>'+E(r.title)+'</b>'+pre(r.body))).join('');
-   monitor();
-   click('RecordSave',async()=>{await api('record',{body:id('Record').value,kind:id('Kind').value,previous:id('Previous').value});await refresh();await show();say('Project knowledge saved.')})
+const kinds=['Note','Specification','Decision','Preference','Requirement','Lesson','Issue','State'].map(k=>[k,k]);
+ const specFields=(i,q={})=>'<div id="mmSpec'+i+'" hidden>'+row(field('Product'+i,'Product or SKU',q.product||'')+field('Attribute'+i,'Specification',q.field||''))+'<div id="mmMatch'+i+'" aria-live="polite"></div></div>';
+ const normalized=x=>x.trim().toLowerCase().replace(/\s+/g,' ');
+ const productKey=x=>normalized(x).replace(/^[0-9]+$/,"product $&").replace(/^(product|sku|model)\s*#?\s*(?=\d)/,'$1 ');
+ function bindSpec(i,kind,body,rows,button,label){
+   const product=id('Product'+i),attr=id('Attribute'+i),match=id('Match'+i);
+   let current;
+   function update(){
+     const spec=kind.value==='Specification';
+     id('Spec'+i).hidden=!spec;
+     body.setAttribute('aria-label',spec?'Specification value and units':'Record text');
+     body.placeholder=spec?'Exact value with units, e.g. 7.5 complete rotations':'One confirmed fact';
+     current=spec&&rows.find(r=>r.product&&productKey(r.product)===productKey(product.value)&&normalized(r.field)===normalized(attr.value));
+     const same=current&&body.value.trim()===current.value;
+     button.disabled=!!same;
+     button.textContent=current&&!same?'Review replacement':label;
+     match.innerHTML=current?'<div class="mCompare"><b>'+E(same?'Already saved':'Current value')+'</b>'+pre(current.value)+
+       (same?'':small('Approving this change retires the previous value from recall.'))+'</div>':small('Use the same product and specification names to update a value.');
+   }
+   for(const el of [product,attr,kind,body])el.addEventListener('input',update);
+   kind.addEventListener('change',update);update();
+   return ()=>{
+     update();
+     if(current&&!confirm('Replace '+current.product+' · '+current.field+'?\n\nCurrent: '+current.value+'\nNew: '+body.value.trim()+'\n\nThe previous value stays in revision history.'))return null;
+     return {kind:kind.value,body:body.value,product:product.value,field:attr.value,previous:current?.id||''}
+   }
  }
- function suggestions(){
+ async function knowledge(){
+   if(!project){page.innerHTML=head('Project knowledge','Choose a project above to manage specifications and other records.');return}
+   const {rows,revision}=await api('records');
+   const specs=rows.filter(r=>r.product).sort((a,b)=>a.product.localeCompare(b.product,undefined,{numeric:true})||a.field.localeCompare(b.field));
+   const other=rows.filter(r=>!r.product);
+   page.innerHTML=head('Project knowledge','Save one fact at a time. Replacing a value keeps its history and removes it from active recall.')+
+    card(row(select('Kind',kinds,'Note')+select('Previous',[['','New record'],...other.map(r=>[r.id,'Replace '+r.title])],''))+specFields('Edit')+text('Record','',3)+row(btn('RecordSave','Save record',true)+btn('NewSpec','New specification')))+
+    (specs.length?'<h3>Current product specifications</h3>'+specs.map((r,i)=>card(row('<b class="grow">'+E(r.product)+'</b>'+btn('EditSpec'+i,'Update'))+small(r.field)+pre(r.value))).join(''):'')+
+    other.map(r=>card('<b>'+E(r.title)+'</b>'+pre(r.body))).join('');
+   const read=bindSpec('Edit',id('Kind'),id('Record'),rows,id('RecordSave'),'Save record');
+   const toggle=()=>id('Previous').hidden=id('Kind').value==='Specification';
+   id('Kind').onchange=toggle;
+   function fill(r){
+     if(!discard())return;
+     id('Kind').value='Specification';id('Previous').value='';
+     id('ProductEdit').value=r?.product||'';id('AttributeEdit').value=r?.field||'';
+     id('Record').value=r?.value||'';id('Kind').dispatchEvent(new Event('change'));
+     page.scrollTop=0;(r?id('Record'):id('ProductEdit')).focus();dirty=false;
+   }
+   click('NewSpec',()=>fill());
+   specs.forEach((r,i)=>click('EditSpec'+i,()=>fill(r)));
+   monitor();
+   click('RecordSave',async()=>{
+     const args=read();if(!args)return say('No changes saved.');
+     if(args.kind!=='Specification')args.previous=id('Previous').value;
+     await api('record',{...args,revision});await refresh();await show();say('Project knowledge saved.')
+   })
+ }
+ async function suggestions(){
    const items=data.queue.filter(q=>!project||q.project===project);
-   page.innerHTML=head('Review suggestions','Review and edit each excerpt before saving it. Suggestions do not enter recall until approved.')+
+   const projects=new Map();
+   for(const name of new Set(items.filter(q=>q.product).map(q=>q.project)))projects.set(name,await api('records',{project:name}));
+   page.innerHTML=head('Review suggestions','Check the wording and units before approving. Only approved records become searchable knowledge.')+
    (!items.length?card(data.cfg.suggestions?'No suggestions waiting.':'Capture is off. Enable suggestions in Preferences.'):'')+
-   items.map((q,i)=>card('<b>'+E(q.project)+'</b>'+small(q.source+' · '+at(q.at))+text('Draft'+i,q.body,7)+
-     row(select('Type'+i,['Note','Decision','Lesson','State'].map(x=>[x,x]),'Note')+btn('Dismiss'+i,'Dismiss')+btn('Approve'+i,'Approve',true)))).join('');
+   items.map((q,i)=>q.kind==='Forget'?card('<b>'+E(q.project)+' / Remove specification</b><blockquote>'+E(q.quote)+'</blockquote>'+
+     small('Removes this field from active memory. Chat history and revisions remain.')+
+     row(btn('Dismiss'+i,'Dismiss')+btn('Forget'+i,'Review removal',true))):card('<b>'+E(q.project)+'</b>'+small(q.source+' · '+at(q.at))+
+     (q.product?'<blockquote>'+E(q.quote)+'</blockquote>':'')+select('Type'+i,kinds,q.kind||'Note')+specFields(i,q)+text('Draft'+i,q.body,q.kind?3:6)+
+     row(btn('Dismiss'+i,'Dismiss')+btn('Approve'+i,'Approve',true)))).join('');
+   const changed=new Set();
    items.forEach((q,i)=>{
-    for(const a of ['Approve','Dismiss'])click(a+i,async()=>{
-      if(items.some((other,j)=>i!==j&&id('Draft'+j).value!==other.body)&&!confirm('Discard edits to other suggestions?'))return;
-      await api(a==='Approve'?'record':'dismiss',{id:q.id,project:q.project,kind:id('Type'+i).value,body:id('Draft'+i).value});
-      await refresh();await show();say(a==='Approve'?'Saved to project knowledge.':'Suggestion dismissed.')
-    })
+     if(q.kind==='Forget'){
+       for(const action of ['Forget','Dismiss'])click(action+i,async()=>{
+         if(changed.size&&!confirm('Discard edits to other suggestions?'))return;
+         const rec=projects.get(q.project);
+         const target=rec.rows.find(r=>r.id===q.target);
+         if(action==='Forget'){
+           if(!target)return say('This record changed. Dismiss the outdated request.');
+           if(!confirm('Remove '+q.quote+' ('+target.value+') from active memory? Chat history and revisions remain.'))return;
+         }
+         await api(action.toLowerCase(),{id:q.id,project:q.project,target:q.target,revision:rec.revision});
+         await refresh();await show();say(action==='Forget'?'Removed from active memory.':'Removal dismissed.')
+       });
+       return;
+     }
+     const read=bindSpec(i,id('Type'+i),id('Draft'+i),projects.get(q.project)?.rows||[],id('Approve'+i),'Approve');
+     id('Draft'+i).closest('.mCard').addEventListener('input',()=>changed.add(i));
+     for(const a of ['Approve','Dismiss'])click(a+i,async()=>{
+       if([...changed].some(j=>j!==i)&&!confirm('Discard edits to other suggestions?'))return;
+       const args=a==='Approve'?read():{};if(!args)return say('No changes saved.');
+       await api(a==='Approve'?'record':'dismiss',{id:q.id,project:q.project,revision:projects.get(q.project)?.revision,...args});
+       await refresh();await show();say(a==='Approve'?'Saved to project knowledge.':'Suggestion dismissed.')
+     })
    });monitor()
  }
+
  async function preview(action,args={}){
    const r=await api(action,args);
    if(r.cancelled)return say('Cancelled.');
@@ -256,7 +325,11 @@
      flag('global_recall','Include matching global preferences and pinned entries')+
      flag('cross','Allow recall and model searches across projects')+
      small('Tools off or disabling Memory search also pauses automatic chat excerpts. Existing index injection is separate. Mark an index Local recall only in Documents to withhold it from remote connections. Direct file tools, shared team notes, chat history and explicit ledger reads are separate. Hostnames other than localhost count as remote. Retrieved excerpts are stored in local Activity.'))+
-    card('<h3>Learning and upkeep</h3>'+flag('suggestions','Queue excerpts after completed turns, compaction and successful agent reports')+
+    card('<h3>Learning and upkeep</h3>'+flag('policy','Give the model built-in guidance on project memory')+
+     flag('suggestions','Queue memory suggestions for review')+
+     flag('extract','Extract likely facts from my project messages locally')+
+     small('Looks for explicit wording such as “Product 10 trim is 7.5 turns” or “We decided to use brass”. Review every suggestion. No extra model calls.')+
+     flag('excerpts','Include reply excerpts, compaction summaries and agent reports')+
      flag('maintain','Back up and maintain the project index automatically after a new memory note')+
      small('Maintenance can move detailed sections to separate Markdown files, add pointers and repair line endings. Preview it in Maintenance first.'))+
     card('<h3>Optional semantic search</h3>'+small('Use an independent CPU or GPU embedding server. DeskPilot sends the query and uncached memory sections in scope, then stores vectors on this PC. Keyword search still works offline.')+
@@ -295,11 +368,22 @@
      await updateOptions(values);await show();say('Preferences saved.')
    })
  }
- $('memoryOpen').onclick=()=>{
+ const signal=$('turnMemory');
+ window.refreshMemorySignal=()=>{
+   const m=S.turn_memory,parts=[];
+   if(m?.saved?.length)parts.push(m.saved.length+' saved');
+   if(m?.queued?.length)parts.push(m.queued.length+' for review');
+   signal.hidden=!parts.length;
+   signal.textContent=parts.length?'Memory · '+parts.join(' · '):'';
+   signal.title=parts.length?[...m.saved.map(t=>'Saved · '+t),...m.queued.map(t=>'For review · '+t)].join('\n'):'';
+ };
+ signal.onclick=()=>openManager(S.turn_memory?.queued.length?4:7);
+ $('memoryOpen').onclick=()=>openManager(0);
+ function openManager(start){
    if(dlg.open||busy)return;
    project=(Array.isArray(S.chats)?S.chats:[]).find(c=>c.id===S.current)?.project||'';key='';query='';hits=[];dirty=false;
    data=null;page.textContent='Reading memory indexes…';nav.innerHTML='';scope.innerHTML='';dlg.showModal();
-   work(async()=>{await refresh();await show(0)})
+   work(async()=>{await refresh();await show(start)})
  };
  scope.onchange=()=>{if(!discard()){scope.value=project;return}work(()=>move(scope.value,tab))};
  $('mRefresh').onclick=()=>{if(discard())work(async()=>{hits=[];await refresh();await show(data?tab:0)})};

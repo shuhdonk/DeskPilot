@@ -41,7 +41,7 @@ function pK(n) {
 function panelSignature() {
   const f = S.panel_files || [];
   const c = S.ctx_segments || {};
-  return [S.panel_open, S.panel_tab, S.panel_width, S.panel_revertable,
+  return [JSON.stringify(S.task_progress),JSON.stringify(S.dialog_watch), S.panel_open, S.panel_tab, S.panel_width, S.panel_revertable,
           S.ctx_used, S.ctx_pct, f.length,
           f.map(x => x.state + ":" + (x.now_bytes === null ? "-" : x.now_bytes)).join(","),
           /* The command log changes DURING a turn while none of the above moves, so it needs its
@@ -1398,7 +1398,7 @@ function renderPanelBody() {
   if (tab === "context") { body.innerHTML = renderContext(); return; }
   if (tab === "shell") {
     autoExpandLive();
-    keepScroll(body, ".sterm", panelShellSel ? panelShellSel.idx : "b" + panelBgSel, shellHtml());
+    keepScroll(body, ".sterm", panelShellSel ? panelShellSel.idx : "b" + panelBgSel, watchCard()+taskCard()+shellHtml());
     liveAttach();
     return;
   }
@@ -1491,6 +1491,7 @@ function initPanel() {
     }
   });
   $("panelBody").onclick = (e) => {
+    if(e.target.closest?.("#watchOpen")){openWatch();return;}
     /* v1.2.165: the end of a drag-select is a click too; it collapsed the card being read. */
     const _sel = window.getSelection();
     if (_sel && !_sel.isCollapsed && $("panelBody").contains(_sel.anchorNode)
@@ -1775,6 +1776,7 @@ function renderChrome() {
   $('flowBadge').textContent=S.workflow||'';
   window.productivityRefresh?.();
   window.refreshLabSignal?.();
+  window.refreshMemorySignal?.();
   if(detached){S.panel_open=true;S.panel_tab=floatTab;S.sidebar=false}
   /* A highlight belongs to the chat you were READING, so switching chats must drop it.
      Without this the v1.2.94 hold strands the PREVIOUS chat's transcript on screen while
@@ -1826,12 +1828,25 @@ function renderChrome() {
   $("t-status").textContent = stTxt;
   $("t-status").title = stTxt;
 
-  $("thinking").value = S.thinking || "medium";
+  $("thinking").value = S.thinking || "default";
   $("temp").value = S.temperature == null ? "" : String(S.temperature);
-  $("studioBox").checked = !!S.studio && S.studio !== "off";
-  $("studioWrap").classList.toggle("on", $("studioBox").checked);
-  $("studioLbl").textContent = S.studio === "pure" ? "Studio·pure"
-    : S.studio === "full" ? "Studio·full" : "Studio";
+  {
+    const select = $("studioMode"), mode = S.studio || "off";
+    const legacy = {empty:"Empty", neutral:"Neutral", brief:"Brief only"}[mode];
+    if (select.dataset.rendered !== mode) {
+      select.querySelector("option[disabled]")?.remove();
+      if (legacy) {
+        const saved = new Option("Saved: " + legacy, mode);
+        saved.disabled = true;
+        select.add(saved);
+      }
+      select.dataset.rendered = mode;
+    }
+    select.value = mode;
+    select.title = legacy ? "Original test settings preserved for this chat. Changing mode leaves the test."
+                          : select.selectedOptions[0]?.title || "Studio mode";
+    $("studioWrap").classList.toggle("on", mode !== "off");
+  }
   /* Plan mode: painted from S.plan, which Python derived through _plan_chat_view() -
      the same predicate the execution wall uses, so the toggle cannot read off while
      tools are being refused. */
@@ -1922,6 +1937,11 @@ function renderChrome() {
   $("mic").classList.toggle("on", !!S.mic_on);
   $("tts").classList.toggle("on", !!S.tts_on);
   $("stop").classList.toggle("hidden", !S.busy);
+  const extraWork = !!S.workflow || (S.panel_bg || []).some(x=>x.running || x.state==="running")
+    || (S.panel_agents || []).some(agentActive) || (S.panel_agents || []).some(x=>/^reviewing/.test(x.review||""));
+  $("stopAll").classList.toggle("hidden", !S.current || !(extraWork || (S.busy && (S.chats||[]).some(x=>x.id===S.current && x.running))));
+  if(!S.busy)$("stop").textContent="Stop";
+  $("stop").title="Stop this turn. Separate agents and background commands have their own Stop controls.";
   $("send").classList.toggle("hidden", !!S.busy);
   renderChats();
   renderPanel();   // every chrome push repaints the inspector (SOW batch 3)
@@ -1929,3 +1949,97 @@ function renderChrome() {
   deskStatus();paintTabs();
 }
 
+
+function taskCard(){
+  const p=S.task_progress;
+  if(!p || !Array.isArray(p.observed))return "";
+  const rows=[["Recheck",p.invalid],["Blocked",p.blocked],["Failed",p.failed],["Unconfirmed",p.unconfirmed],["Observed",p.observed]];
+  const list=rows.filter(([,a])=>Array.isArray(a)&&a.length).map(([label,a])=>
+    '<div style="display:block;overflow-wrap:anywhere"><strong>'+label+'</strong> '+a.map(x=>pEsc(String(x))).join(" · ")+'</div>').join("");
+  const counts=p.checked?'<div>Commands with checked outputs · '+Number(p.checked)+'</div>':"";
+  const files=Array.isArray(p.files)&&p.files.length?'<details><summary>Checked outputs ('+p.files.length+')</summary><div style="overflow-wrap:anywhere">'+p.files.map(x=>pEsc(String(x))).join(' · ')+'</div></details>':"";
+  const cp=p.checkpoint?'<div>'+pEsc(String(p.checkpoint))+' last saved after '+Number(p.through)+' checked commands</div>':"";
+  return '<section class="watchCard"><b>Last task checkpoint</b>'+counts+cp+list+files+'</section>';
+}
+function watchCard(){
+  const m=S.dialog_watch;
+  if(!m?.supported)return "";
+  const last=m.rows[0];
+  return '<section class="watchCard"><div><b>Dialog recovery</b><button class="p-btn" id="watchOpen">Configure</button></div>'+
+    '<span>'+pEsc(m.cfg.mode)+(m.linux?' · '+pEsc(m.platform):'')+' · '+m.running+' monitored · '+m.dialogs+' open dialogs</span>'+
+    (last?'<p>'+pEsc(last.at+' · '+last.label+' · '+last.message)+'</p>':'')+'</section>';
+}
+
+async function openWatch(){
+  const m=await call("command_monitor");
+  if(!m?.supported || $("watchBox"))return;
+  const dlg=document.createElement("dialog");
+  dlg.id="watchBox";
+  const cfg=m.cfg;
+  const modes={
+    "Off":"Leave all windows and commands alone.",
+    "Monitor":"Report dialogs and quiet commands. All buttons stay under your control.",
+    "Automatic":"Acknowledge recognized single-OK errors after the delay. Check the result before assuming the task succeeded.",
+    "AI Adaptive":"Ask the configured model whether to acknowledge an eligible error. Only the category and prior action count are sent. This may cost tokens. On uncertainty the dialog stays open."
+  };
+  const number=(k,title,min,max)=>'<label>'+title+'<input required type="number" name="'+k+'" min="'+min+'" max="'+max+'" value="'+cfg[k]+'"></label>';
+  dlg.innerHTML='<form><header><strong>Dialog recovery</strong><button class="p-btn" type="button" id="watchClose">Close</button></header>'+
+    (m.linux?'<p>Linux · '+pEsc(m.platform)+' · All chats</p>'+
+      '<p>Recovery uses AT-SPI for accessible dialogs from commands started by DeskPilot. Some apps do not expose their dialogs. Only recognized errors with a single OK button are eligible.</p>'+
+      '<button class="p-btn" type="button" id="watchTest">Check accessibility</button> <span id="watchDiagnostic" role="status"></span>':
+      '<p>Windows commands launched by DeskPilot · All chats</p>')+
+    '<label>Mode<select name="mode">'+Object.keys(modes).map(s=>'<option>'+s+'</option>').join("")+'</select></label>'+
+    '<p id="watchHint"></p><div class="watchGrid">'+number("delay","Delay (seconds)",3,120)+number("limit","OK limit per command",1,5)+number("quiet","Quiet alert (seconds)",15,3600)+'</div>'+
+    '<label><input name="notify" type="checkbox"> Show in-app notifications</label>'+
+    '<label><input name="preview" type="checkbox"> Allow local previews of recognized errors on request</label>'+
+    '<p>In Automatic and AI Adaptive, a main shell command still waiting on an unresolved dialog after five more seconds can move to Activity. It keeps running there without the foreground timeout until you resolve it or stop it. Quiet commands keep running. Changing settings ends monitoring for running jobs. New commands use the saved settings.</p>'+
+    '<button class="p-btn" id="watchSave">Save settings</button><span id="watchStatus" role="status"></span></form>'+
+    '<section><header><b>This chat · Current session</b><button id="watchPreview" class="p-btn">Preview dialog</button></header>'+
+    '<div id="watchImage"></div><div id="watchEvents"></div></section>';
+  document.body.append(dlg);
+  const form=dlg.querySelector("form"), f=form.elements;
+  if(m.linux){
+    f.preview.closest('label').style.display="none";
+    const test=$("watchTest"), status=$("watchDiagnostic");
+    test.onclick=async()=>{
+      test.disabled=true;
+      status.textContent="Checking AT-SPI…";
+      try{
+        const result=await call("dialog_diagnostic");
+        status.textContent=result?.message||"Unable to check AT-SPI.";
+      }catch{status.textContent="Unable to check AT-SPI."}
+      finally{test.disabled=false}
+    };
+  }
+  f.mode.value=cfg.mode;
+  f.mode.onchange=()=>{$("watchHint").textContent=modes[f.mode.value]};
+  f.mode.onchange();
+  f.notify.checked=cfg.notify;f.preview.checked=cfg.preview;
+  function refresh(data){
+    if(!dlg.open)return;
+    $("watchPreview").hidden=!!m.linux||!data.cfg.preview||!data.dialogs;
+    $("watchEvents").innerHTML=data.rows.map(r=>'<p><b>'+pEsc(r.at+' · '+r.label)+'</b> '+pEsc(r.message)+'</p>').join("")||'<p>No events yet.</p>';
+    if(!data.dialogs||!data.cfg.preview)$("watchImage").replaceChildren();
+  }
+  $("watchClose").onclick=()=>{dlg.close();cleanup()};
+  $("watchPreview").onclick=async()=>{
+    const r=await call("dialog_preview");
+    if(!dlg.open)return;
+    const box=$("watchImage");
+    box.replaceChildren();
+    if(r?.image){const img=new Image();img.src=r.image;img.alt="Local dialog preview";box.append(img)}
+    else box.textContent=r?.error||"Preview unavailable.";
+  };
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const data=await call("command_monitor",{mode:f.mode.value,delay:+f.delay.value,limit:+f.limit.value,quiet:+f.quiet.value,notify:f.notify.checked,preview:f.preview.checked});
+    if(!dlg.open)return;
+    $("watchStatus").textContent=data?.cfg?"Saved":(data?.error||"Could not save.");
+    if(data?.cfg)refresh(data);
+  };
+  dlg.showModal();refresh(m);
+  const chat=S.current;
+  const timer=setInterval(()=>{if(chat!==S.current)dlg.close();else if(S.dialog_watch)refresh(S.dialog_watch)},1200);
+  function cleanup(){clearInterval(timer);dlg.remove()}
+  dlg.onclose=cleanup;
+}

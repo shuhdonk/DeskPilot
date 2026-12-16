@@ -409,19 +409,15 @@ class WebApp(app.DeskpilotApp):
         self._chrome_dirty = True
 
 
-    # The web <select> vocabulary is lowercase (none/low/medium/high/xhigh); the app's
-    # THINK_VALUES are Capitalised and include "Default" (= send nothing, let the server
-    # decide). Normalise into the option list so a Tk-authored chat cannot render blank.
-    _THINK_CHOICES = ("none", "low", "medium", "high", "xhigh")
+    _THINK_CHOICES = ("default", "none", "low", "medium", "high", "xhigh")
 
     def _thinking_choice(self, chat: dict) -> str:
-        raw = str((chat or {}).get("thinking")
-                  or self.think_combo.get() or "").strip().lower()
-        if raw in self._THINK_CHOICES:
-            return raw
-        # "default"/""/anything unrecognised: the server's own default is closest to
-        # "medium" in this list, which is what the Tk build shows for such a chat.
-        return "medium"
+        value = (chat.get("thinking") if chat else
+                 self._pending_thinking or self.settings.get("new_chat_thinking"))
+        raw = str(value or "default").lower()
+        if raw == "off":
+            return "none"
+        return raw if raw in self._THINK_CHOICES else "default"
 
     def _chrome_state(self) -> Dict[str, Any]:
         """Everything the side bar, top bar and input row display.
@@ -492,6 +488,8 @@ class WebApp(app.DeskpilotApp):
             "workflow": self._flows.badge(cur) if hasattr(self, "_flows") else "",
             "routing": self._lab.status(cur) if hasattr(self, "_lab") else {},
             "current": cur,
+            "task_progress":chat.get("task_progress") or {},
+            "turn_memory":getattr(self,"_turn_memory",{}).get(cur) if not busy else None,
             "endpoint_status": getattr(self, "_endpoint_status", "Unknown"),
             "permission_sections": self._permission_sections(),
             "busy": bool(self._busy),
@@ -510,7 +508,8 @@ class WebApp(app.DeskpilotApp):
             # returns a concrete number, and _sync_temp_combo maps blank -> TEMP_DEFAULT
             # - so mirroring them here shows the truth instead of an empty box.
             "thinking": self._thinking_choice(chat),
-            "temperature": "%.1f" % app.chat_temperature(chat),
+            "temperature": "%.1f" % app.chat_temperature(chat or {"temperature": self._pending_temperature
+                if self._pending_temperature is not None else self.settings.get("new_chat_temperature", "")}),
             "studio": app.chat_studio_mode(chat or {"studio": getattr(
                 self, "_pending_studio", None)}),
             "prompt_on": bool(self.settings.get("custom_system_prompt_enabled", False)),
@@ -572,6 +571,7 @@ class WebApp(app.DeskpilotApp):
         # this is a registry of OS processes whose state changes on its own. Merging them
         # would give one list two meanings and two id spaces.
         "panel_bg": self._bg_rows(self.current_chat_id or ""),
+        "dialog_watch": app.dialogs.state(self, self.current_chat_id or ""),
         # Batch 11: the LIVE tab. Counts and one-line summaries only - NEVER output bytes, for the
         # same reason as panel_agents below: this dict is rebuilt and serialised on every push at up
         # to 20 Hz, including mid-stream. The tail itself is fetched as a delta by
@@ -1818,9 +1818,21 @@ class Api:
             return r
         return r if isinstance(r, dict) else {"ok": False, "note": str(r)}
 
+    def stop_all(self, cid: str) -> dict:
+        return self.w._stop_all_chat(str(cid or ""))
+
     def stop(self) -> dict:
-        r = self._call(self.w.stop_generation)
-        return self._state_or(r)
+        # Signal from the bridge thread even if the UI pump is inside a modal.
+        w = self.w
+        token = w._stop_event
+        if not w._busy:
+            return {"stopping": False}
+        token.set()
+        def show():
+            if w._busy and w._stop_event is token:
+                w.stop_generation()
+        w._ui_queue.put(show)
+        return {"stopping": True}
 
     def new_chat(self) -> dict:
         r = self._call(self.w.new_chat)
@@ -1862,8 +1874,14 @@ class Api:
         # (chat field vs _pending_thinking for a welcome-state chat, save, combo sync),
         # so re-deriving them here would be a second implementation free to drift.
         def go():
-            self.w.think_combo.set(level)
+            if level not in self.w._THINK_CHOICES:
+                return
+            value = "Off" if level == "none" else next(v for v in app.THINK_VALUES if v.lower() == level)
+            self.w.think_combo.set(value)
             self.w._on_thinking_selected()
+            self.w.settings["new_chat_thinking"] = self.w.think_combo.get()
+            if not app.save_settings(self.w.settings):
+                self.w._set_status("Could not save new chat defaults to disk.")
             self.w._chrome_dirty = True
         r = self._call(go)
         return self._state_or(r)
@@ -1880,28 +1898,27 @@ class Api:
         def go():
             self.w.temp_combo.set("" if value in ("", None) else str(float(value)))
             self.w._on_temp_selected()
+            self.w.settings["new_chat_temperature"] = self.w.temp_combo.get()
+            if not app.save_settings(self.w.settings):
+                self.w._set_status("Could not save new chat defaults to disk.")
             self.w._chrome_dirty = True
         r = self._call(go)
         return self._state_or(r)
 
-    def cycle_studio(self) -> dict:
-        """off -> full -> pure -> off.
-
-        Studio is THREE states (chat_studio_mode), not a boolean - my first version
-        toggled True/False, which chat_studio_mode happens to tolerate (True reads as
-        'full') but could never reach 'pure'. _apply_studio_mode owns the rest: the
-        per-chat field, the welcome-state _pending_studio, and the chip colours.
-        """
+    def set_studio_mode(self, mode: str) -> dict:
+        if mode not in app.STUDIO_MODES:
+            return {"ok": False, "error": "Unknown Studio mode"}
         def go():
-            cur = app.chat_studio_mode(self.w.current_chat()
-                                       or {"studio": getattr(self.w, "_pending_studio",
-                                                             None)})
-            nxt = {"off": "full", "full": "pure", "pure": "off"}[cur]
-            self.w._apply_studio_mode(nxt)
+            self.w._apply_studio_mode(mode)
             self.w._chrome_dirty = True
         self._call(go)
-        # No second _chrome_state() here: the pump pushes the new chrome within one
-        # 50 ms tick, and computing it twice per click is what made Studio feel laggy.
+        return {"ok": True}
+
+    def cycle_studio(self) -> dict:
+        def go():
+            self.w._apply_studio_mode(app.studio_next_mode(self.w._studio_mode()))
+            self.w._chrome_dirty = True
+        self._call(go)
         return {"ok": True}
 
     def set_sidebar_width(self, px: Any) -> dict:
@@ -2024,6 +2041,25 @@ class Api:
                     "todos": app.todos_of(chat)}
         r = self._call(go)
         return r if isinstance(r, dict) and not self._is_error(r) else {"error": str(r)}
+
+    def command_monitor(self, changes=None):
+        def go():
+            if changes is not None:
+                cfg=app.dialogs.options({"dialog_watch":changes})
+                if cfg!=changes or not app.dialogs.supported():
+                    return {"error":"Invalid dialog preferences."}
+                if not app.save_settings(dict(self.w.settings,dialog_watch=cfg)):
+                    return {"error":"Could not save dialog preferences."}
+                self.w.settings["dialog_watch"]=cfg
+                self.w._chrome_dirty=True
+            return app.dialogs.state(self.w,self.w.current_chat_id or "")
+        return self._call(go)
+
+    def dialog_diagnostic(self):
+        return app.dialogs.diagnostic()
+
+    def dialog_preview(self):
+        return app.dialogs.preview(self.w,self.w.current_chat_id or "")
 
     def panel_shell_output(self, idx: int) -> dict:
         """The full result of one logged command. Fetched on click, never per push."""
@@ -3213,6 +3249,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("[web] auto-exit armed for %.0fs" % secs)
 
     # debug=True opens DevTools, which is how the first visual pass gets checked.
+    # Load only the SDK after the window is shown. No network traffic or credentials.
+    def warm_client_library(*_args):
+        threading.Thread(target=app._openai_class, daemon=True, name="dp-sdk-warmup").start()
+    win.events.shown += warm_client_library
     webview.start(debug="--debug" in argv)
     return 0
 

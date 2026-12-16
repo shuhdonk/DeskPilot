@@ -329,3 +329,31 @@ Building the Windows installer requires Windows, Python 3.12 and Inno Setup 6:
 cd installer
 py -3.12 build_installer.py --web
 ```
+
+## Dialog recovery on KDE Plasma and other Linux desktops
+
+Run `sh install.sh` in the extracted release folder to add dbus-next to the
+virtual environment. For a source checkout, update the virtual environment
+with `python -m pip install -r requirements.txt`. Start DeskPilot from the
+desktop session. Open **Inspector > Activity > Dialog recovery > Configure**
+and select **Check accessibility**. The check reads the AT-SPI registry.
+It does not interact with an application or send data to the model.
+
+Wayland and X11 use the same AT-SPI service. If the check fails, verify the
+desktop accessibility service is available (at-spi2-core on Debian/Ubuntu
+or Fedora, at-spi2-core on Arch-based systems) and log back into Plasma.
+Accessibility support varies by application. A connected registry does
+not guarantee that an individual program exposes its dialogs.
+
+Monitor is the default. Automatic and AI Adaptive can acknowledge recognized
+English errors with a single enabled OK button. The model can decline an
+acknowledgement. It cannot select another button. Other visible dialogs in
+the monitored command session can leave the main shell command waiting in
+Activity so other work can proceed. A window opened in a separate session,
+a terminal prompt or a custom dialog may be invisible to the monitor.
+Linux recovery does not capture the desktop or provide image previews.
+
+For a live test, run `.venv/bin/python check_linux_dialog.py` from the
+extracted folder in your desktop terminal. Leave the test dialogs alone.
+The test checks a harmless error and an overwrite question that affects no
+files. It reports both results and closes only its own test processes.

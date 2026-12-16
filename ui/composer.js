@@ -511,7 +511,35 @@ function doSend() {
   });
 }
 $("send").onclick = doSend;
-$("stop").onclick = () => call("stop");
+async function stopCurrentTurn(){
+  const b=$("stop");
+  b.textContent="Stopping...";
+  const answer=await call("stop");
+  if(!answer?.stopping || !S.busy)b.textContent="Stop";
+}
+$("stop").onclick = stopCurrentTurn;
+$("stopAll").onclick = async () => {
+  const b=$("stopAll");
+  b.disabled=true;
+  try {
+    const r=await call("stop_all",S.current);
+    toast(r?.stopping ? "Stopping all work in this chat" : "Could not stop work. Check the selected chat.");
+  } finally { b.disabled=false; }
+};
+{
+  const panel = $("sidebarTools");
+  try {panel.open = localStorage.getItem("sidebarToolsOpen") === "1";} catch {}
+  panel.ontoggle = () => {try {localStorage.setItem("sidebarToolsOpen",panel.open?"1":"0");} catch {}};
+  const badges = ["flowBadge","pdBadge","pdQueue","recoveryOpen"].map(id=>$(id));
+  function updateToolCounts(){
+    const [flow,unread,queue,recovery] = badges.map(el=>el.textContent.trim());
+    $("toolCounts").textContent = [flow && "Flows "+flow, unread && "Tasks "+unread, queue,
+      recovery.includes("(") && recovery].filter(Boolean).join(" · ");
+  }
+  const observer = new MutationObserver(updateToolCounts);
+  badges.forEach(el=>observer.observe(el,{childList:true,subtree:true,characterData:true}));
+  updateToolCounts();
+}
 $("new").onclick = () => call("new_chat");
 $("selDel").onclick = () => {
   const ids = [...selSet];
@@ -644,7 +672,7 @@ $("search").onkeydown = (e) => {
 };
 $("thinking").onchange = (e) => call("set_thinking", e.target.value);
 $("temp").onchange = (e) => call("set_temperature", e.target.value);
-$("studioBox").onchange = () => call("cycle_studio");
+$("studioMode").onchange = e => call("set_studio_mode", e.target.value);
 $("planBox").onchange = () => call("toggle_plan");
 $("promptBox").onchange = () => call("toggle_prompt");
 $("toolsOffBox").onchange = (e) => call("toggle_tools_off", e.target.checked);
@@ -678,7 +706,7 @@ document.addEventListener("keydown", (e) => {
   /* v1.2.165: Esc that closes the right-click menu is not a Stop. */
   const cm = document.getElementById("ctxm");
   if (cm && !cm.classList.contains("hidden")) return;
-  e.preventDefault(); call("stop");
+  e.preventDefault(); stopCurrentTurn();
 });
 
 /* v1.2.161: drop files on the composer, or paste an image/file into it, to attach. The page

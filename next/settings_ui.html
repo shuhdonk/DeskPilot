@@ -1614,13 +1614,67 @@ async function renderPromptPanel(host) {
       <span class="meta">${escapeHtml(meta.path)}</span>
     </div>
     <div class="hint${meta.enabled ? "" : " warn"}">
-      ${meta.enabled
-        ? "Injected into every request. The app owns the blocks listed below and "
-          + "rewrites them before each turn - text typed inside a pair of markers "
-          + "is replaced, not kept."
-        : "Currently NOT sent. The text is kept, just not injected - tick "
-          + "\"Send to the model\" below to put it back."}
-    </div>`);
+      Normal chats use the system file. The switch below controls only your custom prompt.
+      DeskPilot refreshes managed sections before each turn.
+    </div>
+    <div class="prompt-foot" style="margin-bottom:10px">
+      <button class="btn" id="reset-system">Reset system prompt</button>
+      <button class="btn" id="reset-custom">Reset custom prompt</button>
+      <button class="btn" id="reset-both">Reset both</button>
+    </div>
+    <div id="reset-preview" hidden></div>`);
+  const resetBox = panel.querySelector("#reset-preview");
+  const resetButtons = [...panel.querySelectorAll("button[id^=reset-]")];
+  let resetting = false;
+  async function resetPrompt(which, token="") {
+    if (resetting) return;
+    if (promptDirty() || personaDirty()) {
+      setStatus("Save or discard your prompt edits before resetting.", "bad");
+      return;
+    }
+    resetting = true;
+    panel.inert = true;
+    try {
+      const res = await window.pywebview.api.prompt_reset(
+        which, state.promptDisk, meta.persona || "", !!meta.enabled, token);
+      if (!res.ok) {
+        resetBox.hidden = true;
+        setStatus(res.message || "Reset failed.", "bad");
+        return;
+      }
+      if (token) {
+        state.prompt = res;
+        state.promptDisk = state.promptBuf = res.text;
+        state.promptPersona = null;
+        state.promptView = "file";
+        state.promptMsg = {text:"Previous prompts backed up in " + res.backup, warn:false};
+        render();
+        setStatus("Prompts saved. Start a new chat to test without earlier messages.", "ok");
+        return;
+      }
+      const summary = {
+        system:"Restore the built-in instructions and managed sections. Keep your custom prompt and its switch.",
+        custom:"Clear your custom text and turn its switch on. Keep the rest of the system file.",
+        both:"Restore the built-in instructions and managed sections. Clear your custom text and turn its switch on."
+      };
+      resetBox.hidden = false;
+      resetBox.innerHTML = `<div class="prompt-msg ok">${summary[which]} DeskPilot will back up both prompts first.</div>
+        <div class="hint">System file after reset</div>
+        <textarea readonly class="prompt-body" aria-label="Prompt reset preview" style="min-height:140px;height:200px"></textarea>
+        <div class="prompt-foot"><button class="btn" id="reset-cancel">Cancel</button>
+        <button class="btn primary" id="reset-apply">Apply reset</button></div>`;
+      resetBox.querySelector("textarea").value = res.preview;
+      resetBox.querySelector("#reset-cancel").onclick = () => {resetBox.hidden = true; resetBox.replaceChildren()};
+      resetBox.querySelector("#reset-apply").onclick = () => resetPrompt(which,res.token);
+      resetBox.scrollIntoView({block:"nearest"});
+    } catch (e) {
+      setStatus("Reset failed. " + e,"bad");
+    } finally {
+      resetting = false;
+      panel.inert = false;
+    }
+  }
+  resetButtons.forEach(b => b.onclick = () => resetPrompt(b.id.slice(6)));
 
   /* ── your custom prompt ───────────────────────────────────────────────────
      Bound to the SETTING, not to the file. sync_system_prompt() regenerates the file's

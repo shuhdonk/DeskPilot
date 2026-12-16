@@ -6,9 +6,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 APP = HERE.parent / "app"
-if not APP.is_dir():
-    APP = HERE.parent
-FILES = ("deskpilot.py", "conversation_store.py", "desktop_runtime.py", "main_geometry.py", "workspace.py", "productivity.py", "window_layout.py", "game_studio.py", "workflows.py", "workflow_ai.py", "model_lab.py", "project_hub.py", "memory_hub.py", "recovery.py", "development.py", "development.html", "web_main.py", "web_shim.py", "web_dialogs.py", "web_ui.html", "ui/edit_menu.js",
+FILES = ("deskpilot.py", "conversation_store.py", "desktop_runtime.py", "main_geometry.py", "workspace.py", "productivity.py", "window_layout.py", "game_studio.py", "workflows.py", "workflow_ai.py", "model_lab.py", "project_hub.py", "memory_hub.py", "dialog_watch.py", "linux_dialog.py", "check_linux_dialog.py", "recovery.py", "development.py", "development.html", "web_main.py", "web_shim.py", "web_dialogs.py", "web_ui.html", "ui/edit_menu.js",
          "transcript_html.py", "transcript_buffer.py", "requirements.txt",
          "next/settings_schema.py", "next/settings_window.py", "next/settings_ui.html")
 INSTALL = """#!/bin/sh
@@ -26,7 +24,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m pip check
-.venv/bin/python -c 'import openai, webview'
+.venv/bin/python -c 'import openai, webview, dbus_next'
 echo "DeskPilot installed. Start it with sh run.sh"
 """
 RUN = """#!/bin/sh

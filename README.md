@@ -42,6 +42,15 @@
 | **Git and packaging** | Git status, staging, commits, documentation drafts, version updates and source ZIPs |
 | **Game Studio** | Asset management, image generation, design documents, color palettes, playtest notes and screenshot comparisons |
 
+## Long tasks and recovery
+
+- **Activity** - See the last task checkpoint, validated outputs, missing steps and blocked commands.
+- **Dialog recovery** - Open **Inspector → Activity → Configure** on Windows or Linux. Monitor reports dialogs. Automatic can acknowledge recognized single-OK errors. AI Adaptive lets the model decline an acknowledgement.
+- **Linux desktops** - Wayland and X11 use AT-SPI. Choose **Check accessibility** to test the connection. Some applications do not expose their dialogs.
+- **Blocked commands** - In Automatic or AI Adaptive, a command waiting for a decision can move to Activity while the assistant continues other work.
+- **Stop All** - Cancel work in the current chat, including its running commands and agents.
+- **Output checks** - Check whether requested files were created or updated and flag missing evidence before completion.
+
 ## Models and context
 
 - **Connections** — Switch between OpenAI-compatible servers such as llama.cpp, Ollama, LM Studio, vLLM and hosted providers. DeskPilot requires a model endpoint.
@@ -49,10 +58,11 @@
 - **Routing** — Set task-based rules, fallback models and one-turn overrides. Automatic routing can use enabled paid connections.
 - **Chat controls** — Adjust temperature, reasoning, sampling presets and system prompts.
 - **Context** — Compare estimated prompt, tool, memory and history sizes with provider usage. View reasoning tokens, retry totals and response timing when available.
-- **Compaction** — Summarize older turns manually or automatically and keep the original messages searchable.
+- **Compaction** — Summarize older turns manually or automatically and keep the original messages searchable. Active instructions and recent reference material stay available across long tasks.
 
 ## Memory
 
+- **Memory review** - Inspect proposed facts, approve useful memories and correct outdated information.
 - **Project knowledge** — Maintain Markdown indexes, topic files, decisions, lessons and a checkpoint ledger.
 - **Recall** — Search by keyword or combine keyword and embedding results. Pin or exclude passages and control cross-project recall.
 - **Memory Manager** — Review suggestions, repair references, split large indexes, rebuild the search catalog and restore revisions.
@@ -114,6 +124,6 @@ Download the Windows installer or Linux ZIP. In **Settings → Models**, enter y
 
 - **Permissions** — File Workspace limits file tools. Shell commands run with your user permissions and can access files outside the workspace.
 - **Privacy** — Chats and settings are stored locally. Configured models, embedding servers and other services receive the data needed for their requests.
-- **Backups** — Version 1.2.207 stores chats in SQLite with a JSON mirror. Back up your profile and project folders separately. Chat exports omit settings, images and tool logs.
+- **Backups** — DeskPilot stores chats in SQLite with a JSON mirror. Back up your profile and project folders separately. Chat exports omit settings, images and tool logs.
 
 [MIT License](LICENSE)

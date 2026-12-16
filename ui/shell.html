@@ -1325,9 +1325,31 @@ button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);ou
 #navShortcuts{display:flex;gap:3px;padding:0 10px 8px;flex-wrap:wrap}
 #navShortcuts button{font-size:11px}
 #navShortcuts svg,.chat-acts .ico{width:13px;height:13px}
-.chatrow{display:flex;flex-direction:column;padding-block:5px 8px}
+/* History: project identity lives in the heading when chats are grouped. */
+.chatlist .cgroup{
+  margin:13px 0 6px;padding:3px 5px 3px 3px;gap:7px;
+  color:var(--dim);letter-spacing:.05em;font-size:max(11px,.82em);
+}
+.chatlist .cgroup:first-child{margin-top:1px}
+.chatlist .cgroup:hover{color:var(--text)}
+.chatlist .cgroup .chev{color:var(--accent);width:11px;height:11px}
+.chatlist .cgroup .cn{font-variant-numeric:tabular-nums;color:var(--dim);letter-spacing:0}
+.chatlist .cgroup .cname{font-weight:700}
+.chatlist .cgroup ~ .chatrow .tag{display:none}
+.chatrow{
+  display:flex;flex-direction:column;padding:4px 10px 8px;margin-bottom:6px;
+  background:color-mix(in srgb,var(--surface2) 58%,var(--surface));
+  border-color:color-mix(in srgb,var(--border) 75%,var(--surface));
+}
+.chatrow:is(:hover,:focus-within){background:var(--surface2);border-color:var(--dim)}
+.chatrow.sel{
+  border-color:color-mix(in srgb,var(--accent) 68%,var(--border));
+  background:color-mix(in srgb,var(--accent) 14%,var(--surface));
+}
+.chatrow.multi{border-color:var(--accent)}
+.chatrow .cmeta .n{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:.95em}
 .chatrow .ctitle{padding-right:0;order:1;min-width:0}
-.chatrow .cmeta{margin:0 0 3px;min-height:23px;overflow:hidden}
+.chatrow .cmeta{margin:0 0 1px;min-height:23px;overflow:hidden}
 .chatrow .chat-acts{top:5px;pointer-events:none;transition:none}
 .chatrow:is(:hover,:focus-within) .chat-acts{opacity:1;pointer-events:auto}
 .chatrow:is(:hover,:focus-within) .cmeta{padding-right:118px}
@@ -1386,6 +1408,20 @@ body.focus .topbar{padding-block:4px;min-height:38px}
 body[data-layout=Studio] .artifact{padding:8px}body[data-layout=Studio] .artifact iframe,body[data-layout=Studio] .art-bar{width:100%}
 body[data-layout=Studio] .lightbox img{max-width:98vw;max-height:96vh}
 #codeDiff{background:var(--surface);color:var(--text);width:min(960px,94vw);border-radius:10px;border:1px solid var(--border);max-height:85vh}
+#watchBox{box-sizing:border-box;width:min(555px,94vw);max-height:88vh;overflow:auto;resize:both;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:16px;padding:20px;font:inherit;line-height:1.45}
+#watchBox::backdrop{background:#03071099}
+#watchBox strong{font-size:1.35em}
+#watchBox header,.watchCard>div{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#watchBox p,.watchCard span,.watchCard p{color:var(--dim);margin:7px 0 13px;font-size:.94em}
+#watchBox select,#watchBox input[type=number]{display:block;width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:8px;background:var(--surface2);color:var(--text);padding:8px;font:inherit;margin:5px 0}
+#watchBox label{display:block;margin:9px 0}
+#watchBox input[type=checkbox]{accent-color:var(--accent);vertical-align:middle}
+.watchGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:10px}
+#watchBox section{border-top:1px solid var(--border);margin-top:17px;padding-top:15px}
+#watchSave{background:var(--accent);color:var(--bg);font-weight:650;padding:8px 14px;margin-right:10px}
+#watchImage img{max-width:100%}
+.watchCard{margin:0 0 12px;padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:12px}
+.watchCard p{margin:6px 0 0}
 #codeDiff::backdrop{background:#0009}#codeDiff pre{overflow:auto;max-height:68vh;font:13px/1.5 var(--mono)}
 .codeframe{position:relative;margin:8px 0 14px;min-width:0;max-width:100%}
 .codeframe .codehead{display:flex;align-items:center;gap:6px;background:var(--surface3);border:1px solid var(--border);border-radius:8px 8px 0 0;padding:4px 10px;min-height:33px;font:12px var(--sans);user-select:none}
@@ -1433,6 +1469,10 @@ body.slim #sash{display:none}
 
 .hub{width:min(1060px,96vw);height:min(760px,93vh);max-width:none;max-height:none;padding:0;overflow:hidden;border:1px solid var(--border);border-radius:16px;background:var(--bg);color:var(--text);box-shadow:0 24px 80px #0006;font:14px/1.45 var(--sans)}
 #memoryOpen{font:inherit;font-size:12px;flex:1;min-width:max-content;justify-content:center;white-space:nowrap;padding:7px 6px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:8px;cursor:pointer}
+#turnMemory{color:var(--accent);background:var(--surface);border:1px solid var(--border);margin:0 10px 7px;padding:5px 8px;border-radius:8px;font:inherit;font-size:12px;white-space:normal;cursor:pointer}
+#turnMemory[hidden],#memoryManager [hidden]{display:none!important}
+#memoryManager .mCompare{border-left:3px solid var(--accent);background:var(--bg);padding:8px 12px;margin:8px 0}
+#memoryManager .mCard blockquote{margin:8px 0;padding:4px 10px;border-left:2px solid var(--border)}
 #memoryOpen:hover{border-color:var(--accent)}
 #memoryManager header select{width:auto;max-width:min(45vw,300px);margin:0}
 #memoryManager main{grid-template-columns:178px minmax(0,1fr)}
@@ -1631,6 +1671,21 @@ dialog.wfApproval{color-scheme:dark;color:#eef1f6;background:#191e27;border:1px 
 #flows .wfAvailability{color:var(--accent);white-space:normal;overflow-wrap:anywhere}
 #flows .wfModelName{display:none;overflow-wrap:anywhere}
 #flows label:focus-within .wfModelName,#flows label:hover .wfModelName{display:block}
+aside.sidebar{padding-top:9px;overflow-y:auto}
+.sidebar>.labLinks{margin-bottom:5px}
+#sidebarTools{margin:0 10px 7px;font-size:12px}
+#sidebarTools summary{cursor:pointer;border-radius:6px;padding:6px 4px;color:var(--muted)}
+#sidebarTools summary:hover{background:var(--surface2);color:var(--text)}
+#sidebarTools[open] summary{margin-bottom:5px}
+#sidebarTools .labLinks{margin:0 0 5px}
+#sidebarTools :is(.pdRow,#historyTools){margin:0;padding:0 0 5px}
+#toolCounts{font-size:11px;color:var(--accent);margin-left:7px;overflow-wrap:anywhere}
+#sidebarTools[open] #toolCounts{display:none}
+.sidebar .side-head{border-top:1px solid var(--border);border-bottom:0}
+.sidebar .chatlist{min-height:85px}
+#studioWrap{display:flex;align-items:center;gap:6px}
+#studioWrap.on .select{border-color:var(--accent);color:var(--accent)}
+#studioMode option{background:var(--surface2);color:var(--text)}
 </style>
 </head>
 <body>
@@ -1652,18 +1707,23 @@ dialog.wfApproval{color-scheme:dark;color:#eef1f6;background:#191e27;border:1px 
 
 <div class="shell">
   <aside class="sidebar">
+    <div class="labLinks"><button id="hubOpen">Projects</button><button id="memoryOpen" title="Memory Manager">Memory</button></div>
+    <details id="sidebarTools">
+      <summary>More tools<span id="toolCounts"></span></summary>
+      <div class="labLinks"><button id="labOpen" title="Routing, preferences, performance and benchmarks">Model Lab</button></div>
+    <div class="pdRow"><button class="dbtn" id="flowOpen" title="Build and monitor agent workflows">Workflows<span id="flowBadge"></span></button><button class="dbtn" id="pdOpen">Productivity<span id="pdBadge"></span><span id="pdQueue"></span></button></div>
+    <div id="historyTools"><button class="dbtn" id="branchOpen" title="Branch this conversation from a previous message">Branch</button><button class="dbtn" id="recoveryOpen">Recovery</button></div>
+    </details>
+    <button id="turnMemory" hidden aria-live="polite"></button>
     <div class="side-head">
-      <input class="filter" id="search" placeholder="Filter chats…" autocomplete="off">
-      <button class="newchat" id="new" title="New chat (Ctrl+N)">+</button>
+      <input class="filter" id="search" placeholder="Search chats…" aria-label="Search chats" autocomplete="off">
+      <button class="newchat" id="new" aria-label="New chat" title="New chat (Ctrl+N)">+</button>
     </div>
     <div id="hitnote" class="hitnote hidden"></div>
     <div id="selbar" class="selbar hidden"><span id="selcount"></span><button id="selDel">Delete</button><button id="selUp">↑</button><button id="selDown">↓</button></div>
     <div id="hits" class="hidden"></div>
     <!-- The grouping control sits with the list it re-orders, not in the top bar: it is a
          view setting for this pane. Hidden when no chat has a project (see paintGroupBtn). -->
-    <div class="labLinks"><button id="hubOpen">Projects</button><button id="memoryOpen" title="Memory Manager">Memory</button><button id="labOpen" title="Routing, preferences, performance and benchmarks">Model Lab</button></div>
-    <div class="pdRow"><button class="dbtn" id="flowOpen" title="Build and monitor agent workflows">Workflows<span id="flowBadge"></span></button><button class="dbtn" id="pdOpen">Productivity<span id="pdBadge"></span><span id="pdQueue"></span></button></div>
-    <div id="historyTools"><button class="dbtn" id="branchOpen" title="Branch this conversation from a previous message">Branch</button><button class="dbtn" id="recoveryOpen">Recovery</button></div>
     <div id="navShortcuts"><button class="dtext" id="pins" title="Pinned chats"></button><button class="dtext" id="stars" title="Favorites"></button><button class="dtext" id="recent" title="Recent projects"></button></div>
     <button class="groupbtn hidden" id="navReset"></button>
     <button class="groupbtn hidden" id="groupBtn" title="Group the chat list by project">Group by project</button>
@@ -1721,7 +1781,8 @@ dialog.wfApproval{color-scheme:dark;color:#eef1f6;background:#191e27;border:1px 
             <button class="icon-action" id="mic" title="Dictate">🎤</button>
             <button class="icon-action" id="tts" title="Read aloud">🔊</button>
             <div class="send-spacer"></div>
-            <button class="stop hidden" id="stop">Stop</button>
+            <button class="stop hidden" id="stop" title="Stop the current turn">Stop</button>
+            <button class="stop hidden" id="stopAll" title="Stop this chat's turn, agents, reviews, workflow and background commands">Stop All</button>
             <button class="send" id="send">Send</button>
           </div>
 
@@ -1746,8 +1807,8 @@ dialog.wfApproval{color-scheme:dark;color:#eef1f6;background:#191e27;border:1px 
     <div class="controls">
       <div class="controls-inner">
         <div class="ctrl"><span class="ctrl-label">Thinking</span>
-          <select class="select" id="thinking" title="Thinking level">
-            <option value="none">off</option>
+          <select class="select" id="thinking" title="Thinking level · remembered for new chats">
+            <option value="default">default</option><option value="none">off</option>
             <option value="low">low</option>
             <option value="medium">medium</option>
             <option value="high">high</option>
@@ -1755,12 +1816,17 @@ dialog.wfApproval{color-scheme:dark;color:#eef1f6;background:#191e27;border:1px 
           </select>
         </div>
         <div class="ctrl"><span class="ctrl-label">Temp</span>
-          <select class="select" id="temp" title="Temperature">
+          <select class="select" id="temp" title="Temperature · remembered for new chats">
             <option value="">server</option><option value="0.0">0.0</option><option value="0.1">0.1</option><option value="0.2">0.2</option><option value="0.3">0.3</option><option value="0.4">0.4</option><option value="0.5">0.5</option><option value="0.6">0.6</option><option value="0.7">0.7</option><option value="0.8">0.8</option><option value="0.9">0.9</option><option value="1.0">1.0</option><option value="1.1">1.1</option><option value="1.2">1.2</option><option value="1.3">1.3</option><option value="1.4">1.4</option><option value="1.5">1.5</option><option value="1.6">1.6</option><option value="1.7">1.7</option><option value="1.8">1.8</option><option value="1.9">1.9</option><option value="2.0">2.0</option>
           </select>
         </div>
-        <label class="toggle" id="studioWrap" title="Studio mode: off / full / pure">
-          <input type="checkbox" id="studioBox"><span id="studioLbl">Studio</span>
+        <label id="studioWrap"><span class="ctrl-label">Studio</span>
+          <select class="select" id="studioMode" aria-label="Studio mode">
+            <option value="off" title="Use your regular DeskPilot setup">Off</option>
+            <option value="pure" title="Only the conversation, no system message">Pure</option>
+            <option value="balanced" title="Light creative guidance without project context">Balanced</option>
+            <option value="full" title="Detailed creative guidance with available project context">Full</option>
+          </select>
         </label>
         <label class="toggle" id="planWrap"
                title="Plan mode: the assistant may read, research and draft a plan, but every tool that would change something is refused until you approve it">
