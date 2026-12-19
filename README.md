@@ -4,9 +4,9 @@
 
 [Download DeskPilot](https://github.com/shuhdonk/DeskPilot/releases/latest) · [Windows setup](INSTALL_WINDOWS.md) · [Linux setup](INSTALL_LINUX.md) · [Workflows](#workflows) · [Tool reference](#tool-reference)
 
-![DeskPilot 1.2.207 with file permissions and the Context inspector open](assets/DeskPilot.jpg)
+![DeskPilot in Minimalist mode showing a code review summary](assets/DeskPilot.jpg)
 
-![DeskPilot 1.2.207 settings window](assets/DeskPilot-Settings.jpg)
+![DeskPilot with the project sidebar and Context inspector open](assets/DeskPilot2.jpg)
 
 ## Agents and code review
 
@@ -120,7 +120,7 @@ Download the Windows installer or Linux ZIP. In **Settings → Models**, enter y
 [Download DeskPilot](https://github.com/shuhdonk/DeskPilot/releases/latest) · [Windows Installation Instructions](INSTALL_WINDOWS.md) · [Linux Installation Instructions](INSTALL_LINUX.md)
 
 <details>
-<summary>Settings screenshot · 1.2.207</summary>
+<summary>Model connections and consultant settings</summary>
 
 ![DeskPilot advanced model settings](assets/DeskPilot-Settings.jpg)
 
