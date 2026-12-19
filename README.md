@@ -8,6 +8,8 @@
 
 ![DeskPilot with the project sidebar and Context inspector open](assets/DeskPilot2.jpg)
 
+![DeskPilot with the project sidebar and Context inspector open](assets/DeskPilot-Settings.jpg)
+
 ## Agents and code review
 
 - **Agent checkpoints** - Keep key decisions and progress when older tool results are shortened. Give reviewers a separate verification assignment and see incomplete reviews.
