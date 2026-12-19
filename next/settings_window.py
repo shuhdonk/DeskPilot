@@ -635,6 +635,9 @@ class Api(EditClipboard):
         url = str(probe_settings.get("server_url") or "").strip()
         key = str(probe_settings.get("api_key") or "").strip() or "sk-local"
         try:
+            if app.plan.is_plan(url):
+                return {"ok": False, "lines": ["Sampling probes are unavailable on the ChatGPT plan."],
+                        "status": "ChatGPT uses provider defaults"}
             client = cls(base_url=url or None, api_key=key,
                          timeout=app.VERIFY_TIMEOUT, max_retries=0)
         except Exception as e:
@@ -745,6 +748,31 @@ class Api(EditClipboard):
         return {"server_url": row["server_url"], "api_key": row["api_key"] or "sk-local",
                 "model": row["model_name"]}
 
+    def chatgpt_plan(self, action: str, account: str = "", model: str = "") -> dict:
+        """Run plan actions on the settings bridge, never return a credential."""
+        pl = app.plan
+        if action not in ("save", "agent"):
+            return pl.settings_action(action, account)
+        info = pl.settings_action("status", account)
+        row = next((a for a in info.get("accounts", []) if a["id"] == account), None)
+        if not row or not row["confirmed"] or not row["allowed"]:
+            return {"ok": False, "message": "Enable plan use in Connections first."}
+        url = pl.PLAN + account
+        try:
+            pl._access(url, model)
+        except Exception:
+            return {"ok": False, "message": "Refresh your ChatGPT models and check plan access."}
+        name = ("ChatGPT " + model[:32] + " " + account[:6])
+        if action == "agent":
+            return self.endpoint_add(name.replace(" ", "-"), url, "", model)
+        with self._lock:
+            _fresh(self)
+            rows = app._profiles(self._settings)
+            match = next((r for r in rows if r["server_url"] == url and r["model_name"] == model), None)
+            if match:
+                return dict(self._connections(), name=match["name"], message="Already saved")
+        return self.connection_save("", dict(name=name, server_url=url, model_name=model), True)
+
     def connections_list(self) -> Dict[str, Any]:
         with self._lock:
             _fresh(self)
@@ -765,6 +793,7 @@ class Api(EditClipboard):
         return {"ok": True, "connections": rows, "max": app.CONNECTION_PROFILES_MAX,
                 "current": dict(Api._conn_public(cur), saved_as=name, exact=exact,
                                 untouched=default),
+                "consultant2": self._settings.get("consultant2_profile",""),
                 "consultant": {"mode": mode, "server_url": con["server_url"],
                                "model": con["model"],
                                "has_key": con["api_key"] not in ("", "sk-local")},
@@ -836,6 +865,8 @@ class Api(EditClipboard):
                     errs[k] = e
             new["api_key"], e = _pick_key(values.get("api_key"), clear_key, base.get("api_key"),
                                           base.get("server_url"), url)
+            if app.plan.is_plan(url):
+                new["api_key"], e = "", ""
             if e:
                 errs["api_key"] = e
             if errs:
@@ -848,6 +879,8 @@ class Api(EditClipboard):
             if idx is None:
                 rows.append(row)
             else:
+                if self._settings.get("consultant2_profile") == rows[idx]["name"]:
+                    self._settings["consultant2_profile"] = name
                 rows[idx] = row
             self._settings["connection_profiles"] = rows
             if active:
@@ -878,6 +911,8 @@ class Api(EditClipboard):
             _fresh(self)
             if self._active_name()[0] == name:
                 return {"ok": False, "message": "That one is in use. Switch to another first."}
+            if self._settings.get("consultant2_profile") == name:
+                self._settings["consultant2_profile"] = ""
             self._settings = app.profile_delete(self._settings, name)
             return self._done("Deleted %s" % name)
 
@@ -934,6 +969,20 @@ class Api(EditClipboard):
         self._model_entries = []
         self._normalize_models(self._settings)
 
+    def consultant2_set(self, name: str) -> Dict[str, Any]:
+        with self._lock:
+            _fresh(self)
+            if name:
+                row = app.profile_apply(self._settings, name)
+                if not row.get("server_url") or not row.get("model_name"):
+                    return {"ok":False,"message":"Choose a saved connection with a model."}
+                if not app.helper_allowed(self._settings,row["server_url"]):
+                    return {"ok":False,"message":"Direct OpenAI API billing is disabled with ChatGPT."}
+                if "consultant2" in app.endpoint_names(self._settings):
+                    return {"ok":False,"message":"Rename the subagent endpoint named consultant2 first."}
+            self._settings["consultant2_profile"] = name
+            return self._done("Consultant 2: "+(name or "Off"))
+
     def consultant_set(self, mode: str, values: Optional[Dict[str, Any]] = None,
                        clear_key: bool = False) -> Dict[str, Any]:
         """"off", "use:<connection name>", or "custom" with its own server, key and model."""
@@ -948,6 +997,8 @@ class Api(EditClipboard):
                 row = Api._conn_row(vals) if vals else {}
                 if not row or _url_error(row["server_url"]) or not row["model_name"]:
                     return {"ok": False, "message": "That connection needs a server and a model."}
+                if not app.helper_allowed(self._settings,row["server_url"]):
+                    return {"ok":False,"message":"Direct OpenAI API billing is disabled with ChatGPT."}
                 self._set_consultant(Api._consultant_from(row))
                 return self._done("Consultant: %s" % mode[4:])
             old = self._consultant_row()
@@ -1221,6 +1272,7 @@ class Api(EditClipboard):
                 "main_model": str(self._settings.get("model_name") or ""),
                 "consultant": str(self._settings.get("expert_model") or "")
                 if app.consultant_ready(self._settings) else "",
+                "consultant2": (app.consultant_slot(self._settings,"consultant2") or {}).get("model",""),
                 "role_max": app.AGENT_ROLE_MAX, "instr_max": app.AGENT_INSTR_MAX,
                 "reviews_on": on, "review_note": note,
                 "reviewers": [{"name": r["name"], "model": r["model"], "where": r["where"]}

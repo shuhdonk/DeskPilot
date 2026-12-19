@@ -336,6 +336,12 @@ select{font-family:inherit; font-size:inherit}
 @media(max-width:720px){#flows .pair{grid-template-columns:1fr}}
 .ssum.atop b{ color:var(--text); font-size:calc(var(--fs) * 12.5 / 13); font-weight:650; }
 .ahd{ display:flex; align-items:center; flex-wrap:wrap; gap:5px 8px; }
+/* Keep the collapse control within reach while reading a long transcript. */
+.acard.sel > .ahd{ position:sticky; top:0; z-index:1; background:var(--surface3);
+  margin:-5px -5px 0; padding:5px; }
+.ahd [data-agent-toggle]{ margin-left:auto; min-height:24px; color:var(--text); font-family:inherit; }
+.ahd [data-agent-toggle][aria-expanded="true"]{ color:var(--accent); border-color:currentColor; }
+.ahd [data-agent-toggle]:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
 .anm{ font-size:calc(var(--fs) * 13.5 / 13); font-weight:650; color:var(--text); flex:0 1 auto; min-width:0; max-width:100%; overflow-wrap:anywhere; }
 .acard.rcard .anm{ flex-basis:100%; }
 .arole{ flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
@@ -913,6 +919,7 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
 .icon-action:hover{background:var(--surface2); color:var(--text)}
 .icon-action.on{color:var(--accent); background:color-mix(in srgb, var(--accent) 14%, transparent)}
 .send-spacer{flex:1}
+.send-actions{display:contents}
 .send{
   border:none; border-radius:8px; padding:7px 18px; font-weight:600; font-size:calc(var(--fs) * 12.5 / 13);
   background:var(--accent2); color:#fff;
@@ -1267,6 +1274,15 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
   font-size:calc(var(--cfs) * 0.77); letter-spacing:.06em; text-transform:uppercase;
   color:var(--dim); font-weight:700}
 .transcript .turn.user .body{color:var(--text)}
+.transcript .turn.user.review-turn{max-width:min(100%,780px);background:var(--surface);
+ border-color:var(--border);border-radius:10px;padding:0}
+.review-report>summary{padding:8px 12px;cursor:pointer;color:var(--dim);font-size:max(12px,.92em);
+ font-weight:600;line-height:1.5;overflow-wrap:anywhere;border-radius:9px}
+.review-report>summary:hover{color:var(--text);background:var(--surface2)}
+.review-report>summary.review-warning{color:var(--warning)}
+.review-report[open]{padding:0 12px 10px}
+.review-report[open]>summary{margin:0 -12px 9px;border-bottom:1px solid var(--border)}
+.review-report .body{overflow-wrap:anywhere}
 /* A blank line between turns is spacing, and the renderer emits it OUTSIDE the bubbles, so it must
    not pick up bubble chrome even if a future grouping change moves it inside. */
 .transcript .turn.user .blank{background:none; border:0; padding:0}
@@ -1367,7 +1383,7 @@ button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);ou
 /* Keep the one-line height and padding defined with #text. */
 .composer-foot{gap:3px}
 .controls-inner{gap:8px}
-body.simple .controls-inner>.ctrl,body.simple #studioWrap:not(.on),body.simple #promptWrap{display:none}
+body.simple:not(.mini-controls) .controls-inner>.ctrl,body.simple:not(.mini-controls) #studioWrap:not(.on),body.simple:not(.mini-controls) #promptWrap{display:none}
 #advanced{font-size:11px}
 #permissions{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:6px 9px;border-top:1px solid var(--border);max-height:100px;overflow:auto}
 #permissions .dbtn{padding:5px 8px;gap:5px;font-size:max(11px,.9em)}
@@ -1385,6 +1401,8 @@ body.simple .controls-inner>.ctrl,body.simple #studioWrap:not(.on),body.simple #
 #deskMenu .option{width:100%;margin-top:4px;white-space:normal;overflow-wrap:anywhere;text-align:left}
 #deskMenu .option.on{border-color:var(--accent);color:var(--accent)}
 #deskMenu .rowp{display:flex;align-items:center;gap:4px;border-top:1px solid var(--border);padding:7px 0;font-size:max(11px,.92em)}
+#activityMode{margin-left:auto;color:var(--text);font:inherit;cursor:pointer}
+#activityMode option{background:var(--surface2);color:var(--text)}
 .rowp>span{flex:1;min-width:0;overflow-wrap:anywhere}
 .rowp button{border:1px solid transparent;background:transparent;color:var(--dim);border-radius:5px;padding:4px 7px}
 .rowp button:hover{border-color:var(--border)}
@@ -1402,7 +1420,7 @@ body.bigPanel{--overlay-width:min(65vw,960px)}
 body[data-detached] .shell>:not(#panel),body[data-detached] .topbar,body[data-detached] #deskStatus,body[data-detached] .panel-head button{display:none!important}
 body[data-detached] #panel{display:flex!important;flex:1;width:100%;max-width:100%}
 body[data-detached] .panel-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-body.focus .shell>:not(.main),body.focus .topbar>:not(#focusBtn):not(#t-title):not(.metrics):not(.spacer),body.focus #deskStatus,body.focus .controls,body.focus #permissions,body.focus .toolstrip{display:none!important}
+body.focus:not(.minimalist) .shell>:not(.main),body.focus .topbar>:not(#focusBtn):not(#t-title):not(.metrics):not(.spacer),body.focus #deskStatus,body.focus:not(.minimalist) :is(.controls,#permissions,.toolstrip){display:none!important}
 body.focus .main{width:100%;max-width:1050px;margin:auto}
 body.focus .topbar{padding-block:4px;min-height:38px}
 body[data-layout=Studio] .artifact{padding:8px}body[data-layout=Studio] .artifact iframe,body[data-layout=Studio] .art-bar{width:100%}
@@ -1505,6 +1523,7 @@ body.slim #sash{display:none}
 @media(max-width:760px){#memoryManager main{display:flex;flex-direction:column}#memoryManager aside{display:flex;flex:none;gap:5px;overflow:auto;padding:5px 10px;border-bottom:1px solid var(--border)}#memoryManager aside button{width:auto;white-space:nowrap}#memoryManager aside small,#memoryManager header .opt{display:none}#memoryManager section{padding:12px}#memoryManager .pair{grid-template-columns:minmax(0,1fr)}#memoryManager header{padding:10px;gap:6px}}
 .labLinks{display:flex;gap:5px;margin:0 10px 8px;flex-wrap:wrap}
 .labLinks #hubOpen,.labLinks #labOpen{margin:0;flex:1;white-space:nowrap;justify-content:center;padding:7px 6px;font-size:12px;min-width:max-content}
+#usageOpen{justify-content:center;flex:1}
 #labOpen{border-radius:8px;color:var(--text);background:var(--surface2);border:1px solid var(--border);cursor:pointer}
 #labOpen:hover,#labSignal:hover{border-color:var(--accent);color:var(--accent)}
 #labSignal{max-width:95%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font:12px var(--sans);background:none;color:var(--accent);border:0;cursor:pointer;padding:4px 2px}
@@ -1686,6 +1705,113 @@ aside.sidebar{padding-top:9px;overflow-y:auto}
 #studioWrap{display:flex;align-items:center;gap:6px}
 #studioWrap.on .select{border-color:var(--accent);color:var(--accent)}
 #studioMode option{background:var(--surface2);color:var(--text)}
+
+/* Same live token readout in both layouts. A deep green keeps the small text
+   legible on the paper-colored theme. Warnings always take precedence. */
+:root{--token-green:#54e890}
+html[data-theme="light"]{--token-green:#087843}
+#ctx-t,#ctx-max,#t-tps,.transcript .turn-stats{color:var(--token-green)!important}
+.transcript .turn-stats.has-warning{color:var(--warning)!important;font-weight:650}
+
+/* Minimalist is a presentation layer over the current workspace. Keep the
+   actual composer, transcript, Inspector and chat controls mounted. */
+.mini-only{display:none}
+body.minimalist .mini-only{display:flex;align-items:center}
+body.minimalist :is(.topbar,.sash,#deskStatus,.turn-time,#advanced),
+body.minimalist:not(.mini-controls) :is(.controls,#permissions,.toolstrip,#edit){display:none!important}
+body.minimalist .shell>.main{order:1!important;max-width:none;margin:0;width:auto}
+body.minimalist .transcript{padding:22px max(40px,calc((100% - 960px)/2)) 14px}
+body.minimalist .composer-wrap{padding:5px max(12px,calc((100% - 960px)/2)) 14px}
+body.mini-controls .composer-wrap{padding-bottom:6px}
+body.mini-controls .controls{padding:0 max(12px,calc((100% - 960px)/2)) 10px;max-height:26vh;overflow:auto}
+body.mini-controls .controls-inner{gap:6px 8px}
+#miniControls{gap:4px;min-height:30px;font-weight:500;margin-right:4px}
+#miniControls .ico{width:14px;height:14px}
+#miniControls[aria-expanded=true]{color:var(--accent);background:var(--surface2)}
+#miniControls[aria-expanded=true] .ico{transform:rotate(180deg)}
+body.minimalist .composer-foot{position:relative;flex-wrap:wrap}
+body.minimalist .composer-foot>button{flex-shrink:0}
+/* In the regular layout display:contents leaves the audio buttons on the left.
+   In Minimalist keep both beside Send, even when the whole group wraps. */
+body.minimalist .send-spacer{display:none}
+body.minimalist .send-actions{display:flex;gap:4px;align-items:center;flex-wrap:wrap;justify-content:flex-end;margin-left:auto;max-width:100%}
+body.minimalist #stop.hidden + #stopAll{order:-1}
+body.minimalist #text{max-height:min(var(--text-max,220px),35vh)}
+body.minimalist #ctxBlock{flex-wrap:wrap;gap:5px;padding:4px;min-width:0;max-width:100%}
+body.minimalist #ctxBlock .meter{display:none}
+body.minimalist #ctxBlock .ctrl-label{color:var(--muted)}
+/* Use the right margin when it can hold the live numbers. Timings stay
+   together above Context when the margin fits only one group at a time. */
+body.minimalist #miniMetrics{display:flex;align-items:center;flex-wrap:wrap;gap:0 10px;
+ min-width:0;max-width:100%;font-variant-numeric:tabular-nums;line-height:1.3}
+body.minimalist #miniMetrics.outside{position:absolute;left:calc(100% + 14px);top:calc(50% - 1.5px);
+ transform:translateY(-50%);width:max-content;max-width:var(--mini-room)}
+/* In a narrow margin keep the percentage beside Context and use a
+   separate line for both token counts, anchored above the lower edge. */
+body.minimalist #miniMetrics.stack-context{left:calc(100% + 8px);top:auto;bottom:2px;transform:none;
+ flex-direction:column;flex-wrap:nowrap;align-items:flex-start}
+body.minimalist #miniMetrics.stack-context #ctxBlock{row-gap:0;line-height:1.25;padding-block:1px}
+#miniMetrics.stack-context #ctxBlock::after{content:"";order:1;flex-basis:100%}
+#miniMetrics.stack-context :is(#ctx-t,#ctx-max){order:2}
+#miniTimings{display:flex;align-items:center;gap:12px;padding-inline:4px}
+#miniTimings:not(:has(.pill:not(:empty))){display:none}
+#miniTimings .pill{background:none;border:0;padding:0;font:inherit;font-size:max(11px,.91em);color:var(--token-green)}
+body.minimalist .composer-inner>#miniMetrics{justify-content:flex-end;margin-top:4px}
+body.minimalist .composer-wrap:has(.composer-inner>#miniMetrics){padding-bottom:6px}
+body.minimalist .shell>.mini-handle{position:absolute;top:50%;transform:translateY(-50%);
+ padding:0;justify-content:center;width:28px;height:46px;color:var(--muted);cursor:pointer;
+ background:var(--surface);border:1px solid var(--border);border-radius:9px;z-index:5}
+body.minimalist #miniChats{left:0;border-radius:0 9px 9px 0;border-left:0}
+body.minimalist #miniInspector{right:0;border-radius:9px 0 0 9px;border-right:0}
+body.minimalist #miniExit{display:flex!important;right:9px;top:8px;transform:none;width:28px;height:28px;z-index:10}
+body.minimalist .shell>.mini-handle:is(:hover,:focus-visible){color:var(--accent);background:var(--surface2)}
+body.minimalist .mini-handle[aria-expanded=true]{display:none}
+#miniInspector.need::after{content:"";position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:var(--warning)}
+body.minimalist .mini-history-head{padding:0 10px 8px;font-weight:600;gap:5px}
+.mini-history-head span{margin-right:auto}
+body.minimalist #panel .panel-head{padding-right:48px}
+body.minimalist #panelWide{display:none}
+body.minimalist :is(#miniPinChats,#miniPinInspector):disabled{cursor:default;opacity:.45}
+body.minimalist :is(#miniPinChats,#miniPinInspector)[aria-pressed=true]{background:var(--surface2)}
+body.minimalist .shell>:is(#chatSidebar,#panel){display:none!important;position:relative;
+ top:auto;bottom:auto;left:auto!important;right:auto!important;order:0;flex:0 0 var(--mini-width);
+ width:var(--mini-width);max-width:calc(100% - 40px);box-shadow:none}
+body.minimalist .shell>#panel{order:2;border-right:0}
+body.minimalist .shell>:is(#chatSidebar,#panel).mini-open{display:flex!important}
+/* Narrow windows keep the open panels in their own scrollable area.
+   Reserve room for the actual composer, including expanded controls. */
+body.minimalist .shell.mini-above{
+ --panes-h:clamp(110px,min(42%,100% - var(--mini-composer,108px) - 96px),395px);
+ display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:var(--panes-h) minmax(0,1fr)}
+body.minimalist .shell.mini-above>.main{grid-column:1/-1;grid-row:-2/-1}
+body.minimalist .shell.mini-above>:is(#chatSidebar,#panel).mini-open{
+ grid-row:1;min-width:0;width:auto;max-width:none;border-bottom:1px solid var(--border);overflow-y:auto}
+body.minimalist .shell.mini-above.mini-pair{grid-template-columns:minmax(0,4fr) minmax(0,5fr)}
+body.minimalist .shell.mini-above.mini-pair>#panel{grid-column:2}
+body.minimalist .shell.mini-above.mini-stack{
+ --panes-h:clamp(210px,min(55%,100% - var(--mini-composer,108px) - 60px),560px);
+ grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,calc(var(--panes-h)/2)) minmax(0,1fr)}
+body.minimalist .shell.mini-above.mini-stack>#panel.mini-open{grid-column:1;grid-row:2}
+body.minimalist .shell.mini-above:is(:not(.mini-pair),.mini-stack) .mini-history-head{padding-right:48px}
+body.minimalist .shell.mini-above>.mini-handle:not(#miniExit){top:calc(50% + var(--panes-h)/2)}
+body.minimalist .mini-history-head{position:sticky;top:-9px;z-index:1;background:var(--surface)}
+body.minimalist .shell.mini-above #panelBody{min-height:80px}
+body.minimalist .shell.mini-stack #chatSidebar{display:grid!important;
+ grid-template-columns:minmax(0,1fr) auto;grid-auto-rows:max-content;align-content:start}
+body.minimalist .shell.mini-stack #chatSidebar>:not(.labLinks,#sidebarTools){grid-column:1/-1}
+body.minimalist .shell.mini-stack #chatSidebar>.labLinks{grid-column:1}
+body.minimalist .shell.mini-stack #chatSidebar>#sidebarTools:not([open]){grid-column:2}
+body.minimalist .shell.mini-stack #chatSidebar>#sidebarTools[open]{grid-column:1/-1}
+body.minimalist .shell.mini-stack #chatSidebar>#navShortcuts{grid-column:1}
+body.minimalist .shell.mini-stack #chatSidebar>#groupBtn{grid-column:2;margin-block:3px}
+body.minimalist .shell.mini-stack .chatlist{min-height:0;overflow:visible}
+@media(max-width:630px){
+ .topbar .brand{display:none}
+ .topbar #t-title{min-width:0}
+ .topbar #t-status{max-width:9ch}
+ .topbar{gap:4px;padding-inline:4px}
+ body.minimalist #ctxBlock .ctrl-label{display:none}
+}
 </style>
 </head>
 <body>
@@ -1700,17 +1826,25 @@ aside.sidebar{padding-top:9px;overflow-y:auto}
   <div class="metrics"><span id="t-status" class="pill"></span></div>
   <button class="dbtn" id="modelPick" title="Select model"></button>
   <button class="dbtn" id="layoutBtn" title="Workspace layout"></button>
+  <button class="icon-btn" id="minimalBtn" title="Minimalist mode (Ctrl+Shift+M)" aria-label="Minimalist mode" aria-keyshortcuts="Control+Shift+M" aria-pressed="false"></button>
   <button class="icon-btn" id="focusBtn" title="Fullscreen focus (F11)"></button>
   <button class="icon-btn" id="themeBtn" title="Appearance and tool display"></button>
   <button class="icon-btn" id="panelBtn" title="Inspector: files this conversation changed">⊟</button>
 </header>
 
 <div class="shell">
-  <aside class="sidebar">
+  <button class="mini-only mini-handle" id="miniExit" aria-label="Leave minimalist mode" title="Leave minimalist mode (Ctrl+Shift+M)" aria-keyshortcuts="Control+Shift+M"></button>
+  <button class="mini-only mini-handle" id="miniChats" title="Chat history (Ctrl+K)" aria-label="Chat history" aria-controls="chatSidebar" aria-expanded="false"></button>
+  <button class="mini-only mini-handle" id="miniInspector" title="Inspector" aria-label="Inspector" aria-controls="panel" aria-expanded="false"></button>
+  <aside class="sidebar" id="chatSidebar">
+    <div class="mini-only mini-history-head"><span>Chat history</span>
+      <button class="dtext" id="miniPinChats" title="Pin chat history" aria-pressed="false"></button>
+      <button class="dtext" id="miniCloseChats" title="Close chat history" aria-label="Close chat history"></button>
+    </div>
     <div class="labLinks"><button id="hubOpen">Projects</button><button id="memoryOpen" title="Memory Manager">Memory</button></div>
     <details id="sidebarTools">
       <summary>More tools<span id="toolCounts"></span></summary>
-      <div class="labLinks"><button id="labOpen" title="Routing, preferences, performance and benchmarks">Model Lab</button></div>
+      <div class="labLinks"><button id="labOpen" title="Routing, preferences, performance and benchmarks">Model Lab</button><button id="usageOpen" class="dbtn" title="Token usage and API costs">Usage</button></div>
     <div class="pdRow"><button class="dbtn" id="flowOpen" title="Build and monitor agent workflows">Workflows<span id="flowBadge"></span></button><button class="dbtn" id="pdOpen">Productivity<span id="pdBadge"></span><span id="pdQueue"></span></button></div>
     <div id="historyTools"><button class="dbtn" id="branchOpen" title="Branch this conversation from a previous message">Branch</button><button class="dbtn" id="recoveryOpen">Recovery</button></div>
     </details>
@@ -1776,14 +1910,19 @@ aside.sidebar{padding-top:9px;overflow-y:auto}
           <textarea id="text" rows="1"
                     placeholder="Message DeskPilot… (Enter to send, Shift+Enter for a new line)"></textarea>
           <div class="composer-foot">
-            <button class="icon-action" id="attach" title="Attach files">📎</button>
+            <button class="icon-action" id="attach" title="Attach files" aria-label="Attach files">📎</button>
+            <button type="button" class="mini-only dtext" id="miniControls" aria-expanded="false"
+                    aria-controls="edit permissions tools composerControls">Controls</button>
             <button class="icon-action" id="edit" title="Edit and resend your last message">&#9998;</button>
-            <button class="icon-action" id="mic" title="Dictate">🎤</button>
-            <button class="icon-action" id="tts" title="Read aloud">🔊</button>
-            <div class="send-spacer"></div>
-            <button class="stop hidden" id="stop" title="Stop the current turn">Stop</button>
-            <button class="stop hidden" id="stopAll" title="Stop this chat's turn, agents, reviews, workflow and background commands">Stop All</button>
-            <button class="send" id="send">Send</button>
+            <div class="mini-only" id="miniMetrics"><span id="miniTimings"></span></div>
+            <div class="send-actions">
+              <button class="icon-action" id="mic" title="Dictate" aria-label="Dictate" aria-pressed="false">🎤</button>
+              <button class="icon-action" id="tts" title="Read aloud" aria-label="Read aloud" aria-pressed="false">🔊</button>
+              <div class="send-spacer"></div>
+              <button class="stop hidden" id="stop" title="Stop the current turn">Stop</button>
+              <button class="stop hidden" id="stopAll" title="Stop this chat's turn, agents, reviews, workflow and background commands">Stop All</button>
+              <button class="send" id="send">Send</button>
+            </div>
           </div>
 
           <div id="permissions" class="hidden"></div>
@@ -1804,7 +1943,7 @@ aside.sidebar{padding-top:9px;overflow-y:auto}
       </div>
     </div>
 
-    <div class="controls">
+    <div class="controls" id="composerControls">
       <div class="controls-inner">
         <div class="ctrl"><span class="ctrl-label">Thinking</span>
           <select class="select" id="thinking" title="Thinking level · remembered for new chats">
@@ -1851,6 +1990,7 @@ aside.sidebar{padding-top:9px;overflow-y:auto}
   <aside class="panel hidden" id="panel">
     <div class="panel-head">
       <span class="panel-title">Inspector</span>
+      <button class="mini-only dtext" id="miniPinInspector" title="Pin Inspector" aria-pressed="false"></button>
       <button class="dtext" id="tabOptions" title="Organize and pin inspector tabs"></button>
       <button class="dtext" id="panelWide" title="Expand or restore inspector"></button>
       <button class="dtext" id="popPanel" title="Detach inspector tab"></button>
@@ -1956,6 +2096,8 @@ const deskPaths={
  activity:'M2 12h5l3-8 4 16 3-8h5',tools:'M4 6h7m4 0h5M4 12h2m4 0h10M4 18h10m4 0h2M11 4h4v4h-4zM6 10h4v4H6zM14 16h4v4h-4z',
  check:'M5 12l4 4L19 6',close:'M6 6l12 12M6 18L18 6'}
 Object.assign(deskPaths,{
+minimal:'M4 4h16v16H4zM8 10h8m-8 4h5',restore:'M3 4h18v16H3zM3 9h18M9 9v11',
+historyPane:'M3 4h18v16H3zM9 4v16',
 menu:'M4 6h16M4 12h16M4 18h16',inspector:'M3 4h18v16H3zM15 4v16',sun:'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M19 5l-1 1M6 18l-1 1',
 attach:'M20 12l-8 8a6 6 0 0 1-8-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8',
 edit:'M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4',mic:'M9 5a3 3 0 0 1 6 0v6a3 3 0 1 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v4M9 22h6',
@@ -1970,10 +2112,13 @@ const detached = document.body.dataset.detached || "";
 let floatTab=detached, navFilter="", deskAnchor=null, permissionOpen="", lastProject="";
 const menuBox=$("deskMenu"), tabs=[...$("panelTabs").querySelectorAll(".p-tab")];
 const tabKeys=tabs.map(t=>t.dataset.tab);
-const pref={pins:[],stars:[],recent:[],lastProject:'',order:tabKeys.slice(),hidden:[],fixed:[],layout:"Develop",theme:"",accent:"",classic:false,advanced:false};
-let saving=Promise.resolve();
+const pref={pins:[],stars:[],recent:[],lastProject:'',order:tabKeys.slice(),hidden:[],fixed:[],layout:"Develop",theme:"",accent:"",classic:false,advanced:false,
+ activityMode:'compact',minimalist:false,miniPinChats:false,miniPinInspector:false,miniControls:false};
+// A live chrome update can render a project before boot returns the saved
+// pins, recent projects and layout. Never save the placeholder preferences.
+let appearanceReady=false, saving=Promise.resolve();
 function rememberUI(){
- if(detached)return;
+ if(detached||!appearanceReady)return;
  const values=JSON.parse(JSON.stringify(pref));
  saving=saving.then(()=>call("save_appearance",values));
 }
@@ -1997,18 +2142,211 @@ function deskMenu(b,title,html,wide=false){
 function deskOption(label,on=false){
  return '<button class="dbtn option'+(on?' on':'')+'">'+pEsc(label)+(on?deskIcon('check'):'')+'</button>';
 }
+
+/* The two drawers use the real sidebar and Inspector. Their visibility,
+   pinning and temporary tab are independent of the saved workspace layout. */
+let miniActive=false, miniTab="", miniLayoutKey="";
+// Open panes belong to this Minimalist session. Only pins survive leaving it.
+const miniOpen=new Set(), miniSides=["Chats","Inspector"];
+const isMinimal=()=>miniActive;
+const miniPane=side=>$(side==="Chats"?"chatSidebar":"panel");
+const miniBlocked=()=>document.querySelector("dialog[open],#modal:not(.hidden),#artifact:not(.hidden),#lightbox:not(.hidden),#ctxm:not(.hidden),.qpop:not(.hidden)");
+function miniReflow(change){
+ // Anchor the visible message when the text rewraps, without rebuilding
+ // the transcript or disturbing selections and unsent draft attachments.
+ const tail=tr.scrollHeight-tr.scrollTop-tr.clientHeight<4;
+ const top=tr.getBoundingClientRect().top;
+ const anchor=!tail&&Array.from(tr.children).find(el=>el.getBoundingClientRect().bottom>top);
+ const offset=anchor&&anchor.getBoundingClientRect().top-top;
+ change();
+ autosize();
+ if(tail)tr.scrollTop=tr.scrollHeight;
+ else if(anchor)tr.scrollTop+=anchor.getBoundingClientRect().top-tr.getBoundingClientRect().top-offset;
+}
+function miniLayout(){
+ const attention=(S.panel_agents||[]).some(a=>a.need)?"agents":(S.plan_chars>0&&!S.todos?.length?"plan":"");
+ const key=[innerWidth,S.sidebar_width,S.panel_width,pref.miniPinChats,pref.miniPinInspector,attention,...miniOpen].join("|");
+ if(key===miniLayoutKey)return;
+ miniLayoutKey=key;
+ const rail=$("miniInspector");
+ rail.dataset.attention=attention;
+ rail.classList.toggle("need",!!attention);
+ rail.title=attention?"Inspector - "+(attention==="plan"?"Plan awaiting approval":"Agent needs your attention"):"Inspector";
+ rail.setAttribute("aria-label",rail.title);
+ // Reserve real space for each open pane. When a readable chat column
+ // would no longer fit, put the panes above the chat, never over the text.
+ const shell=rail.parentElement, available=shell.clientWidth;
+ const widths={Chats:Math.max(246,Math.min(350,+S.sidebar_width||278)),
+               Inspector:Math.max(300,Math.min(460,+S.panel_width||380))};
+ const total=[...miniOpen].reduce((w,side)=>w+widths[side],0);
+ const above=total>0 && available-total<400;
+ shell.classList.toggle("mini-above",above);
+ shell.classList.toggle("mini-pair",miniOpen.size===2);
+ shell.classList.toggle("mini-stack",above&&miniOpen.size===2&&available<580);
+ for(const side of miniSides){
+  const pane=miniPane(side),pin=$("miniPin"+side);
+  const open=miniOpen.has(side),pinned=pref["miniPin"+side];
+  pane.style.setProperty("--mini-width",widths[side]+"px");
+  pane.classList.toggle("mini-open",open);
+  $("mini"+side).setAttribute("aria-expanded",String(open));
+  pin.setAttribute("aria-pressed",String(pinned));
+  pin.title=(pinned?"Unpin ":"Pin ")+(side==="Chats"?"chat history":"Inspector")+
+    (pinned?" (keep open for this session)":" to reopen in Minimalist mode");
+  pin.setAttribute("aria-label",pin.title);
+ }
+ syncMiniHeight();
+}
+function syncMiniHeight(){
+ if(!isMinimal())return;
+ // Measure the actual chat pane (pinned panels take space) and the live
+ // numbers. Keep every readout reachable even with a large UI font.
+ const metrics=$("miniMetrics"), foot=$("send").closest(".composer-foot");
+ const margin=Math.floor(foot.closest(".main").getBoundingClientRect().right-foot.getBoundingClientRect().right);
+ // At desktop scaling a million-token count can fit in the margin on
+ // its own line. Measure the two groups independently of current wrapping.
+ const ctx=$("ctxBlock"), style=getComputedStyle(ctx);
+ const pad=parseFloat(style.paddingLeft)+parseFloat(style.paddingRight);
+ const gap=parseFloat(style.columnGap);
+ const width=el=>el.getBoundingClientRect().width;
+ const label=width(ctx.querySelector(".ctrl-label"))+gap+width($("ctxPercent"));
+ const counts=width($("ctx-t"))+gap+width($("ctx-max"));
+ const stack=margin-26<pad+label+gap+counts;
+ const room=margin-(stack?16:26); // 8px either side when stacked, otherwise 14px + 12px.
+ const outside=room>=Math.max(pad+Math.max(label,counts),width($("miniTimings")));
+ // Keep the readouts out of the input area even when both sidebars
+ // leave too little margin for the counts. The same Context button
+ // moves below the composer, including any expanded tool controls.
+ const parent=outside?foot:foot.closest(".composer-inner");
+ if(metrics.parentElement!==parent)parent.append(metrics);
+ metrics.style.setProperty("--mini-room",Math.max(0,room)+"px");
+ metrics.classList.toggle("outside",outside);
+ metrics.classList.toggle("stack-context",outside&&stack);
+ const height=document.querySelector(".composer-wrap").offsetHeight+$("composerControls").offsetHeight;
+ document.body.style.setProperty("--mini-composer",height+"px");
+}
+function miniShow(side,focus=true){
+ if(!miniOpen.has(side))miniReflow(()=>{miniOpen.add(side);miniLayout()});
+ if(focus)(side==="Chats"?$("search"):$("panelTabs").querySelector(".active")||$("panelClose")).focus({preventScroll:true});
+}
+function miniHide(side){
+ if(!miniOpen.has(side))return;
+ const pinned=pref["miniPin"+side];
+ pref["miniPin"+side]=false;
+ miniReflow(()=>{miniOpen.delete(side);miniLayout()});
+ if(pinned)rememberUI();
+ $("text").focus({preventScroll:true});
+}
+function paintMiniControls(){
+ // Reveal the actual controls so all existing handlers and permission
+ // states carry over. Keep the standard layout's More/Less choice separate.
+ const open=isMinimal()&&pref.miniControls, button=$("miniControls");
+ document.body.classList.toggle("mini-controls",open);
+ button.setAttribute("aria-expanded",String(open));
+ button.title=(open?"Hide":"Show")+" editing, tool permissions and chat settings";
+}
+function setMinimal(on,save=true){
+ if(detached||on===isMinimal())return;
+ deskClose();
+ miniReflow(()=>{
+  miniActive=pref.minimalist=on;
+  document.body.classList.toggle("minimalist",on);
+  paintMiniControls();
+  $("minimalBtn").setAttribute("aria-pressed",String(on));
+  miniTab=miniLayoutKey="";
+  miniOpen.clear();
+  if(on)for(const side of miniSides)if(pref["miniPin"+side])miniOpen.add(side);
+  paintTimings();
+  if(on){
+   $("miniTimings").append($("t-tps"),$("t-ttft"));
+   $("miniMetrics").append($("ctxBlock"));
+  }else{
+   $("t-model").after($("t-tps"),$("t-ttft"));
+   $("t-ver").before($("ctxBlock"));
+   $("miniInspector").parentElement.classList.remove("mini-above","mini-pair","mini-stack");
+   for(const side of miniSides)miniPane(side).classList.remove("mini-open");
+  }
+  deskResponsive();
+  renderPanel();
+  paintTabs();
+ });
+ if(save){rememberUI();$("text").focus({preventScroll:true})}
+}
+function bindMinimal(){
+ if(detached)return;
+ for(const [id,icon] of Object.entries({minimalBtn:"minimal",miniExit:"restore",miniChats:"historyPane",
+     miniInspector:"inspector",miniPinChats:"pin",miniPinInspector:"pin",miniCloseChats:"close"}))$(id).innerHTML=deskIcon(icon);
+ $("minimalBtn").onclick=()=>setMinimal(true);
+ $("miniExit").onclick=()=>setMinimal(false);
+ $("miniControls").innerHTML="Controls"+deskIcon("down");
+ $("miniControls").onclick=()=>{
+  if(!isMinimal())return;
+  deskClose();
+  pref.miniControls=!pref.miniControls;
+  miniReflow(paintMiniControls);
+  syncMiniHeight();
+  rememberUI();
+ };
+ $("miniChats").onclick=()=>miniShow("Chats");
+ $("miniInspector").onclick=()=>{
+  const tab=$("miniInspector").dataset.attention;
+  if(tab)revealPanel(tab);
+  else miniShow("Inspector");
+ };
+ $("miniCloseChats").onclick=()=>miniHide("Chats");
+ $("panelClose").addEventListener("click",e=>{
+  if(isMinimal()){e.stopImmediatePropagation();miniHide("Inspector")}
+ },true);
+ for(const side of miniSides){
+  $("miniPin"+side).onclick=()=>{
+   pref["miniPin"+side]=!pref["miniPin"+side];
+   miniLayout();
+   rememberUI();
+  };
+ }
+ // Size the narrow layout around the composer and any open controls.
+ const foot=document.querySelector(".composer-wrap"), controls=$("composerControls");
+ // Moving the readouts to the row below changes the height we're
+ // observing. Finish this resize delivery before choosing a new row.
+ const resizeComposer=new ResizeObserver(()=>{
+  if(isMinimal())requestAnimationFrame(syncMiniHeight);
+ });
+ // The content caps at 960px. A window resize or pinned drawer can
+ // change just the side padding, leaving the content box unchanged.
+ resizeComposer.observe(foot,{box:"border-box"});
+ resizeComposer.observe(controls);
+ resizeComposer.observe($("miniTimings"));
+ resizeComposer.observe($("ctxBlock"));
+}
 document.addEventListener('pointerdown',e=>{
  if(deskAnchor&&!menuBox.contains(e.target)&&!deskAnchor.contains(e.target))deskClose();
 },true);
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&deskAnchor){e.preventDefault();e.stopImmediatePropagation();deskAnchor.focus();deskClose();return}
  if(detached||$('hub').open||$('historyDialog').open)return;
+ if((e.ctrlKey||e.metaKey||e.key==='Escape')&&!e.isComposing&&!miniBlocked()){
+  const mod=(e.ctrlKey||e.metaKey)&&!e.altKey;
+  const toggle=mod&&e.shiftKey&&e.key.toLowerCase()==="m";
+  // Escape is an explicit keyboard close only for the focused pane.
+  const close=e.key==="Escape"&&isMinimal()&&miniSides.find(side=>
+   miniOpen.has(side)&&miniPane(side).contains(document.activeElement));
+  if(toggle||close){
+   e.preventDefault();e.stopImmediatePropagation();
+   if(!e.repeat){if(toggle)setMinimal(!isMinimal());else miniHide(close)}
+   return;
+  }
+  if(mod&&!e.shiftKey&&e.key.toLowerCase()==="k"&&isMinimal())miniShow("Chats",false);
+ }
  if((e.key==='F11'||(e.key==='Escape'&&document.body.classList.contains('focus')&&!S.busy))
     &&['modal','artifact','lightbox'].every(id=>$(id).classList.contains("hidden"))&&!$('codeDiff').open){
     e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)$('focusBtn').click()
  }
 },true);
 function deskResponsive(){
+ if(isMinimal()){
+  document.body.classList.remove("tight","slim");
+  miniLayout();
+  return;
+ }
  const w=(S.sidebar===false?0:+S.sidebar_width||246);
  const p=S.panel_open?(document.body.classList.contains('bigPanel')?innerWidth*.65:+S.panel_width||380):0;
  document.body.classList.toggle('tight',innerWidth-w-p<405);
@@ -2027,6 +2365,8 @@ function deskLook(){
  document.body.classList.toggle('simple',!pref.advanced);
  $('advanced').setAttribute('aria-expanded',String(!!pref.advanced));
  $('advanced').innerHTML=deskIcon('tools')+(pref.advanced?'Less':'More');
+ if(!['compact','quiet','detailed'].includes(pref.activityMode))pref.activityMode='compact';
+ window.setActivityMode?.(pref.activityMode);
 }
 function setupDesk(values){
  if(values&&typeof values==="object"){
@@ -2038,21 +2378,40 @@ function setupDesk(values){
  pref.order=[...new Set([...pref.order,...tabKeys])].filter(x=>tabKeys.includes(x));
  if(tabKeys.every(x=>pref.hidden.includes(x)))pref.hidden=[];
  deskLook();paintTabs();
+ if(!detached)setMinimal(pref.minimalist,false);
 }
 function themeMenu(){
  const themes=['dark','light','midnight','oled','nord'];
  const colors=['#4c8dff','#9978ff','#24b3a2','#e49945','#e96a8e'];
  deskMenu($('themeBtn'),'Appearance',themes.map(t=>deskOption(({oled:"OLED Black",dark:"DeskPilot Dark",light:"Light",midnight:"Midnight",nord:"Nord"})[t],document.documentElement.dataset.theme===t)).join('')+
  '<p class="hint">Accent color</p><div class="dline">'+colors.map(c=>'<button class="swatch" title="'+c+'" style="background:'+c+'"></button>').join('')+'<input type="color" aria-label="Custom accent" value="'+(/^#[0-9a-f]{6}$/i.test(pref.accent)?pref.accent:'#4c8dff')+'"><button class="dtext" id="resetAccent">Reset</button></div>'+
- '<div class="rowp"><span>Tool display</span><button class="dbtn" id="classic">'+(pref.classic?'Classic':'Grouped')+' '+deskIcon('down')+'</button></div>');
+ '<div class="rowp"><span>Tool permissions</span><button class="dbtn" id="classic">'+(pref.classic?'Classic':'Grouped')+' '+deskIcon('down')+'</button></div>'+
+ '<div class="rowp"><label for="activityMode">Chat activity</label><select id="activityMode" class="dbtn" aria-describedby="activityHelp">'+
+ '<option value="detailed">Detailed</option><option value="compact">Compact</option><option value="quiet">Quiet</option></select></div>'+
+ '<p class="hint" id="activityHelp"></p>');
  function accent(c){pref.accent=c;deskLook();rememberUI()}
  menuBox.querySelectorAll('.option').forEach((b,i)=>b.onclick=()=>{pref.theme=themes[i];deskLook();rememberUI();themeMenu()});
  menuBox.querySelectorAll('.swatch').forEach((b,i)=>b.onclick=()=>{accent(colors[i]);themeMenu()});
  menuBox.querySelector('input').onchange=e=>accent(e.target.value);
  $('resetAccent').onclick=()=>{accent('');themeMenu()};
  $('classic').onclick=()=>{pref.classic=!pref.classic;rememberUI();renderTools();themeMenu()};
+ const mode=$('activityMode');
+ const describe=()=>{
+  $('activityHelp').textContent=({
+   detailed:'Show each tool call with its result.',
+   compact:'Group tool calls between messages. Expand a group for details.',
+   quiet:'Show live activity above the message box. Open Activity for the full history.'
+  })[mode.value];
+  placeDesk();
+ };
+ mode.value=pref.activityMode;describe();
+ mode.onchange=()=>{
+  pref.activityMode=mode.value;window.setActivityMode?.(mode.value);
+  describe();rememberUI();
+ };
 }
 function revealPanel(tab){
+ if(isMinimal()){openPanelTab(tab);miniShow("Inspector");return}
  if(!S.panel_open){S.panel_open=true;call("set_panel_open",true)}
  openPanelTab(tab);renderPanel();deskResponsive()
 }
@@ -2088,7 +2447,10 @@ async function modelMenu(){
     html+=deskOption((star(item)?'★ ':'')+(kind==='profile'?item.name+' · '+(m||'No model'):m),kind==='model'&&m===S.model)
   }
  }
+ if(String(data?.server||'').startsWith('https://chatgpt-plan.invalid/'))html+='<button class="dbtn" id="managePlanUsage" title="Check your actual usage and limits in ChatGPT">Manage usage ↗</button>';
  deskMenu(b,'Select model',html+'<button class="dbtn option" id="manageModels">Manage connections in Settings</button>',true);
+ const planUsage=menuBox.querySelector('#managePlanUsage');
+ if(planUsage)planUsage.onclick=()=>call('open_url','https://chatgpt.com/settings/usage');
  const btns=[...menuBox.querySelectorAll('.option:not(#manageModels)')];
  btns.forEach((el,i)=>{el.disabled=!!S.busy;el.onclick=()=>{deskClose();call("choose_model",...picks[i],data.server)}});
  const input=menuBox.querySelector('input');input.oninput=()=>{for(const el of btns)el.classList.toggle('hidden',!el.textContent.toLowerCase().includes(input.value.toLowerCase()));placeDesk()};
@@ -2198,19 +2560,40 @@ function permissionBar(){
  }
  if(opened&&!sections[opened])deskClose()
 }
+function paintTimings(){
+ // The bridge sends "rate · cumulative tokens · TTFT". Keep the full count
+ // in the normal status bar, and only the measured timings beside Send.
+ const split=String(S.speed||"").trim().split(/\s*·\s*TTFT\s*/i);
+ const rate=String(S.tps||split[0]);
+ $("t-tps").textContent=isMinimal()?(rate.split(/\s*·\s*/).find(s=>/tok\/s/i.test(s))||""):rate;
+ $("t-ttft").textContent=S.ttft?"TTFT "+S.ttft+"s":split[1]?"TTFT "+split[1]:"";
+}
+let shownPlanLimit=0;
 function deskStatus(){
+ if(S.plan_limit_notice && shownPlanLimit!==S.plan_limit_notice){
+   shownPlanLimit=S.plan_limit_notice;
+   $('planNotice')?.remove();
+   const bar=document.createElement('div');
+   bar.id='planNotice';
+   bar.setAttribute('role','alert');
+   bar.style.cssText='display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px 10px;margin-bottom:6px;border:1px solid var(--warning);border-radius:8px;font-size:13px';
+   bar.innerHTML='<span style="flex:1 1 190px">ChatGPT reported an app or plan limit. Plan requests paused. Resume in Settings &gt; Connections.</span><button class="p-btn" id="planReview">Manage usage</button><button class="p-btn" id="planDismiss">Dismiss</button>';
+   $('text').closest('.composer').before(bar);
+   $('planReview').onclick=()=>call('open_url','https://chatgpt.com/settings/usage');
+   $('planDismiss').onclick=()=>bar.remove();
+ }
  const status=S.server?(S.endpoint_status||'Unknown'):'No server';
  const conn=$('connection');conn.classList.toggle('good',status==='Connected');
  conn.classList.toggle('bad',/failed|error|unavailable/i.test(status));
  $('endpoint').textContent=status;
- $('modelName').textContent=S.model||'Choose model';
+ const planOn=String(S.server||'').startsWith('https://chatgpt-plan.invalid/');
+ $('modelName').textContent=(planOn?'Using ChatGPT plan · ':'')+(S.model||'Choose model');
  $('modelPick').title=$('t-model').title=$('t-model').textContent;
  $('t-title').title=$('t-title').textContent;
  $('t-proj').textContent=S.project||'';
  $('projectTrail').classList.toggle('hidden',!S.project);
  $('projectTrail').title='Project: '+(S.project||'');
- const speed=String(S.speed||'').trim(), split=speed.split(/\s*·\s*TTFT\s*/i);
- $('t-tps').textContent=S.tps||split[0];$('t-ttft').textContent=S.ttft?'TTFT '+S.ttft+'s':split[1]?'TTFT '+split[1]:'';
+ paintTimings();
  $('ctxPercent').textContent=S.ctx_window?Math.round(S.ctx_pct||0)+'%':'';
  const jobs=[...(S.panel_bg||[]),...(S.panel_live||[])].filter(x=>x.running||x.state==='running').length,
        agents=(S.panel_agents||[]).filter(agentActive).length, count=jobs+agents;
@@ -2218,7 +2601,7 @@ function deskStatus(){
  $('jobs').title=jobs+' active commands, '+agents+' active agents or reviews';
  $('jobs').classList.toggle('active',count>0||!!S.busy);
  $('jobs').onclick=()=>revealPanel(jobs||!agents?'shell':'agents');
- if(!detached&&S.project&&lastProject!==S.project){
+ if(appearanceReady&&!detached&&S.project&&lastProject!==S.project){
    lastProject=S.project;
    if(pref.recent[0]!==S.project){pref.recent=[S.project,...pref.recent.filter(p=>p!==S.project)].slice(0,15);rememberUI()}
  }
@@ -2253,6 +2636,7 @@ function codeActions(pre,index){
  new ResizeObserver(()=>pre.style.setProperty('--lineTop',(head.offsetHeight+10)+'px')).observe(head);
 }
 function bindDesk(){
+ bindMinimal();
  const icons={sideBtn:'menu',panelBtn:'inspector',themeBtn:'sun',attach:'attach',edit:'edit',mic:'mic',tts:'tts',settings:'settings',new:'plus',focusBtn:'focus',panelWide:'focus',popPanel:'detach',tabOptions:'tools',panelClose:'close',pins:'pin',stars:'star'};
  for(const [id,k] of Object.entries(icons))$(id).innerHTML=deskIcon(k);
  $('projectTrail').insertAdjacentHTML('afterbegin',deskIcon('Files'));
@@ -2560,12 +2944,12 @@ function bindDesk(){
    if(!fresh&&S.project&&S.project!==p.name&&!confirm('Move the current chat from '+S.project+' to '+p.name+'?'))return;
    working=true;
    try{
-    const target=fresh?await call('new_chat'):S;
+    const target=fresh?await createVisibleChat():S;
     if(!target?.current||target.error){note('Could not select a chat.',true);return}
     const r=await apiHub('link',{...p,cid:target.current});
     if(r?.linked){
       await call('state');
-      if(fresh){hub.close();$('text').focus()}
+      if(fresh){hub.close();revealCreatedChat(target.current);$('text').focus()}
       else if(box.isConnected){show(p);note('Linked to '+p.name)}
     }
    }finally{working=false}
@@ -3173,6 +3557,7 @@ function hideQPop() {
    selects everything above it in the chat window". Proven by node identity: push identical HTML
    twice and the marked node is gone the second time. */
 var trHtml = null;
+var trOwner = null;
 
 /* ── hold the repaint while the reader has text selected ─────────────────
    The guard below only skips pushes whose HTML is IDENTICAL. While a reply STREAMS
@@ -3209,13 +3594,21 @@ function readingSelected() {
 }
 
 function setTranscript(html) {
-  if (html === trHtml) return;   // nothing changed: leave the DOM, and any selection, alone
+  if (html === trHtml && trOwner === S.current) return;   // nothing changed in this chat
   if (readingSelected()) { pendingHtml = html; return; }   // hold it; paint on release
   pendingHtml = null;
+  const restoreActivity = window.beforeActivityPaint?.();
+  // Keep a user's expanded report open through streaming repaints in this chat.
+  const sameChat=trOwner===S.current;
+  const openReviews=new Set(sameChat?[...tr.querySelectorAll("details.review-report[open]")].map(e=>e.dataset.report):[]);
+  const focused=sameChat&&document.activeElement?.closest?.("details.review-report > summary")?.parentElement.dataset.report;
   trHtml = html;
+  trOwner = S.current;
   tr.innerHTML = html;
   hideQPop();   // the block the popover was anchored to no longer exists
   decorate();
+  foldReviews(openReviews,focused);
+  window.paintActivity?.(restoreActivity);
   if (stick) tr.scrollTop = tr.scrollHeight;
 }
 
@@ -3226,12 +3619,51 @@ document.addEventListener("selectionchange", () => {
   setTranscript(held);
 });
 
+// A report can share a wake-up with team questions. Only headers marked by
+// the renderer for actual automated reviews get a disclosure. User text,
+// including a pasted report, never opts itself in.
+function foldReviews(open,focused){
+  tr.querySelectorAll(".turn.user > .user_hdr[data-review-id]").forEach(h=>{
+    const turn=h.parentElement, id=h.dataset.reviewId;
+    const line=JSON.parse(h.dataset.prompt).split("\n",2)[1]||"";
+    const match=/^Round (\d+), (.+?), of the \d+ file\(s\)/i.exec(line);
+    let title="Automated review", issue=false;
+    if(match){
+      const status=match[2];
+      const n=/^(\d+) finding\(s\)/i.exec(status);
+      const coverage=/only (\d+) of (\d+) reviewers reviewed it/i.exec(status);
+      const partial=/(\d+) complete, (\d+) partial, (\d+) failed/i.exec(status);
+      const parts=["Review", "Round "+match[1]];
+      if(n)parts.push(n[1]+(+n[1]===1?" finding":" findings"));
+      if(coverage)parts.push(coverage[1]+" of "+coverage[2]+" reviewers");
+      if(partial){
+        if(+partial[2])parts.push(partial[2]+" partial");
+        if(+partial[3])parts.push(partial[3]+" failed");
+      }
+      if(/^review failed/i.test(status))parts.push("Review failed");
+      else if(/^no findings/i.test(status))parts.splice(2,0,"No findings");
+      else if(!n)parts.push("Incomplete");
+      issue=!!(coverage||partial||(!n&&!/^no findings/i.test(status)));
+      title=parts.join(" · ");
+    }
+    const box=document.createElement("details"), summary=document.createElement("summary");
+    box.className="review-report";box.dataset.report=id;
+    box.open=open.has(id);
+    summary.textContent=title;
+    if(issue)summary.classList.add("review-warning");
+    turn.classList.add("review-turn");
+    box.append(summary,...Array.from(turn.childNodes));
+    turn.append(box);
+    if(focused===id)summary.focus({preventScroll:true});
+  });
+}
+
 function decorate() {
   tr.querySelectorAll(".turn.user .user_hdr[data-prompt]").forEach(h=>{
     if(h.querySelector(".copyPrompt"))return;
     const b=document.createElement("button");
     b.className="copyPrompt"; b.type="button"; b.textContent="Copy";
-    b.title="Copy entire prompt";
+    b.title=h.dataset.reviewId?"Copy review":"Copy entire prompt";
     b.onclick=async()=>{
       const result=await call("copy_text", JSON.parse(h.dataset.prompt));
       b.textContent=result?.ok?"Copied":"Copy failed";
@@ -3371,6 +3803,34 @@ for(const ev of ["pointerout","pointerdown","scroll"])$("chats").addEventListene
 window.addEventListener("resize",hideTitle);
 window.addEventListener("blur",hideTitle);
 new MutationObserver(hideTitle).observe($("chats"),{childList:true});
+// Reveal only after an explicit creation. Ordinary repaints must leave the reader in place.
+async function createVisibleChat() {
+  if ($("search").value || S.search_q) {
+    $("search").value = "";
+    await call("search", "");
+  }
+  const result = await call("new_chat");
+  if (result?.current && !result.error) revealCreatedChat(result.current);
+  return result;
+}
+
+function revealCreatedChat(id) {
+  if (S.current !== id) return;
+  const chat = S.chats.find(c => c.id === id);
+  if (!chat) return;
+  if (S.chats_grouped) delete groupClosed[groupKey(chat)];
+  if (navFilter && !navRows().some(c => c.id === id)) filterNav("");
+  else renderChats();
+  requestAnimationFrame(() => {
+    if (S.current !== id) return;
+    const box = $("chats"), row = box.querySelector(".chatrow.sel");
+    if (!row || row.dataset.id !== String(id)) return;
+    const view = box.getBoundingClientRect(), item = row.getBoundingClientRect();
+    if (item.top < view.top) box.scrollTop += Math.floor(item.top - view.top) - 4;
+    else if (item.bottom > view.bottom) box.scrollTop += Math.ceil(item.bottom - view.bottom) + 4;
+  });
+}
+
 function renderChats() {
   if (S.chats_grouped) return renderChatsGrouped();
   return renderChatsFlat();
@@ -3670,6 +4130,415 @@ function renderTools() {
   permissionBar();
 }
 
+/* Transcript activity is a view of the rendered chat only. The original drawers
+   stay in the DOM and the bridge supplies full contents only on an explicit open. */
+(()=>{
+  const style = document.createElement("style");
+  style.textContent = `
+#transcript .activity-source, #transcript .act-group [hidden], #transcript .act-group[hidden],
+.activity-hud[hidden]{display:none!important}
+.act-group,.activity-hud{
+ --act-dim:color-mix(in srgb,var(--dim) 72%,var(--text));
+ --act-blue:color-mix(in srgb,var(--accent) 59%,var(--text));
+ --act-gold:color-mix(in srgb,var(--warning) 64%,var(--text));
+ --act-green:color-mix(in srgb,var(--success) 68%,var(--text));
+ --act-red:color-mix(in srgb,var(--danger) 83%,var(--text));
+ font-size:clamp(12px,.93em,1.2em);color:var(--act-dim);min-width:0;
+}
+.act-group{margin:7px 0 10px;line-height:1.45}
+.act-summary,.act-call,.activity-hud,.act-copy{
+ display:flex;align-items:center;text-align:left;gap:8px;line-height:1.45;
+ color:inherit;background:transparent;border:none;border-radius:7px;padding:6px 8px;
+ min-width:0;max-width:100%;font-weight:500;user-select:none
+}
+:is(.act-summary,.act-call,.activity-hud,.act-copy):hover{background:var(--surface2);color:var(--text)}
+:is(.act-summary,.act-call,.activity-hud,.act-copy):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.act-summary{flex-wrap:wrap;row-gap:3px}
+.act-summary .ico,.act-call .ico,.activity-hud .ico{width:14px;height:14px;flex:none}
+.act-summary[aria-expanded=true]>.ico,.act-call[aria-expanded=true]>.ico{transform:rotate(90deg)}
+.act-total{font-weight:600}
+.act-time{color:var(--act-dim);font-variant-numeric:tabular-nums;font-size:.93em;white-space:nowrap}
+.act-alert,.act-row[data-state=failed] .act-name,.act-row[data-state=failed] .act-mark,
+.activity-hud[data-alert=true] .act-label{color:var(--act-red)}
+.act-alert{font-weight:600}
+.act-mark,.act-good{color:var(--act-green);display:inline-flex;align-items:center;justify-content:center;width:14px;flex:none}
+.act-row[data-state=unknown] .act-mark,.act-row[data-shell=true] .act-name{color:var(--act-gold)}
+.act-label,.act-name{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 1 auto}
+.act-label,.act-name,.act-live{color:var(--act-blue)}
+.act-live{font-size:.98em;overflow-wrap:anywhere;margin:0 0 4px 30px}
+.act-row[data-state=failed] .act-name{color:var(--act-red)}
+.act-list{min-width:0}
+.act-summary:not([hidden])+.act-list{border-left:1px solid var(--border);padding-left:8px;margin-left:14px}
+.act-call{width:100%}
+.act-row+.act-row{margin-top:1px}
+.act-pulse{display:inline-block;flex:none;width:7px;height:7px;border-radius:50%;background:var(--accent);margin:0 3px}
+@media(prefers-reduced-motion:no-preference){.act-pulse{animation:actPulse 1.5s infinite ease-in-out}}
+@keyframes actPulse{0%,100%{opacity:.65}50%{opacity:1;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 12%,transparent)}}
+.act-data{margin:3px 5px 10px 15px;padding:9px 12px;min-width:0;border:1px solid var(--border);
+ border-radius:9px;background:var(--surface);overflow-wrap:anywhere}
+.act-data .act-head{display:flex;align-items:center;gap:8px;justify-content:space-between;font-weight:600}
+.act-data .act-head b{font-weight:600}
+.act-copy{font-size:.92em;padding:3px 8px;flex:none}
+#transcript .act-data pre{max-height:min(45vh,380px);margin:5px 0 10px;overflow:auto;line-height:1.55;
+ white-space:pre-wrap;overflow-wrap:anywhere;font: .96em/1.55 var(--mono);color:var(--text);user-select:text;tab-size:4}
+#transcript .act-data pre:last-child{margin-bottom:2px}
+.activity-hud{width:100%;color:var(--act-dim);margin:0 0 5px;font-size:max(12px,.95em)}
+.activity-hud .act-label{font-weight:550}
+@media(max-width:650px){.act-data{margin-inline:0;padding:7px}.act-summary:not([hidden])+.act-list{margin-left:6px;padding-left:3px}.act-call,.activity-hud{gap:5px;padding-inline:4px}}
+`;
+  document.head.append(style);
+
+  const node=(tag,cls,text)=>{
+    const el=document.createElement(tag);
+    if(cls)el.className=cls;
+    if(text!=null)el.textContent=text;
+    return el;
+  };
+  const button=cls=>{const el=node("button",cls);el.type="button";return el};
+  const icon=(name,cls)=>{
+    const el=node("span",cls);
+    el.innerHTML=deskIcon(name);
+    return el;
+  };
+  const count=(n,unit)=>n+" "+unit+(n===1?"":"s");
+  function duration(s){
+    if(s==null)return "";
+    if(s<1)return "<1s";
+    const n=Math.floor(s);
+    return n<60?n+"s":Math.floor(n/60)+"m "+n%60+"s";
+  }
+  function progress(row){
+    const action={Read:"Reading",Edited:"Editing",Wrote:"Writing",Checked:"Checking",
+      Ran:"Running",Opened:"Opening",Searched:"Searching",Saved:"Saving",Asked:"Asking",
+      Loaded:"Loading",Listed:"Listing",Applied:"Applying",Looked:"Looking",Started:"Starting",
+      Updated:"Updating",Gave:"Giving",Used:"Using",Made:"Making",Took:"Taking",Set:"Setting"};
+    return row.label.replace(/^\w+/,v=>action[v]||v);
+  }
+
+  const hud=button("activity-hud");
+  hud.hidden=true;
+  hud.title="Open Activity in the Inspector";
+  hud.onclick=()=>revealPanel("shell");
+  const hudText=node("span","act-label"),hudCount=node("span","act-time");
+  hudText.setAttribute("aria-live","polite");
+  hud.append(node("span","act-pulse"),hudText,hudCount,icon("activity"));
+  document.querySelector(".composer-inner").prepend(hud);
+
+  let mode="compact",owner=null,groups=[],records=new Map(),active=null,tick=null;
+  // A group remains open while the reader has explicitly opened it, even if
+  // more tool calls arrive, the tool changes status, or the turn finishes.
+  const expanded=new Set(), quietReveals=new Set(), details=new Map(), liveSince=new Map();
+  function clear(){
+    owner=S.current;
+    groups=[];records.clear();active=null;
+    expanded.clear();quietReveals.clear();details.clear();liveSince.clear();
+    hud.hidden=true;
+    clearInterval(tick);tick=null;
+  }
+  function unchangedOwner(){return owner===S.current && trOwner===S.current}
+  function runningHere(){
+    const chat=(S.chats||[]).find(x=>x.id===S.current);
+    return !!S.busy && (chat?.running??true);
+  }
+
+  // Never parse natural language supplied by the model to decide which parts
+  // of the transcript may be hidden. Only renderer-marked tool drawers qualify.
+  function collect(){
+    const keys=new Map();
+    for(const turn of tr.querySelectorAll(".turn.asst")){
+      let block=null,spacing=[];
+      for(const h of Array.from(turn.children)){
+        const d=h.dataset;
+        if(!d.tool || !["call","output"].includes(d.kind)){
+          if(block && h.matches("pre.code_block") && /^Running(?:\.{1,3}|…)\s*$/.test(h.textContent.trim()) &&
+             h.previousElementSibling?.dataset.state==="running"){
+            block.sources.push(h);
+          }else if(block && h.matches(".blank"))spacing.push(h);
+          else {block=null;spacing=[]}
+          continue;
+        }
+        if(!block){
+          block={rows:[],sources:[]};
+          groups.push(block);
+        }
+        block.sources.push(...spacing,h);
+        spacing=[];
+        const name=d.tool,id=d.toolId||"";
+        // History may be [call A, call B, output A, output B]. IDs take
+        // precedence over order. Legacy calls without IDs use name + FIFO.
+        let row=d.kind==="output" && block.rows.find(r=>!r.output && r.id===id && r.name===name);
+        if(!row){
+          const base=id||d.ref||d.hook;
+          const n=(keys.get(base)||0)+1;
+          keys.set(base,n);
+          const key=JSON.stringify([owner,base,n]);
+          row={key,id,name,group:block,duration:null,state:"unknown",
+               label:d.label||name.replaceAll("_"," "),hint:d.detail||""};
+          block.rows.push(row);
+          records.set(key,row);
+        }
+        row[d.kind]=h;
+        if(["ok","failed","running","unknown"].includes(d.state))row.state=d.state;
+        if(d.duration && Number.isFinite(+d.duration) && +d.duration>=0)row.duration=+d.duration;
+      }
+    }
+    const working=runningHere();
+    for(const group of groups){
+      group.key=group.rows[0].key;
+      for(const row of group.rows){
+        if(!row.output && !working || row.state==="running" && !working)row.state="unknown";
+        if(row.state==="running" && !liveSince.has(row.key))liveSince.set(row.key,performance.now());
+      }
+    }
+    for(const key of liveSince.keys())if(records.get(key)?.state!=="running")liveSince.delete(key);
+    for(const key of details.keys())if(!records.has(key))details.delete(key);
+    for(const key of expanded)if(!records.has(key))expanded.delete(key);
+    for(const key of quietReveals)if(!records.has(key))quietReveals.delete(key);
+  }
+
+  async function fetchDetail(row){
+    const chat=owner;
+    const answer=await call("tool_activity_detail",chat,row.id,row.call?.dataset.ref||"",row.output?.dataset.ref||"");
+    if(!unchangedOwner() || chat!==owner || !records.has(row.key))return null;
+    if(answer?.ok)return {call:answer.call||"",output:answer.output||""};
+    return null;
+  }
+  function payload(box,heading,text){
+    const title=node("div","act-head");
+    title.append(node("b","",heading));
+    if(text){
+      const copy=button("act-copy");
+      copy.textContent="Copy";copy.title="Copy "+heading;
+      copy.onclick=async()=>{
+        const r=await call("copy_text",text);
+        copy.textContent=r?.ok?"Copied":"Copy failed";
+        setTimeout(()=>copy.textContent="Copy",1400);
+      };
+      title.append(copy);
+    }
+    box.append(title,node("pre","",text||"(empty)"));
+  }
+  // Opening a long result is a reading action. Don't jump past it on the
+  // next streaming repaint, or leave auto-follow off if the result still fits.
+  function holdPosition(){
+    if(tr.scrollHeight-tr.clientHeight-tr.scrollTop>=60)stick=false;
+  }
+  function showDetail(row){
+    const signature=JSON.stringify([row.state,row.call?.dataset.ref,row.output?.dataset.ref]);
+    let info=details.get(row.key);
+    if(!info || info.signature!==signature){
+      const box=node("div","act-data","Loading tool details…");
+      info={box,signature};
+      details.set(row.key,info);
+      fetchDetail(row).then(value=>{
+        if(details.get(row.key)!==info)return;
+        box.replaceChildren();
+        if(!value){
+          box.append(node("div","act-alert","Full details unavailable. Reopen the conversation to try again."));
+          for(const h of [row.call,row.output])if(h)box.append(node("pre","",h.textContent.trim()));
+          return;
+        }
+        payload(box,row.name+" · Arguments",value.call);
+        if(row.state==="running" || !row.output){
+          box.append(node("div","",row.state==="running"?"Running…":"No result recorded"));
+        }else payload(box,"Output",value.output);
+        if(box.isConnected && box.offsetHeight)holdPosition();
+      });
+    }
+    row.element.append(info.box);
+    row.button.setAttribute("aria-expanded","true");
+  }
+  function rowElement(row){
+    const el=row.element=node("div","act-row");
+    const b=row.button=button("act-call");
+    b.dataset.activityKey=row.key;
+    b.innerHTML=deskIcon("right");
+    b.setAttribute("aria-expanded","false");
+    el.dataset.state=row.state;
+    el.dataset.shell=String(row.name==="run_shell" || row.name==="run_background");
+    const label=row.state==="running"?progress(row):row.label;
+    const state={ok:"Completed",failed:"Failed",unknown:"No result",running:"Running"}[row.state];
+    const mark=row.state==="running"?node("span","act-pulse"):
+               row.state==="unknown"?node("span","act-mark","?"):icon(row.state==="failed"?"close":"check","act-mark");
+    row.clock=node("span","act-time",duration(row.duration));
+    b.append(mark,node("span","act-name",label));
+    if(row.state==="failed" || row.state==="unknown")b.append(node("span","act-alert",state));
+    b.append(row.clock);
+    b.title=[label,row.name,row.hint].filter(Boolean).join("\n");
+    b.setAttribute("aria-label",[state,label,row.name,duration(row.duration)].filter(Boolean).join(", "));
+    b.onclick=()=>{
+      const info=details.get(row.key);
+      if(info){
+        details.delete(row.key);info.box.remove();
+        b.setAttribute("aria-expanded","false");
+      }else showDetail(row);
+    };
+    el.append(b);
+    if(details.has(row.key))showDetail(row);
+    return el;
+  }
+
+  function syncDisclosure(group){
+    const open=expanded.has(group.key), detailed=mode==="detailed";
+    group.element.hidden=mode==="quiet" && !group.errors && !group.missing && !quietReveals.has(group.key);
+    group.summary.hidden=detailed;
+    group.summary.setAttribute("aria-expanded",String(open));
+    group.list.hidden=!detailed && !open;
+    if(!group.list.hidden && !group.list.childElementCount){
+      for(const row of group.rows)group.list.append(rowElement(row));
+    }
+    if(group.live)group.live.hidden=detailed || open;
+  }
+  function makeGroup(group){
+    const rows=group.rows;
+    group.pending=rows.find(r=>r.state==="running");
+    group.errors=rows.filter(r=>r.state==="failed").length;
+    group.missing=rows.filter(r=>r.state==="unknown").length;
+    group.elapsed=rows.every(r=>r.duration!=null || r.state==="running")?
+      rows.reduce((s,r)=>s+(r.duration||0),0):null;
+    const el=group.element=node("section","act-group");
+    const b=group.summary=button("act-summary");
+    b.innerHTML=deskIcon("right");
+    b.dataset.activityKey=group.key;
+    const total=count(rows.length,"tool call");
+    if(group.pending)b.append(node("span","act-pulse"),node("span","act-total","Working · "+total));
+    else {
+      if(!group.errors && !group.missing)b.append(icon("check","act-good"));
+      b.append(node("span","act-total",total));
+    }
+    if(group.errors)b.append(node("span","act-alert",group.errors+" failed"));
+    if(group.missing)b.append(node("span","act-alert",group.missing+" without a result"));
+    group.count=node("span","act-time");
+    group.count.hidden=true;
+    group.clock=node("span","act-time",duration(group.elapsed));
+    group.clock.title="Time spent running tools";
+    group.clock.hidden=group.elapsed==null;
+    b.append(group.count,group.clock);
+    b.onclick=()=>{
+      if(expanded.has(group.key)){
+        expanded.delete(group.key);
+        quietReveals.delete(group.key);
+      }
+      else expanded.add(group.key);
+      syncDisclosure(group);
+      if(expanded.has(group.key))holdPosition();
+    };
+    group.list=node("div","act-list");
+    el.append(b,group.list);
+    if(group.pending){
+      group.live=node("div","act-live",progress(group.pending)+"…");
+      el.append(group.live);
+    }else group.live=null;
+    syncDisclosure(group);
+    group.sources[0].before(el);
+    for(const h of group.sources)h.classList.add("activity-source");
+  }
+
+  // Called on status changes even if no transcript push was required. Tick
+  // only the active row, never the full history, while a tool is running.
+  function updateElapsed(){
+    if(!active)return;
+    const row=active.pending;
+    const seconds=Math.max(0,(performance.now()-liveSince.get(row.key))/1000);
+    const total=duration((active.elapsed||0)+seconds);
+    active.clock.hidden=false;
+    active.clock.textContent=total;
+    if(row.clock)row.clock.textContent=duration(seconds);
+  }
+  function refresh(){
+    if(owner!==S.current)clear();
+    const busy=runningHere();
+    const agents=(S.panel_agents||[]).filter(agentActive);
+    const n=agents.length;
+    if(active && !busy){
+      for(const row of active.rows)if(row.state==="running")row.state="unknown";
+      active.element.remove();
+      makeGroup(active);
+      active=null;
+    }
+    if(active){
+      active.count.hidden=!n;
+      active.count.textContent=n?count(n,"agent"):"";
+      if(!tick)tick=setInterval(updateElapsed,1000);
+      updateElapsed();
+    }else if(tick){clearInterval(tick);tick=null}
+    const attention=agents.some(a=>a.need || a.hung || a.state==="waiting_permission");
+    const visible=!!(attention || ((busy||n) && (mode==="quiet" || !stick || !active || mode==="detailed")));
+    const changed=hud.hidden===visible;
+    hud.hidden=!visible;
+    if(visible){
+      const status=attention?"Agent needs attention":active?progress(active.pending)+"…":
+        busy?(S.status||"Working…"):"Agents working…";
+      hud.dataset.alert=String(attention);
+      if(hudText.textContent!==status)hudText.textContent=status;
+      const notes=[];
+      if(active)notes.push(count(active.rows.length,"tool call"));
+      if(n)notes.push(count(n,"agent"));
+      const text=notes.join(" · ");
+      if(hudCount.textContent!==text)hudCount.textContent=text;
+    }
+    if(changed && stick)tr.scrollTop=tr.scrollHeight;
+  }
+  const beforePaint=()=>{
+    for(const {box} of details.values()){
+      for(const pre of box.querySelectorAll("pre"))if(pre.scrollTop)pre.dataset.y=pre.scrollTop;
+    }
+    const b=document.activeElement;
+    if(!unchangedOwner() || !b?.dataset.activityKey || !tr.contains(b))return;
+    return {key:b.dataset.activityKey,summary:b.classList.contains("act-summary")};
+  };
+  function paint(focus){
+    if(owner!==S.current)clear();
+    groups=[];records.clear();active=null;
+    collect();
+    for(const group of groups){
+      makeGroup(group);
+      if(group.pending)active=group;
+    }
+    refresh();
+    for(const {box} of details.values()){
+      for(const pre of box.querySelectorAll("pre[data-y]"))if(pre.offsetHeight){
+        pre.scrollTop=+pre.dataset.y;
+        delete pre.dataset.y;
+      }
+    }
+    if(focus){
+      const row=records.get(focus.key);
+      const b=focus.summary?row?.group.summary:row?.button;
+      if(b?.isConnected)b.focus({preventScroll:true});
+    }
+  }
+  function setMode(value){
+    const next=["detailed","quiet"].includes(value)?value:"compact";
+    if(mode===next)return;
+    mode=next;
+    quietReveals.clear();
+    const follow=stick;
+    for(const group of groups)syncDisclosure(group);
+    refresh();
+    if(follow)tr.scrollTop=tr.scrollHeight;
+  }
+  function openRecord(key){
+    const row=records.get(key);
+    if(!row || !unchangedOwner())return false;
+    expanded.add(row.group.key);
+    if(mode==="quiet")quietReveals.add(row.group.key);
+    syncDisclosure(row.group);
+    if(!details.has(key))showDetail(row);
+    stick=false;
+    row.button.focus({preventScroll:true});
+    row.element.scrollIntoView({block:"start",inline:"nearest"});
+    return true;
+  }
+  tr.addEventListener("scroll",refresh,{passive:true});
+  Object.assign(window,{
+    setActivityMode:setMode,refreshActivity:refresh,paintActivity:paint,beforeActivityPaint:beforePaint,
+    getActivityHistory:()=>unchangedOwner()?Array.from(records.values(),({key,name,label,duration,state})=>
+      ({key,name,label,duration,state})):[],
+    activityDetail:key=>records.has(key)&&unchangedOwner()?fetchDetail(records.get(key)):Promise.resolve(null),
+    openActivityHistory:openRecord
+  });
+})();
 /* ---- chrome -------------------------------------------------------------- */
 
 
@@ -3684,12 +4553,14 @@ let panelSel = null;        // {turn_id, path} of the card whose diff is on scre
 let panelDiff = null;       // last fetched diff payload
 let panelFileQ = "";        // v1.2.149: the Files tab's search text
 let panelFailOnly = false;  // the Activity tab shows only what failed
+let earlierActivity = null;
+let activityRequest = 0;
 let panelPlanDoc = null;    // the plan text: true = shown, false = hidden, null = by itself
 let panelPlanDone = false;  // the finished steps are unfolded
 
 /* Diff moved into Files and Live into Activity ("shell"); old names still work. */
 function panelTab() {
-  const t = S.panel_tab || "files";
+  const t = (isMinimal() && miniTab) || S.panel_tab || "files";
   return t === "diff" ? "files" : (t === "live" ? "shell" : t);
 }
 let panelShellSel = null;   // C14: {idx} of the command card whose output is on screen
@@ -3713,7 +4584,7 @@ function pK(n) {
 function panelSignature() {
   const f = S.panel_files || [];
   const c = S.ctx_segments || {};
-  return [JSON.stringify(S.task_progress),JSON.stringify(S.dialog_watch), S.panel_open, S.panel_tab, S.panel_width, S.panel_revertable,
+  return [JSON.stringify(S.task_progress),JSON.stringify(S.dialog_watch), S.panel_open, panelTab(), S.panel_width, S.panel_revertable,
           S.ctx_used, S.ctx_pct, f.length,
           f.map(x => x.state + ":" + (x.now_bytes === null ? "-" : x.now_bytes)).join(","),
           /* The command log changes DURING a turn while none of the above moves, so it needs its
@@ -4000,7 +4871,7 @@ function shellHtml() {
          would be a fabricated fact.
        - the duration renders only when the tool row carries one. Rows written before this change
          existed have none, and show no duration rather than a 0s that never happened. */
-  const rows = S.panel_shell || [];
+  const rows = earlierActivity || S.panel_shell || [];
   const live = S.panel_bg || [];
   const now = liveHtml();
   if (!rows.length && !live.length && !now)
@@ -4051,7 +4922,10 @@ function shellHtml() {
      and that note is all the user gets if it is dropped for want of a card to sit on. */
   const orphan = selIdx !== null && !rows.some(x => Number(x.idx) === selIdx
                                                    && (!only || isBad(x))) ? detail : "";
-  return top + '<div class="ssum sbar"><span>' + pEsc(sum) + "</span>"
+  const earlier = rows.length >= 60 && rows.at(-1).idx > 0;
+  const pages = (earlierActivity ? '<button class="p-btn" data-activity-page="latest">Latest</button>' : '') +
+    (earlier ? '<button class="p-btn" data-activity-page="earlier">Older</button>' : '');
+  return top + '<div class="ssum sbar"><span>' + pEsc(sum) + "</span>" + pages
     + (failed ? '<button class="sfail' + (only ? " on" : "") + '" aria-pressed="' + only + '">'
         + failed + " failed</button>" : "") + "</div>" + head + orphan;
 }
@@ -4131,8 +5005,7 @@ function shellDetailHtml() {
      + (d.args ? '<span class="sprompt">$</span> ' + pEsc(d.args) + "\n" : "")
      + pEsc(d.output || "") + "</pre>";
   if (!d.output) h += '<div class="p-note">The tool returned no output.</div>';
-  if (d.truncated) h += '<div class="p-note">Output truncated in the panel; the full text is in '
-                      + "the transcript above.</div>";
+  if (d.truncated) h += '<button class="p-btn" data-full-activity>Show full output</button>';
   return h + "</div>";
 }
 
@@ -4447,7 +5320,7 @@ function planHtml() {
     panelPlan = null;
     call("panel_plan").then((r) => {
       panelPlan = r || {note: "the app did not answer"};
-      if ((S.panel_tab || "") === "plan") renderPanelBody();
+      if (panelTab() === "plan") renderPanelBody();
     });
   }
   let h = S.plan
@@ -4541,7 +5414,7 @@ function agentReviewing(L) {
 function agentSchedule() {
   const L = panelAgentLog;
   const want = L && panelAgentSel && panelAgentSel.id === L.id
-    && (S.panel_tab || "") === "agents" && (L.live || agentRowLive(L.id) || agentReviewing(L))
+    && panelTab() === "agents" && (L.live || agentRowLive(L.id) || agentReviewing(L))
     && !panelAgentBusy;
   if (!want) { agentStop(); return; }
   if (panelAgentTimer) return;
@@ -4555,7 +5428,7 @@ function agentFetch() {
   panelAgentBusy = true;
   call("panel_agent_transcript", id, L.next || 0).then((r) => {
     panelAgentBusy = false;
-    if (!panelAgentLog || panelAgentLog.id !== id) return;   // switched away meanwhile
+    if (panelAgentLog !== L || panelAgentLog.id !== id) { agentSchedule(); return; }
     const wasLive = L.live, wasLoaded = L.loaded, wasState = L.state;
     L.loaded = true;
     if (!r || !r.ok) {
@@ -4573,6 +5446,7 @@ function agentFetch() {
     L.next = r.next || L.next || 0;
     L.first = L.entries.length ? L.entries[0].seq : (r.first || 1);
     L.live = !!r.live; L.state = r.state || ""; L.note = r.note || "";
+    L.commandStatus = r.command_status || "";
     L.meta = {activity: r.activity || "", steps: r.steps || 0, calls: r.calls || 0,
               tokens: r.tokens || 0, elapsed: r.elapsed};
     /* Batch D: the pending card and which controls apply. Only a registered agent sends these;
@@ -4595,7 +5469,7 @@ function agentFetch() {
       call("panel_agent_report", id).then((rr) => {
         if (panelAgentSel && panelAgentSel.id === id) {
           panelAgentOut = rr || {note: "the app did not answer"};
-          if ((S.panel_tab || "") === "agents") renderPanelBody();
+          if (panelTab() === "agents") renderPanelBody();
         }
       });
     }
@@ -4609,11 +5483,23 @@ function agentFetch() {
         call("panel_agent_report", id).then((rr) => {
           if (panelAgentSel && panelAgentSel.id === id) {
             panelAgentOut = rr || {note: "the app did not answer"};
-            if ((S.panel_tab || "") === "agents") renderPanelBody();
+          if (panelTab() === "agents") renderPanelBody();
           }
         });
       }
       renderPanelBody();
+    } else {
+      // A quiet command can run for minutes. Update just the two text nodes
+      // using the normal transcript poll, preserving scroll, selection and focus.
+      const status = $("agentCommandStatus"), elapsed = $("agentTaskElapsed");
+      if (status && status.textContent !== L.commandStatus) {
+        status.textContent = L.commandStatus;
+        status.hidden = !L.commandStatus;
+      }
+      if (elapsed && typeof r.elapsed === "number") {
+        const text = "Task " + shellDur(Math.floor(r.elapsed));
+        if (elapsed.textContent !== text) elapsed.textContent = text;
+      }
     }
     agentSchedule();
   });
@@ -4631,7 +5517,8 @@ function agentActive(x) {
 
 /* green only when every reviewer really reviewed it */
 function revCls(b) {
-  return /finding/.test(b || '') ? ' find' : (/reviewing|failed| of /.test(b || '') ? ' run' : ' clean');
+  return /reviewing|failed|partial|cancelled|incomplete| of /i.test(b || '') ? ' run' :
+    (/finding/i.test(b || '') ? ' find' : ' clean');
 }
 function agentReviewHtml(L) {
   const R = L && L.review;
@@ -4699,7 +5586,7 @@ function agentChanges(id) {
     if (!panelAgentChg || panelAgentChg.id !== id) return;
     panelAgentChg.loading = false;
     panelAgentChg.data = r || {ok: false, note: "the app did not answer"};
-    if ((S.panel_tab || "") === "agents") renderPanelBody();
+    if (panelTab() === "agents") renderPanelBody();
   });
 }
 
@@ -4782,6 +5669,11 @@ function alogHtml() {
     if (e.kind === "brief") {
       h += '<details class="al-brief" data-seq="' + e.seq + '"' + op(e.seq) + '><summary>Brief '
         + '(what the agent was told)</summary><div class="al-pre">' + pEsc(t) + '</div></details>';
+    } else if (e.kind === "checkpoint") {
+      const phase = e.phase === "compact" ? " · context compacted" : e.phase === "trim" ? " · older results shortened" : "";
+      h += '<details class="al-checkpoint" data-seq="' + pEsc(e.seq) + '"' + op(e.seq)
+        + '><summary style="display:list-item;list-style:revert">Agent checkpoint' + phase
+        + '</summary><div class="al-pre">' + pEsc(t) + '</div></details>';
     } else if (e.kind === "task") {
       const on = [e.endpoint, e.model].filter(Boolean).join(" · ");
       h += '<div class="al-task"><div class="al-lab">' + (e.followup ? 'Task ' + e.followup
@@ -4848,14 +5740,22 @@ function alogHtml() {
    slot, they never write - so the card is small: who, on which model, how it went, and on click
    what it said. data-rev (never data-run) keeps the agent click handler away from it. */
 const revOpen = new Set();
+function agentToggleHtml(x, open) {
+  const label = open ? "Collapse" : "View";
+  const key = (x.kind === "reviewer" ? "review:" : "agent:") + x.id;
+  return '<button type="button" class="abtn" data-agent-toggle="' + pEsc(key)
+    + '" aria-expanded="' + !!open + '" aria-label="' + label + ' details for '
+    + pEsc(x.name || "Agent") + '" title="' + (open ? "Collapse details without stopping the task" : "View details")
+    + '">' + label + '</button>';
+}
 function reviewerCardHtml(x, where, secs) {
   const open = revOpen.has(x.id);
   const reving = x.state === 'reviewing', bad = x.state === 'error';
   /* v1.2.183: reviews of the main model's own edits also wait, and can be cut off by a close */
   const waiting = x.state === 'queued', gone = x.state === 'interrupted' || x.state === 'skipped';
-  const stTxt = x.state === 'cancelled' ? 'Cancelled' : reving ? 'Reviewing' : waiting ? 'Waiting' : x.state === 'interrupted' ? 'Interrupted'
+  const stTxt = x.state === 'partial' ? 'Partial' : x.state === 'cancelled' ? 'Cancelled' : reving ? 'Reviewing' : waiting ? 'Waiting' : x.state === 'interrupted' ? 'Interrupted'
     : x.state === 'skipped' ? 'Skipped' : (bad ? 'Failed' : 'Done');
-  const stCls = x.state === 'cancelled' ? 'wait' : reving ? 'live' : waiting ? 'wait' : (bad || gone ? 'error' : 'ok');
+  const stCls = x.state === 'partial' ? 'wait' : x.state === 'cancelled' ? 'wait' : reving ? 'live' : waiting ? 'wait' : (bad || gone ? 'error' : 'ok');
   const sum = x.summary || (reving ? 'Reading the changes\u2026' : '');
   const foot = [x.where ? where(x.where === "the consultant" ? 'consultant' : 'main') : '',
                 x.model || '', typeof x.dur === 'number' ? secs(x.dur) : '',
@@ -4865,7 +5765,7 @@ function reviewerCardHtml(x, where, secs) {
     + (open ? 'Click to close' : 'A review agent: it only reads and reports') + '">'
     + '<div class="ahd"><span class="anm">\u21b3 ' + pEsc(x.name) + '</span>'
     + '<span class="arole">reviewer</span>'
-    + '<span class="p-state ' + stCls + '">' + stTxt + '</span></div>'
+    + '<span class="p-state ' + stCls + '">' + stTxt + '</span>' + agentToggleHtml(x, open) + '</div>'
     + '<div class="atask">' + pEsc(x.title || '') + '</div>';
   if (sum) c += '<div class="adoing' + (bad ? ' rbad' : '') + '">' + pEsc(sum) + '</div>';
   if (foot) c += '<div class="aft"><span class="awhere">' + pEsc(foot) + '</span></div>';
@@ -4912,7 +5812,7 @@ function agentsHtml() {
     if (x.spend) bits.push(x.spend);
     else if (x.tokens) bits.push(agentTok(x.tokens));
     if (x.chars) bits.push(Math.round(x.chars / 1024 * 10) / 10 + ' KB report');
-    if (typeof x.dur === 'number') bits.push(x.dur.toFixed(1) + 's');
+    if (!x.live && typeof x.dur === 'number') bits.push(x.dur.toFixed(1) + 's');
     /* which model really ran (from config, never the model's word) */
     if (x.model) bits.push(x.model);
     if (x.changed_n) bits.push(x.changed_n + ' file' + (x.changed_n === 1 ? '' : 's') + ' changed');
@@ -4939,7 +5839,7 @@ function agentsHtml() {
       + '" data-run="' + pEsc(x.id) + '">'
       + '<div class="ahd"' + (sel ? ' title="Click to close"' : '') + '><span class="anm">'
       + pEsc(x.name || 'Agent') + '</span><span class="arole">' + pEsc(x.role || '') + '</span>'
-      + '<span class="p-state ' + stCls + '">' + pEsc(stTxt) + '</span></div>'
+      + '<span class="p-state ' + stCls + '">' + pEsc(stTxt) + '</span>' + agentToggleHtml(x, sel) + '</div>'
       + '<div class="atask">' + pEsc(x.title || x.task || '(no task recorded)') + '</div>';
     if (doing && !sel) c += '<div class="adoing">' + pEsc(doing) + '</div>';
     if (hung) c += '<div class="ahung">\u26a0 ' + pEsc(x.hung) + '</div>';
@@ -4948,7 +5848,9 @@ function agentsHtml() {
       /* the foot: which model and how long; then the review result, work to apply, and the buttons */
     c += '<div class="aft"><span class="awhere' + (x.fell ? ' fell' : '') + '">'
       + pEsc(x.fell ? where(x.fell) + ' offline, using main model' : where(x.endpoint))
-      + (typeof x.dur === 'number' ? ' \u00b7 ' + secs(x.dur) : '') + '</span>'
+      + (sel && live ? ' \u00b7 <span id="agentTaskElapsed">Task '
+          + pEsc(shellDur(Math.floor((panelAgentLog?.id === x.id ? panelAgentLog.meta?.elapsed : null) ?? x.dur ?? 0))) + '</span>'
+          : typeof x.dur === 'number' ? ' \u00b7 ' + secs(x.dur) : '') + '</span>'
       + (x.review && !reving ? '<span class="arev' + revCls(x.review)
           + '" title="What the review agents found in its changes (they only report)">'
           + pEsc(x.review) + '</span>' : '')
@@ -4996,6 +5898,8 @@ function agentsHtml() {
       /* Batch C: the transcript first (it is what the user opened the window to watch), the
          report below it once there is one. A live agent shows what it is doing right now. */
       if ((live || wait) && x.preview) c += '<div class="aprev">Now: ' + pEsc(x.preview) + '</div>';
+      if (live) c += '<div id="agentCommandStatus" style="font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums"'
+        + (L?.commandStatus ? '' : ' hidden') + '>' + pEsc(L?.commandStatus || '') + '</div>';
       /* Batch D: the pending card - a permission request only YOU can answer (never a modal),
          or the agent's question to the lead, which you may answer too (the lead is cc'd). */
       if (L && L.perm) {
@@ -5086,6 +5990,8 @@ function renderPanelBody() {
     const ta0 = body.querySelector(".acomp textarea");
     const focused = !!ta0 && document.activeElement === ta0;
     const caret = ta0 ? [ta0.selectionStart, ta0.selectionEnd] : null;
+    const toggle = body.querySelector("[data-agent-toggle]:focus")?.dataset.agentToggle;
+    const checkpoint = document.activeElement?.closest(".alog .al-checkpoint")?.dataset.seq;
     body.innerHTML = '<div class="ssum"><button class="p-btn repeatReview" title="Run reviewers on the last assistant edits captured in this chat this session">Review last changes</button></div>'+agentsHtml();
     const nu = body.querySelector(".alog");
     if (nu) nu.scrollTop = atEnd ? nu.scrollHeight : top;
@@ -5093,6 +5999,17 @@ function renderPanelBody() {
     if (ta1 && focused) {
       ta1.focus();
       try { ta1.setSelectionRange(caret[0], caret[1]); } catch (_) { /* detached */ }
+    }
+    // Keep keyboard focus through live updates, including a move into Finished.
+    if (toggle) {
+      const button = Array.from(body.querySelectorAll("[data-agent-toggle]"))
+        .find(b => b.dataset.agentToggle === toggle);
+      const target = button?.closest(".afin.shut") ? body.querySelector(".afinh") : button;
+      target?.focus({preventScroll:true});
+    }
+    if (checkpoint && nu) {
+      Array.from(nu.querySelectorAll(".al-checkpoint")).find(d => d.dataset.seq === checkpoint)
+        ?.querySelector("summary").focus({preventScroll:true});
     }
     agentSchedule();
     return;
@@ -5115,6 +6032,13 @@ function keepScroll(body, sel, key, html) {
 }
 
 function openPanelTab(tab) {
+  if(isMinimal()){
+    miniTab=tab;
+    panelSig="";
+    renderPanelBody();
+    paintTabs();
+    return;
+  }
   if(detached)floatTab=tab;
   if(pref.hidden.includes(tab)){toggleEntry(pref.hidden,tab);rememberUI()}
   S.panel_tab = tab;
@@ -5163,6 +6087,32 @@ function initPanel() {
     }
   });
   $("panelBody").onclick = (e) => {
+    const page=e.target.closest?.("[data-activity-page]");
+    if(page){
+      const chat=S.current, ticket=++activityRequest;
+      const show=rows=>{
+        earlierActivity=rows; panelShellSel=panelShellOut=null;
+        if(panelTab()==="shell"){renderPanelBody();$("panelBody").scrollTop=0}
+      };
+      if(page.dataset.activityPage==="latest"){show(null);return}
+      const last=(earlierActivity||S.panel_shell||[]).at(-1);
+      if(last)call("activity_earlier",chat,last.idx).then(r=>{
+        if(chat!==S.current||ticket!==activityRequest)return;
+        if(!r?.rows?.length){toast("No older tool calls in this chat.");return}
+        show(r.rows);
+      });
+      return;
+    }
+    if(e.target.closest?.("[data-full-activity]") && panelShellSel){
+      const target=panelShellSel,chat=S.current;
+      call("activity_full_output",chat,target.idx).then(r=>{
+        if(target!==panelShellSel||chat!==S.current)return;
+        if(!r?.ok){toast("This result is no longer available.");return}
+        panelShellOut=r;
+        if(panelTab()==="shell")renderPanelBody();
+      });
+      return;
+    }
     if(e.target.closest?.("#watchOpen")){openWatch();return;}
     /* v1.2.165: the end of a drag-select is a click too; it collapsed the card being read. */
     const _sel = window.getSelection();
@@ -5338,15 +6288,16 @@ function initPanel() {
         return;
       }
       const same = panelAgentLog && panelAgentLog.id === card.dataset.run;
-      panelAgentSel = {id: card.dataset.run};
+      const selection = panelAgentSel = {id: card.dataset.run};
       panelAgentOut = null;
       if (!same) panelAgentChg = null;          // Batch F: another agent's changes do not carry over
       /* Batch C: open its transcript (a click on the card that is already open keeps it). */
       if (!same) { agentLogReset(card.dataset.run); agentFetch(); }
       renderPanelBody();
       call("panel_agent_report", panelAgentSel.id).then((r) => {
+        if (panelAgentSel !== selection) return;  // closed or switched before this reply
         panelAgentOut = r || {note: "the app did not answer"};
-        if ((S.panel_tab || "") === "agents") renderPanelBody();
+        if (panelTab() === "agents") renderPanelBody();
       });
       return;
     }
@@ -5382,7 +6333,9 @@ function initPanel() {
       panelLiveSel = null;               // one detail open at a time (see the copy control)
       panelBgSel = null;                 // one detail open at a time (see the copy control)
       renderPanelBody();
+      const target=panelShellSel;
       call("panel_shell_output", panelShellSel.idx).then((r) => {
+        if(target!==panelShellSel)return;
         panelShellOut = r || {note: "the app did not answer"};
         if (panelTab() === "shell") renderPanelBody();
       });
@@ -5488,8 +6441,6 @@ function renderChrome() {
     // (_set_served_by) and never displayed, which made that diagnosis impossible.
     (S.served_by ? "  \u2192  " + S.served_by : "");
   $("t-ver").textContent = "v" + (S.version || "");
-  $("t-tps").textContent = S.tps ? S.tps : (S.speed || "");
-  $("t-ttft").textContent = S.ttft ? "TTFT " + S.ttft + "s" : "";
   // The activity line, verbatim from the app: "\U0001F916 Thinking\u2026 (step 3)",
   // "\U0001F916 Subagent working...", "\u23F9 Stopping\u2026". The backend pushes it at 20 Hz via
   // _chrome_state()['status']. Owner 2026-11-13: it shows ONLY while a turn is running - at rest
@@ -5580,6 +6531,7 @@ function renderChrome() {
        render one conversation's output under another conversation's card. */
     panelSel = panelDiff = panelPlanDoc = null;       // an open file, search or filter too
     panelFileQ = ""; panelFailOnly = panelPlanDone = false;
+    earlierActivity = null; activityRequest++;
     panelShellSel = null; panelShellOut = null;
     /* v1.2.97: the plan and the open agent report, for the same reason. panelPlan is the
        fetched document and panelPlanKey is what it was fetched FOR; carrying them across a
@@ -5606,8 +6558,11 @@ function renderChrome() {
     liveStop();
   }
   $("sideBtn").classList.toggle("active", S.sidebar === false);
-  $("mic").classList.toggle("on", !!S.mic_on);
-  $("tts").classList.toggle("on", !!S.tts_on);
+  for (const id of ["mic","tts"]) {
+    const on = !!S[id + "_on"];
+    $(id).classList.toggle("on", on);
+    $(id).setAttribute("aria-pressed", String(on));
+  }
   $("stop").classList.toggle("hidden", !S.busy);
   const extraWork = !!S.workflow || (S.panel_bg || []).some(x=>x.running || x.state==="running")
     || (S.panel_agents || []).some(agentActive) || (S.panel_agents || []).some(x=>/^reviewing/.test(x.review||""));
@@ -5619,13 +6574,16 @@ function renderChrome() {
   renderPanel();   // every chrome push repaints the inspector (SOW batch 3)
   paintGroupBtn();
   deskStatus();paintTabs();
+  window.refreshActivity?.();
 }
 
 
 function taskCard(){
   const p=S.task_progress;
   if(!p || !Array.isArray(p.observed))return "";
-  const rows=[["Recheck",p.invalid],["Blocked",p.blocked],["Failed",p.failed],["Unconfirmed",p.unconfirmed],["Observed",p.observed]];
+  const filesByState=[["Changed",p.changed_files],["Missing",p.missing_files],["Unverified",p.unverified_files]];
+  const rows=[...(filesByState.some(([,a])=>Array.isArray(a))?filesByState:[["Recheck",p.invalid]]),
+    ["Blocked",p.blocked],["Failed",p.failed],["Unconfirmed",p.unconfirmed],["Observed",p.observed]];
   const list=rows.filter(([,a])=>Array.isArray(a)&&a.length).map(([label,a])=>
     '<div style="display:block;overflow-wrap:anywhere"><strong>'+label+'</strong> '+a.map(x=>pEsc(String(x))).join(" · ")+'</div>').join("");
   const counts=p.checked?'<div>Commands with checked outputs · '+Number(p.checked)+'</div>':"";
@@ -6610,7 +7568,7 @@ $("stopAll").onclick = async () => {
   badges.forEach(el=>observer.observe(el,{childList:true,subtree:true,characterData:true}));
   updateToolCounts();
 }
-$("new").onclick = () => call("new_chat");
+$("new").onclick = () => createVisibleChat();
 $("selDel").onclick = () => {
   const ids = [...selSet];
   if (!ids.length) return;
@@ -6755,7 +7713,7 @@ $("mic").onclick = () => call("mic");
 document.addEventListener("keydown", (e) => {
   if(detached)return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
-    e.preventDefault(); call("new_chat");
+    e.preventDefault(); createVisibleChat();
   }
   /* v1.2.161: Ctrl+K jumps to the chat filter; Ctrl+Z inside the Undo window undoes a delete. */
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -7146,8 +8104,7 @@ bindDesk();
  const stamp=x=>new Date(x.started*1000).toLocaleString();
  function agentPanel(){
    dlg.close();
-   if(!S.panel_open)$('panelBtn').click();
-   openPanelTab('agents');
+   revealPanel('agents');
  }
  function preset(key){
    const team=data.teams[key.slice(2)], first=Object.keys(data.models)[0]||'';
@@ -7901,6 +8858,367 @@ const workspaceDesk=(()=>{
  dlg.onkeydown=e=>e.stopPropagation();$('aboutClose').onclick=()=>dlg.close()
 })();
 
+/* Usage is local. Do not turn tokens into an invented subscription percentage. */
+(()=>{
+const btn=$("usageOpen");
+if(!btn)return;
+const fmt=n=>n==null?"—":Number(n).toLocaleString(),
+ money=n=>n==null?"—":n>0&&n<.00001?"<$0.00001":"$"+Number(n).toFixed(5).replace(/0{1,3}$/,""),
+ esc=v=>String(v??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";"),
+ total=r=>(r.inp||0)+(r.output||0),
+ option=(value,label)=>'<option value="'+esc(value)+'">'+esc(label)+'</option>';
+const views=["Roles","Models","Chats","Projects","Daily","Requests","Saved chat"];
+// Keep only the controls for this window's lifetime. Every open reads fresh totals.
+const selection={view:"Roles",period:"today",scope:"all",source:"",scopeLabel:""};
+const changes={
+ baseline:"Baseline",unchanged:"Input unchanged",appended:"Input added at the end",
+ options:"Request options changed",tools:"Tool definitions changed",instructions:"Instructions changed",
+ user:"User message changed",assistant:"Assistant message changed",tool_call:"Tool call changed",
+ tool_result:"Tool result changed",shorter:"Shorter input",other:"Other input changed"
+};
+function comparison(r){
+ const k=r.prefix_kind;
+ if(!Object.hasOwn(changes,k))return "";
+ const count=r.prefix_count,n=r.prefix_total;
+ const match=k!=="baseline"&&n>0&&count!=null
+   ?" \u00b7 "+fmt(count)+"/"+fmt(n)+" initial items matched":"";
+ return '<small>'+esc(changes[k]+match)+'</small>';
+}
+function continuitySummary(c){
+ if(!c?.compared)return "";
+ const reads=c.preserved?' Of those, '+fmt(c.reported-c.zero_reads)+' reported reuse, '+
+  fmt(c.zero_reads)+' reported zero reads and '+fmt(c.preserved-c.reported)+' omitted the count.':'';
+ return '<p><b>ChatGPT plan</b> · '+fmt(c.preserved)+' of '+fmt(c.compared)+
+  ' follow-ups in this selection kept the previous input intact.'+reads+'</p>';
+}
+function cacheCell(r,write,recent){
+ const value=write?r.cache_write:r.cached;
+ const reports=write?r.cache_write_reports:r.cache_n;
+ const detail=[];
+ if(!recent&&value!=null){
+  // Older summaries have only the raw read count. Omit impossible legacy ratios.
+  const paired=Object.hasOwn(r,"cache_read_paired")?r.cache_read_paired:value;
+  if(!write&&r.cache_input>0&&paired!=null&&paired<=r.cache_input)
+   detail.push((100*paired/r.cache_input).toLocaleString(undefined,{maximumFractionDigits:1})+"%");
+  if(reports>0&&reports<r.n)detail.push(fmt(reports)+"/"+fmt(r.n)+" reports");
+  if(!write&&r.cache_paired_n!=null&&r.cache_paired_n<reports)
+   detail.push(fmt(r.cache_paired_n)+"/"+fmt(reports)+" with input");
+ }
+ return '<td>'+fmt(value)+(detail.length?'<small>'+esc(detail.join(" · "))+'</small>':"")+'</td>';
+}
+btn.onclick=()=>{
+ // The close event can arrive after an immediate reopen.
+ const previous=$("usageBox");
+ if(previous?.open)return;
+ previous?.remove();
+ const d=document.createElement("dialog");
+ d.id="usageBox";
+ d.innerHTML=`<style>
+#usageBox{box-sizing:border-box;width:min(1080px,96vw);height:min(810px,94vh);max-width:96vw;max-height:94vh;resize:both;overflow:auto;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:14px;padding:0;font:14px var(--sans)}
+#usageBox::backdrop{background:#05091499}
+#usageBox .ubody{padding:18px;display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+#usageBox :is(header,.ufilters,.utabs,.urow){display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#usageBox header strong{font-size:21px;flex:1}
+#usageBox :is(button,select){font:inherit;padding:7px 10px;border-radius:7px;cursor:pointer;max-width:100%;border:1px solid var(--border);color:inherit;background:var(--surface2)}
+#usageBox .utabs button{border-color:transparent;background:none;color:var(--muted)}
+#usageBox .utabs button[aria-pressed=true],#usageBox button:hover{color:var(--accent);border-color:var(--accent)}
+#usageBox #uScope{flex:1;min-width:140px}
+#usageBox .ucards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px}
+#usageBox .ucard,#usageBox .uinfo{padding:12px;border-radius:9px;border:1px solid var(--border);background:var(--surface)}
+#usageBox .ucard b{display:block;font:600 19px var(--mono);margin:6px 0;overflow-wrap:anywhere}
+#usageBox small,#usageBox .unote{font-size:12px;line-height:1.55;color:var(--muted)}
+#usageBox .utable{max-height:36vh;overflow:auto;border:1px solid var(--border);border-radius:8px}
+#usageBox table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+#usageBox th,#usageBox td{padding:9px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--border)}
+#usageBox th{position:sticky;top:0;background:var(--surface2);color:var(--muted);font-weight:500}
+#usageBox :is(th,td):first-child{text-align:left;white-space:normal;min-width:135px;overflow-wrap:anywhere}
+#usageBox td small{display:block;max-width:330px}
+#usageBox .ubar{height:4px;background:var(--accent);margin-top:5px;border-radius:3px}
+#usageBox .uinfo{line-height:1.55;font-size:13px}
+#usageBox .uinfo ul{padding-left:18px;margin:5px 0}
+#usageBox .umix{display:flex;height:7px;border-radius:6px;overflow:hidden;margin:9px 0}
+#usageBox .urow small{white-space:nowrap}
+#usageBox .uwarn{color:var(--warning)}
+</style>
+<div class="ubody">
+<header><strong>Usage</strong><button id="uCacheTest" title="Compare automatic and explicit caching on the ChatGPT plan">Cache test</button><button id="uAccount">ChatGPT usage ↗</button><button id="uRouter">OpenRouter ↗</button><button id="uRefresh">Refresh</button><button id="uClose">Close</button></header>
+<div class="ufilters"><select id="uTime" aria-label="Period"><option value="today">Today</option><option value="week">This week (Mon–Sun)</option><option value="month">This month</option><option value="all">All recorded</option></select><select id="uScope" aria-label="Scope"><option value="all">All chats</option><option value="current">Current chat</option></select><select id="uSource" aria-label="Provider"><option value="">All providers</option></select></div>
+<div id="uCards" class="ucards"></div>
+<div id="uTabs" class="utabs"></div><div id="uData"></div>
+<div id="uTips" class="uinfo"></div><div id="uNote" class="unote" role="status"></div>
+</div>`;
+ document.body.appendChild(d);
+ d.onclose=()=>d.remove();
+ const q=id=>d.querySelector("#u"+id);
+ q("Close").onclick=()=>d.close();
+ q("CacheTest").onclick=()=>window.openPlanCacheTest?.(refresh);
+ q("Account").onclick=()=>call("open_url","https://chatgpt.com/settings/usage");
+ q("Router").onclick=()=>call("open_url","https://openrouter.ai/activity");
+ let data,view=selection.view,generation=0;
+ // Dynamic choices arrive with the report. Show the last choice immediately so
+ // the first request (and a quick Refresh) already uses the correct filters.
+ q("Time").value=selection.period;
+ if(selection.scope!=="all"&&selection.scope!=="current")
+  q("Scope").add(new Option(selection.scopeLabel,selection.scope));
+ if(selection.source)q("Source").add(new Option(selection.source,selection.source));
+ q("Scope").value=selection.scope;
+ q("Source").value=selection.source;
+ function render(){
+  if(!data)return;
+  const s=data.total;
+  const card=(name,value,note)=>'<div class="ucard"><small>'+name+'</small><b>'+value+'</b><small>'+note+'</small></div>';
+  const cacheNote=(label,value,n)=>label+" "+fmt(value)+(n>0?" · "+fmt(n)+(n===1?" report":" reports"):"");
+  q("Cards").innerHTML=card("Responses",fmt(s.n),fmt(s.auto||0)+" on auto turns")+
+   card("Input tokens",fmt(s.inp),cacheNote("Cache read",s.cached,s.cache_n)+"<br>"+cacheNote("Cache write",s.cache_write,s.cache_write_reports))+
+   card("Output tokens",fmt(s.output),fmt(s.reasoning)+" reasoning · "+fmt(s.reason_n)+" reports")+
+   card("Known API cost",money(s.usd),fmt(s.estimated||0)+" estimated · "+fmt(s.unpriced||0)+" unpriced");
+  q("Tabs").innerHTML=views.map(v=>'<button aria-pressed="'+(view===v)+'">'+v+'</button>').join("");
+  q("Tabs").querySelectorAll("button").forEach(b=>b.onclick=()=>{selection.view=view=b.textContent;render()});
+  const saved=view==="Saved chat",recent=view==="Requests";
+  const rows=({Roles:data.roles,Models:data.models,Chats:data.by_chat,Projects:data.projects,Daily:data.daily,Requests:data.recent,"Saved chat":data.saved})[view];
+  const cols=saved?["Input","Output","Cost"]:["Input","Cache read","Cache write","Output","Reasoning","Cost"];
+  let html=saved?'<p>Saved lifetime counters for <b>'+esc(data.active)+'</b> only. Filters and totals above do not apply. Partial history excludes separate consultations and reviews. Never add these counts to the ledger.</p>':recent?'<p>Latest 60 recorded responses in this selection.</p>':"";
+  if(recent)html=continuitySummary(data.continuity)+html;
+  if(recent&&rows.some(r=>r.prefix_kind)){
+   html+='<p class="unote">DeskPilot compares ChatGPT plan requests within each chat, agent task, workflow or review. The first request sets a baseline. The match count shows how many items at the start of the previous input stayed the same. ChatGPT reports cache reuse separately.</p>';
+  }
+  if(rows.length){
+   html+='<div class="utable"><table><thead><tr><th>'+view+'</th>'+(!saved&&!recent?'<th>Replies</th>':'')+cols.map(c=>'<th>'+c+'</th>').join("")+'</tr></thead><tbody>';
+   for(const r of rows){
+    const label=r.title||r.day||(view==="Projects"?r.project||"No project":view==="Models"?r.model:r.role+(r.actor?" · "+r.actor:""));
+    const sub=[recent?r.stamp.replace("T"," "):"",r.source,view==="Models"?"":r.model,r.wake_start?"Auto start":r.auto?"Auto":"",r.team_received?"Team update":"",r.retry?"Retry":""].filter(Boolean).join(" · ");
+    const bar=!saved&&!recent&&total(s)?'<div class="ubar" style="width:'+Math.min(100,100*total(r)/total(s))+'%"></div>':"";
+    html+='<tr><td>'+esc(label)+'<small>'+esc(sub)+'</small>'+(recent?comparison(r):"")+bar+'</td>'+(!saved&&!recent?'<td>'+fmt(r.n)+'</td>':'')+
+     '<td>'+fmt(r.inp)+'</td>'+(saved?"":cacheCell(r,false,recent)+cacheCell(r,true,recent))+
+     '<td>'+fmt(r.output)+'</td>'+(saved?"":'<td>'+fmt(r.reasoning)+'</td>')+
+     '<td>'+(r.estimated?"≈ ":"")+money(r.usd)+'</td></tr>';
+   }
+   html+='</tbody></table></div>';
+   if(!saved)html+='<small>Input includes cache reads (tokens reused) and writes (tokens saved for possible reuse). A dash means unreported. Zero means none.'+
+    (!recent&&rows.some(r=>r.cache_input>0)?' Read percentages use only responses that reported both input and cache reads.':'')+'</small>';
+  }else html+='<div class="uinfo">No records for this view. New responses appear after Refresh. For earlier work, open the conversation and choose Saved chat.</div>';
+  q("Data").innerHTML=html;
+  const mix=[["History",Math.max(0,s.history-s.tool_results),"#6c9cff"],["Tool results",s.tool_results,"#41c8b6"],["Tool definitions",s.tools,"#bf95ef"],["Instructions",s.instructions,"#efb850"],["Memory",s.memory,"#ee839c"],["Latest input",s.current,"#9dd16c"]].filter(x=>x[1]>0);
+  const mixSum=mix.reduce((a,b)=>a+b[1],0),tips=[];
+  let why="";
+  if(mixSum){
+    why='<b>Estimated main chat input mix</b><div class="umix">'+mix.map(([l,n,c])=>'<div style="width:'+100*n/mixSum+'%;background:'+c+'"></div>').join("")+'</div><div class="urow">'+mix.map(([l,n,c])=>'<small><span style="color:'+c+'">●</span> '+l+' '+Math.round(100*n/mixSum)+'%</small>').join("")+'</div>';
+    if(s.history>mixSum*.45)tips.push("History and tool results dominate. Start a fresh chat with a project handoff when changing tasks. Ask agents for short reports and focused diffs.");
+    if(s.tools>mixSum*.15)tips.push("Tool definitions repeat on each step. Disable unused tool groups or MCP servers for this task.");
+  }
+  const reviews=data.roles.filter(r=>r.source==="ChatGPT plan"&&r.role.endsWith("review")).reduce((a,r)=>a+total(r),0);
+  if(reviews)tips.push(fmt(reviews)+" reported ChatGPT tokens went to reviews. In Settings → Agents → Reviews, enable Skip duplicate ChatGPT reviews to use Consultant 1 alone when both would review.");
+  if(s.auto)tips.push(fmt(s.wakes||0)+" recorded auto-wake starts. "+fmt(s.auto)+" responses on automatic turns ("+fmt(s.auto_tokens)+" reported tokens)."+(s.legacy_auto?" "+fmt(s.legacy_auto)+" older responses lack turn markers.":""));
+  if(s.mid_updates)tips.push(fmt(s.mid_updates)+" responses received team updates during an existing turn. These updates did not start another turn.");
+  if(data.roles.some(r=>r.role==="Chat title"&&r.source==="ChatGPT plan"))tips.push("Enable Skip ChatGPT title requests in Agents → Reviews to use the opening message as the title.");
+  if(s.retry)tips.push(fmt(s.retry)+" main responses followed another attempt at the same step. Check Activity for repeated errors.");
+  q("Tips").innerHTML=why+'<div style="margin-top:6px"><b>Usage tips</b></div>'+(tips.length?'<ul>'+tips.map(t=>'<li>'+t+'</li>').join("")+'</ul>':"Choose ChatGPT plan to isolate subscription activity. Use Roles to compare helpers and reviews.")+'<small>Suggestions follow the filters above. Token counts do not predict the percentage of your ChatGPT allowance. Check ChatGPT usage for your account.</small>';
+  q("Note").innerHTML=(data.warning?'<div class="uwarn">'+esc(data.warning)+'</div>':'')+'Local tracking '+(data.first?'since '+esc(data.first.replace("T"," ")):'begins with your next response')+'. Output includes reasoning tokens. Bars show token share. — means unavailable. '+(s.missing||0)+' responses lack complete counts. Costs use reported USD or ≈ list-price estimates. Excludes subscriptions, local power and missing usage. Requests without responses may be absent.';
+ }
+ async function refresh(){
+  if(!d.isConnected)return;
+  const g=++generation,scope=q("Scope").value,source=q("Source").value;
+  q("Note").textContent="Reading local usage…";
+  const r=await call("usage_dashboard",{scope,source,period:q("Time").value});
+  if(g!==generation||!d.isConnected)return;
+  if(!r?.total){q("Note").textContent=r?.error||"Usage unavailable";return}
+  data=r;
+  q("Scope").innerHTML=option("all","All chats")+option("current","Current chat")+r.projectList.map(p=>option("project:"+p,"Project · "+(p||"No project"))).join("")+r.chatList.map(([id,t])=>option("chat:"+id,"Chat · "+t)).join("");
+  q("Scope").value=scope;
+  q("Source").innerHTML=option("","All providers")+r.sources.map(v=>option(v,v)).join("");
+  q("Source").value=source;
+  // A reset ledger can remove a previously selected chat, project or provider.
+  if(q("Scope").value!==scope||q("Source").value!==source){
+   if(q("Scope").value!==scope)q("Scope").value="all";
+   if(q("Source").value!==source)q("Source").value="";
+   return filtersChanged();
+  }
+  render();
+ }
+ function filtersChanged(){
+  selection.period=q("Time").value;
+  selection.scope=q("Scope").value;
+  selection.scopeLabel=q("Scope").selectedOptions[0]?.textContent||"";
+  selection.source=q("Source").value;
+  return refresh();
+ }
+ for(const id of ["Time","Scope","Source"])q(id).onchange=filtersChanged;
+ q("Refresh").onclick=refresh;
+ d.showModal();refresh();
+};
+})();
+/* Manual ChatGPT plan probe. Only an intentional Run click may start requests. */
+(()=>{
+// Order bridge calls across dialog instances. A close during start must stop
+// that run before a newly opened dialog checks status or starts another run.
+let queue=Promise.resolve();
+function send(action){
+ queue=queue.then(()=>call("plan_cache_test",action)).catch(()=>null);
+ return queue;
+}
+const valid=n=>Number.isSafeInteger(n)&&n>=0;
+const count=n=>valid(n)?n.toLocaleString():"—";
+const text=s=>typeof s==="string"?s:"";
+window.openPlanCacheTest=refresh=>{
+ if(document.getElementById("planCacheTest"))return;
+ const d=document.createElement("dialog");
+ d.id="planCacheTest";
+ d.setAttribute("aria-labelledby","pcHeading");
+ d.setAttribute("aria-describedby","pcPlan");
+ d.innerHTML=`<style>
+#planCacheTest{width:min(935px,96vw);max-width:96vw;max-height:94vh;padding:0;overflow:auto;resize:both;border:1px solid var(--border);border-radius:14px;background:var(--bg);color:var(--text);font:14px/1.5 var(--sans);box-shadow:0 18px 60px #0005}
+#planCacheTest::backdrop{background:#05091488}
+#planCacheTest .pcBody{display:grid;grid-template-columns:minmax(0,1fr);gap:13px;padding:18px}
+#planCacheTest :is(header,.pcControls){display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+#planCacheTest h2{font-size:20px;line-height:1.2;margin:0}
+#planCacheTest p{margin:0}
+#planCacheTest :is(p,small,td){overflow-wrap:anywhere}
+#planCacheTest #pcModel{color:var(--dim);font:13px var(--mono);overflow-wrap:anywhere}
+#planCacheTest button{padding:7px 13px;border-radius:8px;background:var(--surface2);border:1px solid var(--border);font-weight:600}
+#planCacheTest button:hover:enabled{border-color:var(--accent)}
+#planCacheTest button:disabled{opacity:.55;cursor:default}
+#planCacheTest #pcClose{margin-left:auto}
+#planCacheTest #pcStart{color:white;background:var(--accent2)}
+#planCacheTest .pcTests{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px}
+#planCacheTest .pcTests[hidden]{display:none}
+#planCacheTest .pcTest{display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:10px;padding:12px;border:1px solid var(--border);border-radius:9px}
+#planCacheTest #pcStop{color:var(--danger);border-color:currentColor}
+#planCacheTest #pcState{flex:1 1 200px;font-size:13px}
+#planCacheTest #pcPlan{padding:11px 13px;background:var(--surface);border:1px solid var(--border);border-radius:9px}
+#planCacheTest .pcHint{font-size:13px;color:var(--dim)}
+#planCacheTest #pcResults{overflow:auto;max-height:45vh;border-radius:8px;border:1px solid var(--border)}
+#planCacheTest table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;text-align:right}
+#planCacheTest :is(td,th){padding:7px 9px;vertical-align:top}
+#planCacheTest th{background:var(--surface2);position:sticky;top:0;white-space:nowrap;font-weight:600}
+#planCacheTest :is(td,th):nth-child(-n+2),#planCacheTest .pcReason{text-align:left;min-width:100px}
+#planCacheTest td.pcNum{white-space:nowrap;overflow-wrap:normal}
+#planCacheTest tr.pcGroup td{border-top:1px solid var(--border)}
+#planCacheTest .pcHit{color:var(--success);font-weight:600}
+#planCacheTest tr:nth-child(even){background:var(--surface)}
+</style>
+<div class="pcBody">
+ <header><h2 id="pcHeading">Cache test</h2><span id="pcModel"></span><button id="pcClose" autofocus>Close</button></header>
+ <p id="pcPlan"><strong>Both tests use your active ChatGPT plan allowance.</strong> Only synthetic data is sent. No chats, project data, tool execution or paid API fallback.</p>
+ <div class="pcTests" id="pcTests">
+  <div class="pcTest">
+   <p id="pcQuickInfo"><b>Quick test</b> repeats and extends a short prompt with text alone, inactive tool definitions, then tools with an explicit cache marker.</p>
+   <button id="pcStart" aria-describedby="pcPlan pcQuickInfo" disabled>Run test · up to 9 requests</button>
+  </div>
+  <div class="pcTest">
+   <p id="pcCompareInfo"><b>Session comparison</b> alternates requests with and without a stable session ID. It uses an estimated <strong>75,000–85,000 input tokens</strong> across 16 requests.</p>
+   <button id="pcCompare" aria-describedby="pcPlan pcCompareInfo" disabled>Compare sessions · 16 requests</button>
+  </div>
+ </div>
+ <div class="pcControls">
+  <button id="pcStop" hidden>Stop test</button>
+  <p id="pcState" role="status">Checking the ChatGPT connection…</p>
+ </div>
+ <div id="pcResults" hidden tabindex="0" role="region" aria-label="Test results">
+  <table aria-label="Cache test token counts"><thead><tr id="pcHead"></tr></thead><tbody id="pcRows"></tbody></table>
+ </div>
+ <p id="pcLegend" class="pcHint" hidden>Input includes cache reads and writes. A dash means unreported. Zero means none. Session percentages exclude the first request in each group and missing reports. Quick test diagnostics compare each follow-up with its baseline.</p>
+ <p class="pcHint">Closing stops a running test. You can reopen these results until the next test or app exit. Settings stay unchanged.</p>
+</div>`;
+ const q=key=>d.querySelector("#pc"+key);
+ const start=q("Start"),compare=q("Compare"),stop=q("Stop"),state=q("State");
+ let timer,version=0,running=false,closed=false,stopping=false;
+ function showRows(rows){
+  q("Legend").hidden=q("Results").hidden=!rows.length;
+  const cols=[["Group","group"],["Request","step"],["Input","inp"],["Cache read","cached"],["Cache write","written"]];
+  for(const [label,key] of [["Reusable","reusable"],["Missed","missed"]]){
+   if(rows.some(r=>valid(r[key])))cols.push([label,key]);
+  }
+  if(rows.some(r=>text(r.diagnostic)))cols.push(["Diagnostic","diagnostic"]);
+  const head=cols.map(([label,key])=>{
+   const th=document.createElement("th");
+   th.scope="col";th.textContent=label;
+   if(key==="diagnostic")th.className="pcReason";
+   return th;
+  });
+  const body=rows.map((row,i)=>{
+   const tr=document.createElement("tr");
+   if(i&&row.group!==rows[i-1].group)tr.className="pcGroup";
+   for(const [,key] of cols){
+    const td=document.createElement("td"),v=row[key];
+    if(key==="group"||key==="step"||key==="diagnostic"){
+     td.textContent=text(v)||"—";
+     if(key==="diagnostic")td.className="pcReason";
+    }else{
+     td.textContent=count(v);
+     td.className=key==="cached"&&valid(v)&&v>0?"pcNum pcHit":"pcNum";
+    }
+    tr.append(td);
+   }
+   return tr;
+  });
+  q("Head").replaceChildren(...head);
+  q("Rows").replaceChildren(...body);
+ }
+ async function request(action){
+  clearTimeout(timer);
+  const id=++version;
+  if(action==="start"||action==="compare"){
+   running=true;
+   stop.hidden=false;stop.disabled=false;
+   if(document.activeElement===start||document.activeElement===compare)stop.focus();
+   q("Tests").hidden=true;
+   state.textContent="Starting test…";
+   showRows([]);
+  }else if(action==="stop"){
+   if(document.activeElement===stop)q("Close").focus();
+   stopping=true;stop.disabled=true;
+   state.textContent="Stopping test…";
+  }
+  const result=await send(action);
+  if(closed||id!==version)return;
+  const active=running;
+  if(!result||typeof result.running!=="boolean"){
+   state.textContent="Could not check test status. Close and reopen the test to retry.";
+   start.disabled=compare.disabled=true;
+   stop.disabled=false;
+   stopping=false;
+   return;
+  }
+  running=result.running;
+  if(!running)stopping=false;
+  if(!running&&document.activeElement===stop)q("Close").focus();
+  q("Tests").hidden=running;start.disabled=compare.disabled=running||result.available!==true;
+  stop.hidden=!running;stop.disabled=stopping;
+  q("Model").textContent=text(result.model);
+  const rows=Array.isArray(result.rows)?result.rows.filter(r=>r&&typeof r==="object"):[];
+  showRows(rows);
+  const msg=text(result.message)||(running?"Running test…":start.disabled?"Select an active ChatGPT plan connection.":"Ready to run.");
+  if(state.textContent!==msg)state.textContent=msg;
+  if(running)timer=setTimeout(()=>request("status"),700);
+  else if(active)refresh?.();
+ }
+ function dismiss(){
+  if(closed)return;
+  closed=true;
+  clearTimeout(timer);
+  window.removeEventListener("keydown",escape,true);
+  if(running&&!stopping)send("stop").then(()=>refresh?.());
+  else if(stopping)queue.then(()=>refresh?.());
+  if(d.open)d.close();
+  d.remove();
+ }
+ // Intercept Escape before the global shortcut can stop the main conversation.
+ function escape(e){
+  if(e.key!=="Escape"||(e.target!==document.body&&!d.contains(e.target)))return;
+  e.preventDefault();e.stopPropagation();dismiss();
+ }
+ q("Close").onclick=dismiss;
+ d.oncancel=e=>{e.preventDefault();dismiss()};
+ d.onclose=dismiss;
+ start.onclick=()=>{if(!closed&&!running&&!start.disabled)request("start")};
+ compare.onclick=()=>{if(!closed&&!running&&!compare.disabled)request("compare")};
+ stop.onclick=()=>{if(!closed&&running&&!stopping)request("stop")};
+ document.body.appendChild(d);
+ window.addEventListener("keydown",escape,true);
+ d.showModal();
+ request("status");
+};
+})();
 // Shared dialogs are centered. Resize symmetrically to keep the grip under the pointer.
 ;(() => {
   for (const dlg of document.querySelectorAll("dialog.hub")) {
@@ -7951,7 +9269,9 @@ const workspaceDesk=(()=>{
 /* ---- boot ---------------------------------------------------------------- */
 (function boot() {
   const a = api();
-  if (!a) { setTimeout(boot, 120); return; }
+  if (typeof a?.[detached?"inspector_state":"boot"] !== "function") {
+    setTimeout(boot, 120); return;
+  }
   if(detached){
     let appearanceKey;
     const refresh=async()=>{
@@ -7974,6 +9294,7 @@ const workspaceDesk=(()=>{
     if (!r) return;
     if (r.error) { toast(r.error + (r.trace ? "\n" + r.trace : "")); return; }
     setupDesk(r.appearance);
+    appearanceReady=true;
     if (r.css) {
       const s = document.createElement("style");
       s.textContent = r.css;

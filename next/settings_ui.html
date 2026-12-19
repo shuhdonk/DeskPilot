@@ -910,7 +910,7 @@ async function loadMcp() {
 }
 
 /* ── connections ──────────────────────────────────────────── */
-const shortUrl = (u) => String(u || "").replace(/^https?:\/\//, "");
+const shortUrl = (u) => String(u||"").startsWith("https://chatgpt-plan.invalid/") ? "ChatGPT plan" : String(u || "").replace(/^https?:\/\//, "");
 const saveFirst = (what) => setStatus("Save or cancel the " + what + " you're editing first.", "bad");
 let testSeq = 0;
 async function testNow() {
@@ -1055,6 +1055,83 @@ function connForm() {
   return form;
 }
 
+let planSelection="", planBusy=false;
+async function planPanel(box,action="status",account=planSelection,model=""){
+  if(!box || typeof api().chatgpt_plan!=="function")return;
+  const btn=(label,op,primary=false)=>`<button class="btn ${primary?"primary":""}" data-plan="${op}">${label}</button>`;
+  const row=(html)=>`<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0">${html}</div>`;
+  const run=(op,k=account,m=model)=>api().chatgpt_plan(op,k,m);
+  box.onclick=null;
+  if(action!=="status")box.innerHTML='<div role="status" class="help">'+(action==="login"?"Finish signing in in your browser…":"Checking ChatGPT…")+'</div>';
+  let result;
+  try {
+    result=await run(action);
+    if(!result.ok)throw Error(result.message||Object.values(result.errors||{})[0]||"Check ChatGPT access.");
+    if(action==="save"||action==="agent"){
+      if(action==="save")state.conns=result;
+      state.team=null; state.endpoints=null;
+      render();
+      setStatus(action==="save"?"Saved. Choose Use below for main chat or select it in Consultant or Workflows.":"ChatGPT agent endpoint saved in Subagents.","ok");
+      return;
+    }
+    if(!box.isConnected)return;
+    const profiles=result.accounts||[];
+    const a=profiles.find(p=>p.id===result.selected)||profiles[0];
+    planSelection=account=a?.id||"";
+    if(action==="login"&&a?.allowed&&!a.welcomed){
+      await ask("ChatGPT plan connected","Eligible requests share your ChatGPT allowance. Choose your weekly limit in ChatGPT. Keep app credit use and automatic reload off.",[{id:"ok",label:"Got it",kind:"primary"}]);
+      await run("welcome");
+    }
+    let html='<div class="name">ChatGPT plan</div>';
+    if(profiles.length){
+      html+=row('<select aria-label="ChatGPT account" style="max-width:100%" id="plan-account">'+profiles.map(p=>`<option value="${p.id}" ${p.id===account?"selected":""}>${escapeHtml(p.label)}</option>`).join("")+'</select>'+btn("Add account","add"));
+    }
+    if(!a?.connected){
+      html+='<div class="desc">Use your included ChatGPT allowance across DeskPilot. No API key or automatic provider fallback.</div>';
+      html+=row(btn("Continue with ChatGPT","login",true)+btn("Manage usage","usage"));
+    }else{
+      html+='<div class="desc">'+(a.allowed?(a.confirmed?"Enabled · no API fallback":"Paused"):"Plan permission missing. Authorize plan use when signing in.")+'</div>';
+      html+=row(btn("Manage usage","usage")+btn("Sign out","logout")+(!a.confirmed?btn("Continue with ChatGPT","login"):""));
+      if(a.allowed){
+        if(a.limited)html+='<div role="alert" class="help"><strong>ChatGPT reported a usage limit.</strong> This connection is paused. Check the app and account limits before resuming.</div>';
+        html+='<div class="help">Manage usage opens ChatGPT, where you can check usage and change your weekly limit. ChatGPT does not report a live percentage to DeskPilot.</div>';
+      }
+      if(a.allowed&&!a.confirmed){
+        html+='<div class="help">In ChatGPT → Settings → Usage, open Connected App Limits. Choose your DeskPilot limit and save it. Leave app credit use and automatic reload off. DeskPilot cannot verify those settings.</div>';
+        html+=row(btn("Enable ChatGPT plan","confirm",true));
+      }
+      if(a.confirmed){
+        html+='<div class="help">All roles on this registration share one allowance. ChatGPT enforces the limit. Keep app credits off. There is no paid API fallback. You can still use configured consultants and agents. Other providers bill separately.</div>';
+        html+=row(btn("Refresh models","models")+btn("Pause plan use","pause"));
+        if(action!=="models"){
+          const listed=await run("models");
+          if(!listed.ok)throw Error(listed.message);
+          result=listed;
+        }
+        if(result.models.length){
+          html+=row('<select id="plan-model" aria-label="ChatGPT model" style="max-width:100%">'+result.models.map(m=>`<option value="${escapeHtml(m.id)}">${escapeHtml(m.display_name)}</option>`).join("")+'</select>');
+          html+=row(btn("Save connection","save",true)+btn("Add agent endpoint","agent"));
+          html+='<div class="help">Save a connection, then choose Use below for main chat. Your consultants keep their own model selections.</div>';
+        }else html+='<div class="help">No available models for this account.</div>';
+      }
+    }
+    box.innerHTML=html;
+    const picker=box.querySelector("#plan-account");
+    if(picker)picker.onchange=()=>planPanel(box,"status",picker.value);
+    box.onclick=async e=>{
+      let op=e.target.closest("[data-plan]")?.dataset.plan;
+      if(!op||planBusy)return;
+      if(op==="usage"){await run("usage");return;}
+      if((op==="agent"||op==="save")&&!connFormFree())return;
+      planBusy=true;
+      try {await planPanel(box,op==="add"?"login":op,op==="add"?"":account,box.querySelector("#plan-model")?.value||"");}
+      finally{planBusy=false;}
+    };
+  }catch(e){
+    box.innerHTML='<div class="name">ChatGPT plan</div><div role="alert" class="help">'+escapeHtml(e.message||"Could not reach ChatGPT.")+'</div>'+row(btn("Check again","status")+btn("Manage usage","usage")+ (account?btn("Sign out","logout"):""));
+    box.onclick=e=>{const op=e.target.dataset.plan;if(op==="usage")run(op);else if(op)planPanel(box,op,account);};
+  }
+}
 async function renderConnectionsPanel(host) {
   if (!state.conns) {
     host.innerHTML = `<div class="empty">Loading your connections…</div>`;
@@ -1072,11 +1149,13 @@ async function renderConnectionsPanel(host) {
       <div class="state" id="conn-state" role="status"></div></div>
       <button class="btn" id="conn-test">Test</button></div>
     ${(warnings || []).length ? `<div class="notice"><strong>Sampling values that can scramble replies on OpenRouter</strong>${warnings.map(w => `<div>${escapeHtml(w)}</div>`).join("")}</div>` : ""}
+    <div class="card" id="plan-panel" style="padding:14px;margin:12px 0" aria-live="polite"></div>
     <div class="group-head"><div class="grow"><h2>Your connections</h2></div>
       ${connections.length > 8 ? `<div><input id="conn-filter" type="text" placeholder="Filter" aria-label="Filter connections"></div>` : ""}
       <button class="btn" id="conn-add">Add connection</button></div>
     <div class="card" id="conn-list"></div>`;
   paintTest();
+  planPanel(host.querySelector("#plan-panel"));
   const list = host.querySelector("#conn-list");
   if (!cur.saved_as) {
     const line = document.createElement("div");
@@ -1160,11 +1239,24 @@ function renderConsultantPanel(host) {
   const c = state.conns.consultant, d = state.consultOpen && state.drafts.consult;
   const mode = d ? "custom" : c.mode;
   const opt = (v, t) => `<option value="${escapeHtml(v)}"${v === mode ? " selected" : ""}>${escapeHtml(t)}</option>`;
-  host.innerHTML = `<div class="card"><div class="line"><div class="body"><div class="name">Ask this model</div>
+  const second=state.conns.consultant2||"";
+  const choices=state.conns.connections.filter(x=>x.model_name&&x.server_url);
+  const selected=choices.find(x=>x.name===second);
+  host.innerHTML = `<div class="card"><div class="line"><div class="body"><div class="name">Consultant 1</div>
       <div class="desc">${escapeHtml(c.mode === "off" ? "Off" : c.model + " · " + shortUrl(c.server_url))}</div></div>
       <select id="consult-pick" aria-label="Consultant model" style="max-width:240px">${opt("off", "Off")}
         ${state.conns.connections.filter(x => x.model_name && x.server_url).map(x => opt("use:" + x.name, x.name)).join("")}${opt("custom", "Custom…")}</select>
       ${c.mode === "custom" && !d ? `<button class="btn" id="consult-edit">Edit</button>` : ""}</div></div>`;
+  host.insertAdjacentHTML("beforeend",`<div class="card" style="margin-top:8px">
+    <div class="line"><div class="body"><div class="name">Consultant 2</div>
+    <div class="desc">${selected?escapeHtml(selected.model_name+" / "+shortUrl(selected.server_url)):"Off"}</div></div>
+    <select id="consult2-pick" aria-label="Second consultant model" style="max-width:240px"><option value="">Off</option>
+    ${choices.map(x=>`<option value="${escapeHtml(x.name)}" ${x.name===second?"selected":""}>${escapeHtml(x.name)}</option>`).join("")}</select>
+    </div></div><div class="help" style="margin:8px 2px">Choose saved connections for advice or delegated work. Your main model can work directly or supervise either or both helpers. Consultant 1 also joins automatic reviews when enabled in Agents. Each helper receives its assigned context and uses its own provider billing. Tool permissions still apply.</div>`);
+  host.querySelector("#consult2-pick").onchange=async e=>{
+    const name=e.target.value;
+    if(!(await connAction(()=>api().consultant2_set(name))).ok)render();
+  };
   const openCustom = () => {
     state.consultOpen = true;
     openDraft("consult", "models", { server_url: c.server_url, api_key: "", clear_key: false, model: c.model }, { has_key: c.has_key });
@@ -1276,11 +1368,13 @@ async function renderTeamPanel(host) {
     if (!has("main")) h += o("main", "Main model");
     if (!has("consultant") && (data.consultant || m.endpoint !== "consultant"))
       h += o("consultant", data.consultant ? "Consultant" : "Consultant (not set up)", !data.consultant);
+    if (!has("consultant2") && data.consultant2)
+      h += o("consultant2", "Consultant 2 / "+data.consultant2);
     h += eps.map((n) => o(n, n + " (extra)")).join("");
     return m.endpoint_ok ? h : h + o(m.endpoint, m.endpoint + " (not set up - uses the main model)");
   };
   host.innerHTML = `<div class="card"></div><div class="hint" style="margin:8px 2px 0">Auto lets the assistant choose.
-    If a model is offline, the agent uses the main model. An agent on the consultant sends its work to the consultant's server.</div>`;
+    Agents send assigned work to their selected provider. ChatGPT plan requests never fall back to a paid API.</div>`;
   const card = host.firstChild;
   for (const m of data.members) {
     const id = "team:" + m.name, open = !!state.drafts[id];

@@ -9,7 +9,7 @@ Windows 10 or 11.
 ## Step 1 · Download the installer
 
 Get the latest **`DeskPilot-Setup-{version}.exe`** from the
-[releases page](https://github.com/shuhdonk/DeskPilot/releases) — about **164 MB**.
+[releases page](https://github.com/shuhdonk/DeskPilot/releases) — about **175 MB**.
 
 ## Step 2 · Run it
 
@@ -31,6 +31,10 @@ You'll see a chat list on the left and a box to type in at the bottom. It won't 
 it has no model. That's Step 4.
 
 ## Step 4 · Connect a model
+
+To use a supported ChatGPT plan, open **Settings > Connections > Continue with ChatGPT**. Complete sign-in, check your usage limit and select a model.
+
+For an OpenAI-compatible server, follow these steps.
 
 Click **Settings → Connection**.
 

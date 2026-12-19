@@ -48,7 +48,9 @@
 /* ---- boot ---------------------------------------------------------------- */
 (function boot() {
   const a = api();
-  if (!a) { setTimeout(boot, 120); return; }
+  if (typeof a?.[detached?"inspector_state":"boot"] !== "function") {
+    setTimeout(boot, 120); return;
+  }
   if(detached){
     let appearanceKey;
     const refresh=async()=>{
@@ -71,6 +73,7 @@
     if (!r) return;
     if (r.error) { toast(r.error + (r.trace ? "\n" + r.trace : "")); return; }
     setupDesk(r.appearance);
+    appearanceReady=true;
     if (r.css) {
       const s = document.createElement("style");
       s.textContent = r.css;

@@ -154,6 +154,7 @@ function hideQPop() {
    selects everything above it in the chat window". Proven by node identity: push identical HTML
    twice and the marked node is gone the second time. */
 var trHtml = null;
+var trOwner = null;
 
 /* ── hold the repaint while the reader has text selected ─────────────────
    The guard below only skips pushes whose HTML is IDENTICAL. While a reply STREAMS
@@ -190,13 +191,21 @@ function readingSelected() {
 }
 
 function setTranscript(html) {
-  if (html === trHtml) return;   // nothing changed: leave the DOM, and any selection, alone
+  if (html === trHtml && trOwner === S.current) return;   // nothing changed in this chat
   if (readingSelected()) { pendingHtml = html; return; }   // hold it; paint on release
   pendingHtml = null;
+  const restoreActivity = window.beforeActivityPaint?.();
+  // Keep a user's expanded report open through streaming repaints in this chat.
+  const sameChat=trOwner===S.current;
+  const openReviews=new Set(sameChat?[...tr.querySelectorAll("details.review-report[open]")].map(e=>e.dataset.report):[]);
+  const focused=sameChat&&document.activeElement?.closest?.("details.review-report > summary")?.parentElement.dataset.report;
   trHtml = html;
+  trOwner = S.current;
   tr.innerHTML = html;
   hideQPop();   // the block the popover was anchored to no longer exists
   decorate();
+  foldReviews(openReviews,focused);
+  window.paintActivity?.(restoreActivity);
   if (stick) tr.scrollTop = tr.scrollHeight;
 }
 
@@ -207,12 +216,51 @@ document.addEventListener("selectionchange", () => {
   setTranscript(held);
 });
 
+// A report can share a wake-up with team questions. Only headers marked by
+// the renderer for actual automated reviews get a disclosure. User text,
+// including a pasted report, never opts itself in.
+function foldReviews(open,focused){
+  tr.querySelectorAll(".turn.user > .user_hdr[data-review-id]").forEach(h=>{
+    const turn=h.parentElement, id=h.dataset.reviewId;
+    const line=JSON.parse(h.dataset.prompt).split("\n",2)[1]||"";
+    const match=/^Round (\d+), (.+?), of the \d+ file\(s\)/i.exec(line);
+    let title="Automated review", issue=false;
+    if(match){
+      const status=match[2];
+      const n=/^(\d+) finding\(s\)/i.exec(status);
+      const coverage=/only (\d+) of (\d+) reviewers reviewed it/i.exec(status);
+      const partial=/(\d+) complete, (\d+) partial, (\d+) failed/i.exec(status);
+      const parts=["Review", "Round "+match[1]];
+      if(n)parts.push(n[1]+(+n[1]===1?" finding":" findings"));
+      if(coverage)parts.push(coverage[1]+" of "+coverage[2]+" reviewers");
+      if(partial){
+        if(+partial[2])parts.push(partial[2]+" partial");
+        if(+partial[3])parts.push(partial[3]+" failed");
+      }
+      if(/^review failed/i.test(status))parts.push("Review failed");
+      else if(/^no findings/i.test(status))parts.splice(2,0,"No findings");
+      else if(!n)parts.push("Incomplete");
+      issue=!!(coverage||partial||(!n&&!/^no findings/i.test(status)));
+      title=parts.join(" · ");
+    }
+    const box=document.createElement("details"), summary=document.createElement("summary");
+    box.className="review-report";box.dataset.report=id;
+    box.open=open.has(id);
+    summary.textContent=title;
+    if(issue)summary.classList.add("review-warning");
+    turn.classList.add("review-turn");
+    box.append(summary,...Array.from(turn.childNodes));
+    turn.append(box);
+    if(focused===id)summary.focus({preventScroll:true});
+  });
+}
+
 function decorate() {
   tr.querySelectorAll(".turn.user .user_hdr[data-prompt]").forEach(h=>{
     if(h.querySelector(".copyPrompt"))return;
     const b=document.createElement("button");
     b.className="copyPrompt"; b.type="button"; b.textContent="Copy";
-    b.title="Copy entire prompt";
+    b.title=h.dataset.reviewId?"Copy review":"Copy entire prompt";
     b.onclick=async()=>{
       const result=await call("copy_text", JSON.parse(h.dataset.prompt));
       b.textContent=result?.ok?"Copied":"Copy failed";
@@ -352,6 +400,34 @@ for(const ev of ["pointerout","pointerdown","scroll"])$("chats").addEventListene
 window.addEventListener("resize",hideTitle);
 window.addEventListener("blur",hideTitle);
 new MutationObserver(hideTitle).observe($("chats"),{childList:true});
+// Reveal only after an explicit creation. Ordinary repaints must leave the reader in place.
+async function createVisibleChat() {
+  if ($("search").value || S.search_q) {
+    $("search").value = "";
+    await call("search", "");
+  }
+  const result = await call("new_chat");
+  if (result?.current && !result.error) revealCreatedChat(result.current);
+  return result;
+}
+
+function revealCreatedChat(id) {
+  if (S.current !== id) return;
+  const chat = S.chats.find(c => c.id === id);
+  if (!chat) return;
+  if (S.chats_grouped) delete groupClosed[groupKey(chat)];
+  if (navFilter && !navRows().some(c => c.id === id)) filterNav("");
+  else renderChats();
+  requestAnimationFrame(() => {
+    if (S.current !== id) return;
+    const box = $("chats"), row = box.querySelector(".chatrow.sel");
+    if (!row || row.dataset.id !== String(id)) return;
+    const view = box.getBoundingClientRect(), item = row.getBoundingClientRect();
+    if (item.top < view.top) box.scrollTop += Math.floor(item.top - view.top) - 4;
+    else if (item.bottom > view.bottom) box.scrollTop += Math.ceil(item.bottom - view.bottom) + 4;
+  });
+}
+
 function renderChats() {
   if (S.chats_grouped) return renderChatsGrouped();
   return renderChatsFlat();

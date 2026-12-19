@@ -39,3 +39,7 @@ pywebview[qt]>=5.3.2 ; sys_platform == "linux"
                         # published wheel metadata, pywebview 6.2.1.
 
 dbus-next>=0.2.3 ; sys_platform == "linux"  # AT-SPI dialog recovery
+
+# Sign in with ChatGPT (signed identity tokens and protected storage)
+PyJWT[crypto]>=2.12,<3
+httpx>=0.27,<1

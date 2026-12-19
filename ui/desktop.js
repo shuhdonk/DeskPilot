@@ -34,6 +34,8 @@ const deskPaths={
  activity:'M2 12h5l3-8 4 16 3-8h5',tools:'M4 6h7m4 0h5M4 12h2m4 0h10M4 18h10m4 0h2M11 4h4v4h-4zM6 10h4v4H6zM14 16h4v4h-4z',
  check:'M5 12l4 4L19 6',close:'M6 6l12 12M6 18L18 6'}
 Object.assign(deskPaths,{
+minimal:'M4 4h16v16H4zM8 10h8m-8 4h5',restore:'M3 4h18v16H3zM3 9h18M9 9v11',
+historyPane:'M3 4h18v16H3zM9 4v16',
 menu:'M4 6h16M4 12h16M4 18h16',inspector:'M3 4h18v16H3zM15 4v16',sun:'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M19 5l-1 1M6 18l-1 1',
 attach:'M20 12l-8 8a6 6 0 0 1-8-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8',
 edit:'M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4',mic:'M9 5a3 3 0 0 1 6 0v6a3 3 0 1 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v4M9 22h6',
@@ -48,10 +50,13 @@ const detached = document.body.dataset.detached || "";
 let floatTab=detached, navFilter="", deskAnchor=null, permissionOpen="", lastProject="";
 const menuBox=$("deskMenu"), tabs=[...$("panelTabs").querySelectorAll(".p-tab")];
 const tabKeys=tabs.map(t=>t.dataset.tab);
-const pref={pins:[],stars:[],recent:[],lastProject:'',order:tabKeys.slice(),hidden:[],fixed:[],layout:"Develop",theme:"",accent:"",classic:false,advanced:false};
-let saving=Promise.resolve();
+const pref={pins:[],stars:[],recent:[],lastProject:'',order:tabKeys.slice(),hidden:[],fixed:[],layout:"Develop",theme:"",accent:"",classic:false,advanced:false,
+ activityMode:'compact',minimalist:false,miniPinChats:false,miniPinInspector:false,miniControls:false};
+// A live chrome update can render a project before boot returns the saved
+// pins, recent projects and layout. Never save the placeholder preferences.
+let appearanceReady=false, saving=Promise.resolve();
 function rememberUI(){
- if(detached)return;
+ if(detached||!appearanceReady)return;
  const values=JSON.parse(JSON.stringify(pref));
  saving=saving.then(()=>call("save_appearance",values));
 }
@@ -75,18 +80,211 @@ function deskMenu(b,title,html,wide=false){
 function deskOption(label,on=false){
  return '<button class="dbtn option'+(on?' on':'')+'">'+pEsc(label)+(on?deskIcon('check'):'')+'</button>';
 }
+
+/* The two drawers use the real sidebar and Inspector. Their visibility,
+   pinning and temporary tab are independent of the saved workspace layout. */
+let miniActive=false, miniTab="", miniLayoutKey="";
+// Open panes belong to this Minimalist session. Only pins survive leaving it.
+const miniOpen=new Set(), miniSides=["Chats","Inspector"];
+const isMinimal=()=>miniActive;
+const miniPane=side=>$(side==="Chats"?"chatSidebar":"panel");
+const miniBlocked=()=>document.querySelector("dialog[open],#modal:not(.hidden),#artifact:not(.hidden),#lightbox:not(.hidden),#ctxm:not(.hidden),.qpop:not(.hidden)");
+function miniReflow(change){
+ // Anchor the visible message when the text rewraps, without rebuilding
+ // the transcript or disturbing selections and unsent draft attachments.
+ const tail=tr.scrollHeight-tr.scrollTop-tr.clientHeight<4;
+ const top=tr.getBoundingClientRect().top;
+ const anchor=!tail&&Array.from(tr.children).find(el=>el.getBoundingClientRect().bottom>top);
+ const offset=anchor&&anchor.getBoundingClientRect().top-top;
+ change();
+ autosize();
+ if(tail)tr.scrollTop=tr.scrollHeight;
+ else if(anchor)tr.scrollTop+=anchor.getBoundingClientRect().top-tr.getBoundingClientRect().top-offset;
+}
+function miniLayout(){
+ const attention=(S.panel_agents||[]).some(a=>a.need)?"agents":(S.plan_chars>0&&!S.todos?.length?"plan":"");
+ const key=[innerWidth,S.sidebar_width,S.panel_width,pref.miniPinChats,pref.miniPinInspector,attention,...miniOpen].join("|");
+ if(key===miniLayoutKey)return;
+ miniLayoutKey=key;
+ const rail=$("miniInspector");
+ rail.dataset.attention=attention;
+ rail.classList.toggle("need",!!attention);
+ rail.title=attention?"Inspector - "+(attention==="plan"?"Plan awaiting approval":"Agent needs your attention"):"Inspector";
+ rail.setAttribute("aria-label",rail.title);
+ // Reserve real space for each open pane. When a readable chat column
+ // would no longer fit, put the panes above the chat, never over the text.
+ const shell=rail.parentElement, available=shell.clientWidth;
+ const widths={Chats:Math.max(246,Math.min(350,+S.sidebar_width||278)),
+               Inspector:Math.max(300,Math.min(460,+S.panel_width||380))};
+ const total=[...miniOpen].reduce((w,side)=>w+widths[side],0);
+ const above=total>0 && available-total<400;
+ shell.classList.toggle("mini-above",above);
+ shell.classList.toggle("mini-pair",miniOpen.size===2);
+ shell.classList.toggle("mini-stack",above&&miniOpen.size===2&&available<580);
+ for(const side of miniSides){
+  const pane=miniPane(side),pin=$("miniPin"+side);
+  const open=miniOpen.has(side),pinned=pref["miniPin"+side];
+  pane.style.setProperty("--mini-width",widths[side]+"px");
+  pane.classList.toggle("mini-open",open);
+  $("mini"+side).setAttribute("aria-expanded",String(open));
+  pin.setAttribute("aria-pressed",String(pinned));
+  pin.title=(pinned?"Unpin ":"Pin ")+(side==="Chats"?"chat history":"Inspector")+
+    (pinned?" (keep open for this session)":" to reopen in Minimalist mode");
+  pin.setAttribute("aria-label",pin.title);
+ }
+ syncMiniHeight();
+}
+function syncMiniHeight(){
+ if(!isMinimal())return;
+ // Measure the actual chat pane (pinned panels take space) and the live
+ // numbers. Keep every readout reachable even with a large UI font.
+ const metrics=$("miniMetrics"), foot=$("send").closest(".composer-foot");
+ const margin=Math.floor(foot.closest(".main").getBoundingClientRect().right-foot.getBoundingClientRect().right);
+ // At desktop scaling a million-token count can fit in the margin on
+ // its own line. Measure the two groups independently of current wrapping.
+ const ctx=$("ctxBlock"), style=getComputedStyle(ctx);
+ const pad=parseFloat(style.paddingLeft)+parseFloat(style.paddingRight);
+ const gap=parseFloat(style.columnGap);
+ const width=el=>el.getBoundingClientRect().width;
+ const label=width(ctx.querySelector(".ctrl-label"))+gap+width($("ctxPercent"));
+ const counts=width($("ctx-t"))+gap+width($("ctx-max"));
+ const stack=margin-26<pad+label+gap+counts;
+ const room=margin-(stack?16:26); // 8px either side when stacked, otherwise 14px + 12px.
+ const outside=room>=Math.max(pad+Math.max(label,counts),width($("miniTimings")));
+ // Keep the readouts out of the input area even when both sidebars
+ // leave too little margin for the counts. The same Context button
+ // moves below the composer, including any expanded tool controls.
+ const parent=outside?foot:foot.closest(".composer-inner");
+ if(metrics.parentElement!==parent)parent.append(metrics);
+ metrics.style.setProperty("--mini-room",Math.max(0,room)+"px");
+ metrics.classList.toggle("outside",outside);
+ metrics.classList.toggle("stack-context",outside&&stack);
+ const height=document.querySelector(".composer-wrap").offsetHeight+$("composerControls").offsetHeight;
+ document.body.style.setProperty("--mini-composer",height+"px");
+}
+function miniShow(side,focus=true){
+ if(!miniOpen.has(side))miniReflow(()=>{miniOpen.add(side);miniLayout()});
+ if(focus)(side==="Chats"?$("search"):$("panelTabs").querySelector(".active")||$("panelClose")).focus({preventScroll:true});
+}
+function miniHide(side){
+ if(!miniOpen.has(side))return;
+ const pinned=pref["miniPin"+side];
+ pref["miniPin"+side]=false;
+ miniReflow(()=>{miniOpen.delete(side);miniLayout()});
+ if(pinned)rememberUI();
+ $("text").focus({preventScroll:true});
+}
+function paintMiniControls(){
+ // Reveal the actual controls so all existing handlers and permission
+ // states carry over. Keep the standard layout's More/Less choice separate.
+ const open=isMinimal()&&pref.miniControls, button=$("miniControls");
+ document.body.classList.toggle("mini-controls",open);
+ button.setAttribute("aria-expanded",String(open));
+ button.title=(open?"Hide":"Show")+" editing, tool permissions and chat settings";
+}
+function setMinimal(on,save=true){
+ if(detached||on===isMinimal())return;
+ deskClose();
+ miniReflow(()=>{
+  miniActive=pref.minimalist=on;
+  document.body.classList.toggle("minimalist",on);
+  paintMiniControls();
+  $("minimalBtn").setAttribute("aria-pressed",String(on));
+  miniTab=miniLayoutKey="";
+  miniOpen.clear();
+  if(on)for(const side of miniSides)if(pref["miniPin"+side])miniOpen.add(side);
+  paintTimings();
+  if(on){
+   $("miniTimings").append($("t-tps"),$("t-ttft"));
+   $("miniMetrics").append($("ctxBlock"));
+  }else{
+   $("t-model").after($("t-tps"),$("t-ttft"));
+   $("t-ver").before($("ctxBlock"));
+   $("miniInspector").parentElement.classList.remove("mini-above","mini-pair","mini-stack");
+   for(const side of miniSides)miniPane(side).classList.remove("mini-open");
+  }
+  deskResponsive();
+  renderPanel();
+  paintTabs();
+ });
+ if(save){rememberUI();$("text").focus({preventScroll:true})}
+}
+function bindMinimal(){
+ if(detached)return;
+ for(const [id,icon] of Object.entries({minimalBtn:"minimal",miniExit:"restore",miniChats:"historyPane",
+     miniInspector:"inspector",miniPinChats:"pin",miniPinInspector:"pin",miniCloseChats:"close"}))$(id).innerHTML=deskIcon(icon);
+ $("minimalBtn").onclick=()=>setMinimal(true);
+ $("miniExit").onclick=()=>setMinimal(false);
+ $("miniControls").innerHTML="Controls"+deskIcon("down");
+ $("miniControls").onclick=()=>{
+  if(!isMinimal())return;
+  deskClose();
+  pref.miniControls=!pref.miniControls;
+  miniReflow(paintMiniControls);
+  syncMiniHeight();
+  rememberUI();
+ };
+ $("miniChats").onclick=()=>miniShow("Chats");
+ $("miniInspector").onclick=()=>{
+  const tab=$("miniInspector").dataset.attention;
+  if(tab)revealPanel(tab);
+  else miniShow("Inspector");
+ };
+ $("miniCloseChats").onclick=()=>miniHide("Chats");
+ $("panelClose").addEventListener("click",e=>{
+  if(isMinimal()){e.stopImmediatePropagation();miniHide("Inspector")}
+ },true);
+ for(const side of miniSides){
+  $("miniPin"+side).onclick=()=>{
+   pref["miniPin"+side]=!pref["miniPin"+side];
+   miniLayout();
+   rememberUI();
+  };
+ }
+ // Size the narrow layout around the composer and any open controls.
+ const foot=document.querySelector(".composer-wrap"), controls=$("composerControls");
+ // Moving the readouts to the row below changes the height we're
+ // observing. Finish this resize delivery before choosing a new row.
+ const resizeComposer=new ResizeObserver(()=>{
+  if(isMinimal())requestAnimationFrame(syncMiniHeight);
+ });
+ // The content caps at 960px. A window resize or pinned drawer can
+ // change just the side padding, leaving the content box unchanged.
+ resizeComposer.observe(foot,{box:"border-box"});
+ resizeComposer.observe(controls);
+ resizeComposer.observe($("miniTimings"));
+ resizeComposer.observe($("ctxBlock"));
+}
 document.addEventListener('pointerdown',e=>{
  if(deskAnchor&&!menuBox.contains(e.target)&&!deskAnchor.contains(e.target))deskClose();
 },true);
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&deskAnchor){e.preventDefault();e.stopImmediatePropagation();deskAnchor.focus();deskClose();return}
  if(detached||$('hub').open||$('historyDialog').open)return;
+ if((e.ctrlKey||e.metaKey||e.key==='Escape')&&!e.isComposing&&!miniBlocked()){
+  const mod=(e.ctrlKey||e.metaKey)&&!e.altKey;
+  const toggle=mod&&e.shiftKey&&e.key.toLowerCase()==="m";
+  // Escape is an explicit keyboard close only for the focused pane.
+  const close=e.key==="Escape"&&isMinimal()&&miniSides.find(side=>
+   miniOpen.has(side)&&miniPane(side).contains(document.activeElement));
+  if(toggle||close){
+   e.preventDefault();e.stopImmediatePropagation();
+   if(!e.repeat){if(toggle)setMinimal(!isMinimal());else miniHide(close)}
+   return;
+  }
+  if(mod&&!e.shiftKey&&e.key.toLowerCase()==="k"&&isMinimal())miniShow("Chats",false);
+ }
  if((e.key==='F11'||(e.key==='Escape'&&document.body.classList.contains('focus')&&!S.busy))
     &&['modal','artifact','lightbox'].every(id=>$(id).classList.contains("hidden"))&&!$('codeDiff').open){
     e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)$('focusBtn').click()
  }
 },true);
 function deskResponsive(){
+ if(isMinimal()){
+  document.body.classList.remove("tight","slim");
+  miniLayout();
+  return;
+ }
  const w=(S.sidebar===false?0:+S.sidebar_width||246);
  const p=S.panel_open?(document.body.classList.contains('bigPanel')?innerWidth*.65:+S.panel_width||380):0;
  document.body.classList.toggle('tight',innerWidth-w-p<405);
@@ -105,6 +303,8 @@ function deskLook(){
  document.body.classList.toggle('simple',!pref.advanced);
  $('advanced').setAttribute('aria-expanded',String(!!pref.advanced));
  $('advanced').innerHTML=deskIcon('tools')+(pref.advanced?'Less':'More');
+ if(!['compact','quiet','detailed'].includes(pref.activityMode))pref.activityMode='compact';
+ window.setActivityMode?.(pref.activityMode);
 }
 function setupDesk(values){
  if(values&&typeof values==="object"){
@@ -116,21 +316,40 @@ function setupDesk(values){
  pref.order=[...new Set([...pref.order,...tabKeys])].filter(x=>tabKeys.includes(x));
  if(tabKeys.every(x=>pref.hidden.includes(x)))pref.hidden=[];
  deskLook();paintTabs();
+ if(!detached)setMinimal(pref.minimalist,false);
 }
 function themeMenu(){
  const themes=['dark','light','midnight','oled','nord'];
  const colors=['#4c8dff','#9978ff','#24b3a2','#e49945','#e96a8e'];
  deskMenu($('themeBtn'),'Appearance',themes.map(t=>deskOption(({oled:"OLED Black",dark:"DeskPilot Dark",light:"Light",midnight:"Midnight",nord:"Nord"})[t],document.documentElement.dataset.theme===t)).join('')+
  '<p class="hint">Accent color</p><div class="dline">'+colors.map(c=>'<button class="swatch" title="'+c+'" style="background:'+c+'"></button>').join('')+'<input type="color" aria-label="Custom accent" value="'+(/^#[0-9a-f]{6}$/i.test(pref.accent)?pref.accent:'#4c8dff')+'"><button class="dtext" id="resetAccent">Reset</button></div>'+
- '<div class="rowp"><span>Tool display</span><button class="dbtn" id="classic">'+(pref.classic?'Classic':'Grouped')+' '+deskIcon('down')+'</button></div>');
+ '<div class="rowp"><span>Tool permissions</span><button class="dbtn" id="classic">'+(pref.classic?'Classic':'Grouped')+' '+deskIcon('down')+'</button></div>'+
+ '<div class="rowp"><label for="activityMode">Chat activity</label><select id="activityMode" class="dbtn" aria-describedby="activityHelp">'+
+ '<option value="detailed">Detailed</option><option value="compact">Compact</option><option value="quiet">Quiet</option></select></div>'+
+ '<p class="hint" id="activityHelp"></p>');
  function accent(c){pref.accent=c;deskLook();rememberUI()}
  menuBox.querySelectorAll('.option').forEach((b,i)=>b.onclick=()=>{pref.theme=themes[i];deskLook();rememberUI();themeMenu()});
  menuBox.querySelectorAll('.swatch').forEach((b,i)=>b.onclick=()=>{accent(colors[i]);themeMenu()});
  menuBox.querySelector('input').onchange=e=>accent(e.target.value);
  $('resetAccent').onclick=()=>{accent('');themeMenu()};
  $('classic').onclick=()=>{pref.classic=!pref.classic;rememberUI();renderTools();themeMenu()};
+ const mode=$('activityMode');
+ const describe=()=>{
+  $('activityHelp').textContent=({
+   detailed:'Show each tool call with its result.',
+   compact:'Group tool calls between messages. Expand a group for details.',
+   quiet:'Show live activity above the message box. Open Activity for the full history.'
+  })[mode.value];
+  placeDesk();
+ };
+ mode.value=pref.activityMode;describe();
+ mode.onchange=()=>{
+  pref.activityMode=mode.value;window.setActivityMode?.(mode.value);
+  describe();rememberUI();
+ };
 }
 function revealPanel(tab){
+ if(isMinimal()){openPanelTab(tab);miniShow("Inspector");return}
  if(!S.panel_open){S.panel_open=true;call("set_panel_open",true)}
  openPanelTab(tab);renderPanel();deskResponsive()
 }
@@ -166,7 +385,10 @@ async function modelMenu(){
     html+=deskOption((star(item)?'★ ':'')+(kind==='profile'?item.name+' · '+(m||'No model'):m),kind==='model'&&m===S.model)
   }
  }
+ if(String(data?.server||'').startsWith('https://chatgpt-plan.invalid/'))html+='<button class="dbtn" id="managePlanUsage" title="Check your actual usage and limits in ChatGPT">Manage usage ↗</button>';
  deskMenu(b,'Select model',html+'<button class="dbtn option" id="manageModels">Manage connections in Settings</button>',true);
+ const planUsage=menuBox.querySelector('#managePlanUsage');
+ if(planUsage)planUsage.onclick=()=>call('open_url','https://chatgpt.com/settings/usage');
  const btns=[...menuBox.querySelectorAll('.option:not(#manageModels)')];
  btns.forEach((el,i)=>{el.disabled=!!S.busy;el.onclick=()=>{deskClose();call("choose_model",...picks[i],data.server)}});
  const input=menuBox.querySelector('input');input.oninput=()=>{for(const el of btns)el.classList.toggle('hidden',!el.textContent.toLowerCase().includes(input.value.toLowerCase()));placeDesk()};
@@ -276,19 +498,40 @@ function permissionBar(){
  }
  if(opened&&!sections[opened])deskClose()
 }
+function paintTimings(){
+ // The bridge sends "rate · cumulative tokens · TTFT". Keep the full count
+ // in the normal status bar, and only the measured timings beside Send.
+ const split=String(S.speed||"").trim().split(/\s*·\s*TTFT\s*/i);
+ const rate=String(S.tps||split[0]);
+ $("t-tps").textContent=isMinimal()?(rate.split(/\s*·\s*/).find(s=>/tok\/s/i.test(s))||""):rate;
+ $("t-ttft").textContent=S.ttft?"TTFT "+S.ttft+"s":split[1]?"TTFT "+split[1]:"";
+}
+let shownPlanLimit=0;
 function deskStatus(){
+ if(S.plan_limit_notice && shownPlanLimit!==S.plan_limit_notice){
+   shownPlanLimit=S.plan_limit_notice;
+   $('planNotice')?.remove();
+   const bar=document.createElement('div');
+   bar.id='planNotice';
+   bar.setAttribute('role','alert');
+   bar.style.cssText='display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px 10px;margin-bottom:6px;border:1px solid var(--warning);border-radius:8px;font-size:13px';
+   bar.innerHTML='<span style="flex:1 1 190px">ChatGPT reported an app or plan limit. Plan requests paused. Resume in Settings &gt; Connections.</span><button class="p-btn" id="planReview">Manage usage</button><button class="p-btn" id="planDismiss">Dismiss</button>';
+   $('text').closest('.composer').before(bar);
+   $('planReview').onclick=()=>call('open_url','https://chatgpt.com/settings/usage');
+   $('planDismiss').onclick=()=>bar.remove();
+ }
  const status=S.server?(S.endpoint_status||'Unknown'):'No server';
  const conn=$('connection');conn.classList.toggle('good',status==='Connected');
  conn.classList.toggle('bad',/failed|error|unavailable/i.test(status));
  $('endpoint').textContent=status;
- $('modelName').textContent=S.model||'Choose model';
+ const planOn=String(S.server||'').startsWith('https://chatgpt-plan.invalid/');
+ $('modelName').textContent=(planOn?'Using ChatGPT plan · ':'')+(S.model||'Choose model');
  $('modelPick').title=$('t-model').title=$('t-model').textContent;
  $('t-title').title=$('t-title').textContent;
  $('t-proj').textContent=S.project||'';
  $('projectTrail').classList.toggle('hidden',!S.project);
  $('projectTrail').title='Project: '+(S.project||'');
- const speed=String(S.speed||'').trim(), split=speed.split(/\s*·\s*TTFT\s*/i);
- $('t-tps').textContent=S.tps||split[0];$('t-ttft').textContent=S.ttft?'TTFT '+S.ttft+'s':split[1]?'TTFT '+split[1]:'';
+ paintTimings();
  $('ctxPercent').textContent=S.ctx_window?Math.round(S.ctx_pct||0)+'%':'';
  const jobs=[...(S.panel_bg||[]),...(S.panel_live||[])].filter(x=>x.running||x.state==='running').length,
        agents=(S.panel_agents||[]).filter(agentActive).length, count=jobs+agents;
@@ -296,7 +539,7 @@ function deskStatus(){
  $('jobs').title=jobs+' active commands, '+agents+' active agents or reviews';
  $('jobs').classList.toggle('active',count>0||!!S.busy);
  $('jobs').onclick=()=>revealPanel(jobs||!agents?'shell':'agents');
- if(!detached&&S.project&&lastProject!==S.project){
+ if(appearanceReady&&!detached&&S.project&&lastProject!==S.project){
    lastProject=S.project;
    if(pref.recent[0]!==S.project){pref.recent=[S.project,...pref.recent.filter(p=>p!==S.project)].slice(0,15);rememberUI()}
  }
@@ -331,6 +574,7 @@ function codeActions(pre,index){
  new ResizeObserver(()=>pre.style.setProperty('--lineTop',(head.offsetHeight+10)+'px')).observe(head);
 }
 function bindDesk(){
+ bindMinimal();
  const icons={sideBtn:'menu',panelBtn:'inspector',themeBtn:'sun',attach:'attach',edit:'edit',mic:'mic',tts:'tts',settings:'settings',new:'plus',focusBtn:'focus',panelWide:'focus',popPanel:'detach',tabOptions:'tools',panelClose:'close',pins:'pin',stars:'star'};
  for(const [id,k] of Object.entries(icons))$(id).innerHTML=deskIcon(k);
  $('projectTrail').insertAdjacentHTML('afterbegin',deskIcon('Files'));

@@ -19,8 +19,7 @@
  const stamp=x=>new Date(x.started*1000).toLocaleString();
  function agentPanel(){
    dlg.close();
-   if(!S.panel_open)$('panelBtn').click();
-   openPanelTab('agents');
+   revealPanel('agents');
  }
  function preset(key){
    const team=data.teams[key.slice(2)], first=Object.keys(data.models)[0]||'';

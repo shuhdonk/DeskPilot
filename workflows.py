@@ -55,14 +55,17 @@ def models(w,all_configured=False):
                 name=m["label"],fallback="",ctx_override=app._ctx_override(c))
         out[i]=dict(label=m["label"],endpoint=ep,provider=app.provider_routing_body(c))
     names=app.endpoint_names(w.settings)
-    if app.consultant_ready(w.settings) and "consultant" not in names:
-        names.append("consultant")
+    for slot in ("consultant","consultant2"):
+        if app.consultant_slot(w.settings,slot) and slot not in names:
+            names.append(slot)
     for name in names:
         ep=app.resolve_agent_endpoint(w.settings,name)
         if ep["url"] and ep["model"] and not ep["fallback"]:
             from model_lab import identity
             key=identity(dict(server_url=ep["url"],model_name=ep["model"],context_window_override=ep.get("ctx_override")))
             out["agent:"+key+":"+name[:70]]=dict(label=name+" · "+ep["model"],endpoint=ep)
+    if app.plan.is_plan(w.settings.get("server_url")):
+        out={k:m for k,m in out.items() if app.plan.is_plan(m["endpoint"]["url"]) or (k.startswith("agent:") and app.helper_allowed(w.settings,m["endpoint"]["url"]))}
     enabled=w._flows.prefs["enabled"]
     if all_configured or enabled is None:
         return out

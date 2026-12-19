@@ -12,12 +12,14 @@ let panelSel = null;        // {turn_id, path} of the card whose diff is on scre
 let panelDiff = null;       // last fetched diff payload
 let panelFileQ = "";        // v1.2.149: the Files tab's search text
 let panelFailOnly = false;  // the Activity tab shows only what failed
+let earlierActivity = null;
+let activityRequest = 0;
 let panelPlanDoc = null;    // the plan text: true = shown, false = hidden, null = by itself
 let panelPlanDone = false;  // the finished steps are unfolded
 
 /* Diff moved into Files and Live into Activity ("shell"); old names still work. */
 function panelTab() {
-  const t = S.panel_tab || "files";
+  const t = (isMinimal() && miniTab) || S.panel_tab || "files";
   return t === "diff" ? "files" : (t === "live" ? "shell" : t);
 }
 let panelShellSel = null;   // C14: {idx} of the command card whose output is on screen
@@ -41,7 +43,7 @@ function pK(n) {
 function panelSignature() {
   const f = S.panel_files || [];
   const c = S.ctx_segments || {};
-  return [JSON.stringify(S.task_progress),JSON.stringify(S.dialog_watch), S.panel_open, S.panel_tab, S.panel_width, S.panel_revertable,
+  return [JSON.stringify(S.task_progress),JSON.stringify(S.dialog_watch), S.panel_open, panelTab(), S.panel_width, S.panel_revertable,
           S.ctx_used, S.ctx_pct, f.length,
           f.map(x => x.state + ":" + (x.now_bytes === null ? "-" : x.now_bytes)).join(","),
           /* The command log changes DURING a turn while none of the above moves, so it needs its
@@ -328,7 +330,7 @@ function shellHtml() {
          would be a fabricated fact.
        - the duration renders only when the tool row carries one. Rows written before this change
          existed have none, and show no duration rather than a 0s that never happened. */
-  const rows = S.panel_shell || [];
+  const rows = earlierActivity || S.panel_shell || [];
   const live = S.panel_bg || [];
   const now = liveHtml();
   if (!rows.length && !live.length && !now)
@@ -379,7 +381,10 @@ function shellHtml() {
      and that note is all the user gets if it is dropped for want of a card to sit on. */
   const orphan = selIdx !== null && !rows.some(x => Number(x.idx) === selIdx
                                                    && (!only || isBad(x))) ? detail : "";
-  return top + '<div class="ssum sbar"><span>' + pEsc(sum) + "</span>"
+  const earlier = rows.length >= 60 && rows.at(-1).idx > 0;
+  const pages = (earlierActivity ? '<button class="p-btn" data-activity-page="latest">Latest</button>' : '') +
+    (earlier ? '<button class="p-btn" data-activity-page="earlier">Older</button>' : '');
+  return top + '<div class="ssum sbar"><span>' + pEsc(sum) + "</span>" + pages
     + (failed ? '<button class="sfail' + (only ? " on" : "") + '" aria-pressed="' + only + '">'
         + failed + " failed</button>" : "") + "</div>" + head + orphan;
 }
@@ -459,8 +464,7 @@ function shellDetailHtml() {
      + (d.args ? '<span class="sprompt">$</span> ' + pEsc(d.args) + "\n" : "")
      + pEsc(d.output || "") + "</pre>";
   if (!d.output) h += '<div class="p-note">The tool returned no output.</div>';
-  if (d.truncated) h += '<div class="p-note">Output truncated in the panel; the full text is in '
-                      + "the transcript above.</div>";
+  if (d.truncated) h += '<button class="p-btn" data-full-activity>Show full output</button>';
   return h + "</div>";
 }
 
@@ -775,7 +779,7 @@ function planHtml() {
     panelPlan = null;
     call("panel_plan").then((r) => {
       panelPlan = r || {note: "the app did not answer"};
-      if ((S.panel_tab || "") === "plan") renderPanelBody();
+      if (panelTab() === "plan") renderPanelBody();
     });
   }
   let h = S.plan
@@ -869,7 +873,7 @@ function agentReviewing(L) {
 function agentSchedule() {
   const L = panelAgentLog;
   const want = L && panelAgentSel && panelAgentSel.id === L.id
-    && (S.panel_tab || "") === "agents" && (L.live || agentRowLive(L.id) || agentReviewing(L))
+    && panelTab() === "agents" && (L.live || agentRowLive(L.id) || agentReviewing(L))
     && !panelAgentBusy;
   if (!want) { agentStop(); return; }
   if (panelAgentTimer) return;
@@ -883,7 +887,7 @@ function agentFetch() {
   panelAgentBusy = true;
   call("panel_agent_transcript", id, L.next || 0).then((r) => {
     panelAgentBusy = false;
-    if (!panelAgentLog || panelAgentLog.id !== id) return;   // switched away meanwhile
+    if (panelAgentLog !== L || panelAgentLog.id !== id) { agentSchedule(); return; }
     const wasLive = L.live, wasLoaded = L.loaded, wasState = L.state;
     L.loaded = true;
     if (!r || !r.ok) {
@@ -901,6 +905,7 @@ function agentFetch() {
     L.next = r.next || L.next || 0;
     L.first = L.entries.length ? L.entries[0].seq : (r.first || 1);
     L.live = !!r.live; L.state = r.state || ""; L.note = r.note || "";
+    L.commandStatus = r.command_status || "";
     L.meta = {activity: r.activity || "", steps: r.steps || 0, calls: r.calls || 0,
               tokens: r.tokens || 0, elapsed: r.elapsed};
     /* Batch D: the pending card and which controls apply. Only a registered agent sends these;
@@ -923,7 +928,7 @@ function agentFetch() {
       call("panel_agent_report", id).then((rr) => {
         if (panelAgentSel && panelAgentSel.id === id) {
           panelAgentOut = rr || {note: "the app did not answer"};
-          if ((S.panel_tab || "") === "agents") renderPanelBody();
+          if (panelTab() === "agents") renderPanelBody();
         }
       });
     }
@@ -937,11 +942,23 @@ function agentFetch() {
         call("panel_agent_report", id).then((rr) => {
           if (panelAgentSel && panelAgentSel.id === id) {
             panelAgentOut = rr || {note: "the app did not answer"};
-            if ((S.panel_tab || "") === "agents") renderPanelBody();
+          if (panelTab() === "agents") renderPanelBody();
           }
         });
       }
       renderPanelBody();
+    } else {
+      // A quiet command can run for minutes. Update just the two text nodes
+      // using the normal transcript poll, preserving scroll, selection and focus.
+      const status = $("agentCommandStatus"), elapsed = $("agentTaskElapsed");
+      if (status && status.textContent !== L.commandStatus) {
+        status.textContent = L.commandStatus;
+        status.hidden = !L.commandStatus;
+      }
+      if (elapsed && typeof r.elapsed === "number") {
+        const text = "Task " + shellDur(Math.floor(r.elapsed));
+        if (elapsed.textContent !== text) elapsed.textContent = text;
+      }
     }
     agentSchedule();
   });
@@ -959,7 +976,8 @@ function agentActive(x) {
 
 /* green only when every reviewer really reviewed it */
 function revCls(b) {
-  return /finding/.test(b || '') ? ' find' : (/reviewing|failed| of /.test(b || '') ? ' run' : ' clean');
+  return /reviewing|failed|partial|cancelled|incomplete| of /i.test(b || '') ? ' run' :
+    (/finding/i.test(b || '') ? ' find' : ' clean');
 }
 function agentReviewHtml(L) {
   const R = L && L.review;
@@ -1027,7 +1045,7 @@ function agentChanges(id) {
     if (!panelAgentChg || panelAgentChg.id !== id) return;
     panelAgentChg.loading = false;
     panelAgentChg.data = r || {ok: false, note: "the app did not answer"};
-    if ((S.panel_tab || "") === "agents") renderPanelBody();
+    if (panelTab() === "agents") renderPanelBody();
   });
 }
 
@@ -1110,6 +1128,11 @@ function alogHtml() {
     if (e.kind === "brief") {
       h += '<details class="al-brief" data-seq="' + e.seq + '"' + op(e.seq) + '><summary>Brief '
         + '(what the agent was told)</summary><div class="al-pre">' + pEsc(t) + '</div></details>';
+    } else if (e.kind === "checkpoint") {
+      const phase = e.phase === "compact" ? " · context compacted" : e.phase === "trim" ? " · older results shortened" : "";
+      h += '<details class="al-checkpoint" data-seq="' + pEsc(e.seq) + '"' + op(e.seq)
+        + '><summary style="display:list-item;list-style:revert">Agent checkpoint' + phase
+        + '</summary><div class="al-pre">' + pEsc(t) + '</div></details>';
     } else if (e.kind === "task") {
       const on = [e.endpoint, e.model].filter(Boolean).join(" · ");
       h += '<div class="al-task"><div class="al-lab">' + (e.followup ? 'Task ' + e.followup
@@ -1176,14 +1199,22 @@ function alogHtml() {
    slot, they never write - so the card is small: who, on which model, how it went, and on click
    what it said. data-rev (never data-run) keeps the agent click handler away from it. */
 const revOpen = new Set();
+function agentToggleHtml(x, open) {
+  const label = open ? "Collapse" : "View";
+  const key = (x.kind === "reviewer" ? "review:" : "agent:") + x.id;
+  return '<button type="button" class="abtn" data-agent-toggle="' + pEsc(key)
+    + '" aria-expanded="' + !!open + '" aria-label="' + label + ' details for '
+    + pEsc(x.name || "Agent") + '" title="' + (open ? "Collapse details without stopping the task" : "View details")
+    + '">' + label + '</button>';
+}
 function reviewerCardHtml(x, where, secs) {
   const open = revOpen.has(x.id);
   const reving = x.state === 'reviewing', bad = x.state === 'error';
   /* v1.2.183: reviews of the main model's own edits also wait, and can be cut off by a close */
   const waiting = x.state === 'queued', gone = x.state === 'interrupted' || x.state === 'skipped';
-  const stTxt = x.state === 'cancelled' ? 'Cancelled' : reving ? 'Reviewing' : waiting ? 'Waiting' : x.state === 'interrupted' ? 'Interrupted'
+  const stTxt = x.state === 'partial' ? 'Partial' : x.state === 'cancelled' ? 'Cancelled' : reving ? 'Reviewing' : waiting ? 'Waiting' : x.state === 'interrupted' ? 'Interrupted'
     : x.state === 'skipped' ? 'Skipped' : (bad ? 'Failed' : 'Done');
-  const stCls = x.state === 'cancelled' ? 'wait' : reving ? 'live' : waiting ? 'wait' : (bad || gone ? 'error' : 'ok');
+  const stCls = x.state === 'partial' ? 'wait' : x.state === 'cancelled' ? 'wait' : reving ? 'live' : waiting ? 'wait' : (bad || gone ? 'error' : 'ok');
   const sum = x.summary || (reving ? 'Reading the changes\u2026' : '');
   const foot = [x.where ? where(x.where === "the consultant" ? 'consultant' : 'main') : '',
                 x.model || '', typeof x.dur === 'number' ? secs(x.dur) : '',
@@ -1193,7 +1224,7 @@ function reviewerCardHtml(x, where, secs) {
     + (open ? 'Click to close' : 'A review agent: it only reads and reports') + '">'
     + '<div class="ahd"><span class="anm">\u21b3 ' + pEsc(x.name) + '</span>'
     + '<span class="arole">reviewer</span>'
-    + '<span class="p-state ' + stCls + '">' + stTxt + '</span></div>'
+    + '<span class="p-state ' + stCls + '">' + stTxt + '</span>' + agentToggleHtml(x, open) + '</div>'
     + '<div class="atask">' + pEsc(x.title || '') + '</div>';
   if (sum) c += '<div class="adoing' + (bad ? ' rbad' : '') + '">' + pEsc(sum) + '</div>';
   if (foot) c += '<div class="aft"><span class="awhere">' + pEsc(foot) + '</span></div>';
@@ -1240,7 +1271,7 @@ function agentsHtml() {
     if (x.spend) bits.push(x.spend);
     else if (x.tokens) bits.push(agentTok(x.tokens));
     if (x.chars) bits.push(Math.round(x.chars / 1024 * 10) / 10 + ' KB report');
-    if (typeof x.dur === 'number') bits.push(x.dur.toFixed(1) + 's');
+    if (!x.live && typeof x.dur === 'number') bits.push(x.dur.toFixed(1) + 's');
     /* which model really ran (from config, never the model's word) */
     if (x.model) bits.push(x.model);
     if (x.changed_n) bits.push(x.changed_n + ' file' + (x.changed_n === 1 ? '' : 's') + ' changed');
@@ -1267,7 +1298,7 @@ function agentsHtml() {
       + '" data-run="' + pEsc(x.id) + '">'
       + '<div class="ahd"' + (sel ? ' title="Click to close"' : '') + '><span class="anm">'
       + pEsc(x.name || 'Agent') + '</span><span class="arole">' + pEsc(x.role || '') + '</span>'
-      + '<span class="p-state ' + stCls + '">' + pEsc(stTxt) + '</span></div>'
+      + '<span class="p-state ' + stCls + '">' + pEsc(stTxt) + '</span>' + agentToggleHtml(x, sel) + '</div>'
       + '<div class="atask">' + pEsc(x.title || x.task || '(no task recorded)') + '</div>';
     if (doing && !sel) c += '<div class="adoing">' + pEsc(doing) + '</div>';
     if (hung) c += '<div class="ahung">\u26a0 ' + pEsc(x.hung) + '</div>';
@@ -1276,7 +1307,9 @@ function agentsHtml() {
       /* the foot: which model and how long; then the review result, work to apply, and the buttons */
     c += '<div class="aft"><span class="awhere' + (x.fell ? ' fell' : '') + '">'
       + pEsc(x.fell ? where(x.fell) + ' offline, using main model' : where(x.endpoint))
-      + (typeof x.dur === 'number' ? ' \u00b7 ' + secs(x.dur) : '') + '</span>'
+      + (sel && live ? ' \u00b7 <span id="agentTaskElapsed">Task '
+          + pEsc(shellDur(Math.floor((panelAgentLog?.id === x.id ? panelAgentLog.meta?.elapsed : null) ?? x.dur ?? 0))) + '</span>'
+          : typeof x.dur === 'number' ? ' \u00b7 ' + secs(x.dur) : '') + '</span>'
       + (x.review && !reving ? '<span class="arev' + revCls(x.review)
           + '" title="What the review agents found in its changes (they only report)">'
           + pEsc(x.review) + '</span>' : '')
@@ -1324,6 +1357,8 @@ function agentsHtml() {
       /* Batch C: the transcript first (it is what the user opened the window to watch), the
          report below it once there is one. A live agent shows what it is doing right now. */
       if ((live || wait) && x.preview) c += '<div class="aprev">Now: ' + pEsc(x.preview) + '</div>';
+      if (live) c += '<div id="agentCommandStatus" style="font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums"'
+        + (L?.commandStatus ? '' : ' hidden') + '>' + pEsc(L?.commandStatus || '') + '</div>';
       /* Batch D: the pending card - a permission request only YOU can answer (never a modal),
          or the agent's question to the lead, which you may answer too (the lead is cc'd). */
       if (L && L.perm) {
@@ -1414,6 +1449,8 @@ function renderPanelBody() {
     const ta0 = body.querySelector(".acomp textarea");
     const focused = !!ta0 && document.activeElement === ta0;
     const caret = ta0 ? [ta0.selectionStart, ta0.selectionEnd] : null;
+    const toggle = body.querySelector("[data-agent-toggle]:focus")?.dataset.agentToggle;
+    const checkpoint = document.activeElement?.closest(".alog .al-checkpoint")?.dataset.seq;
     body.innerHTML = '<div class="ssum"><button class="p-btn repeatReview" title="Run reviewers on the last assistant edits captured in this chat this session">Review last changes</button></div>'+agentsHtml();
     const nu = body.querySelector(".alog");
     if (nu) nu.scrollTop = atEnd ? nu.scrollHeight : top;
@@ -1421,6 +1458,17 @@ function renderPanelBody() {
     if (ta1 && focused) {
       ta1.focus();
       try { ta1.setSelectionRange(caret[0], caret[1]); } catch (_) { /* detached */ }
+    }
+    // Keep keyboard focus through live updates, including a move into Finished.
+    if (toggle) {
+      const button = Array.from(body.querySelectorAll("[data-agent-toggle]"))
+        .find(b => b.dataset.agentToggle === toggle);
+      const target = button?.closest(".afin.shut") ? body.querySelector(".afinh") : button;
+      target?.focus({preventScroll:true});
+    }
+    if (checkpoint && nu) {
+      Array.from(nu.querySelectorAll(".al-checkpoint")).find(d => d.dataset.seq === checkpoint)
+        ?.querySelector("summary").focus({preventScroll:true});
     }
     agentSchedule();
     return;
@@ -1443,6 +1491,13 @@ function keepScroll(body, sel, key, html) {
 }
 
 function openPanelTab(tab) {
+  if(isMinimal()){
+    miniTab=tab;
+    panelSig="";
+    renderPanelBody();
+    paintTabs();
+    return;
+  }
   if(detached)floatTab=tab;
   if(pref.hidden.includes(tab)){toggleEntry(pref.hidden,tab);rememberUI()}
   S.panel_tab = tab;
@@ -1491,6 +1546,32 @@ function initPanel() {
     }
   });
   $("panelBody").onclick = (e) => {
+    const page=e.target.closest?.("[data-activity-page]");
+    if(page){
+      const chat=S.current, ticket=++activityRequest;
+      const show=rows=>{
+        earlierActivity=rows; panelShellSel=panelShellOut=null;
+        if(panelTab()==="shell"){renderPanelBody();$("panelBody").scrollTop=0}
+      };
+      if(page.dataset.activityPage==="latest"){show(null);return}
+      const last=(earlierActivity||S.panel_shell||[]).at(-1);
+      if(last)call("activity_earlier",chat,last.idx).then(r=>{
+        if(chat!==S.current||ticket!==activityRequest)return;
+        if(!r?.rows?.length){toast("No older tool calls in this chat.");return}
+        show(r.rows);
+      });
+      return;
+    }
+    if(e.target.closest?.("[data-full-activity]") && panelShellSel){
+      const target=panelShellSel,chat=S.current;
+      call("activity_full_output",chat,target.idx).then(r=>{
+        if(target!==panelShellSel||chat!==S.current)return;
+        if(!r?.ok){toast("This result is no longer available.");return}
+        panelShellOut=r;
+        if(panelTab()==="shell")renderPanelBody();
+      });
+      return;
+    }
     if(e.target.closest?.("#watchOpen")){openWatch();return;}
     /* v1.2.165: the end of a drag-select is a click too; it collapsed the card being read. */
     const _sel = window.getSelection();
@@ -1666,15 +1747,16 @@ function initPanel() {
         return;
       }
       const same = panelAgentLog && panelAgentLog.id === card.dataset.run;
-      panelAgentSel = {id: card.dataset.run};
+      const selection = panelAgentSel = {id: card.dataset.run};
       panelAgentOut = null;
       if (!same) panelAgentChg = null;          // Batch F: another agent's changes do not carry over
       /* Batch C: open its transcript (a click on the card that is already open keeps it). */
       if (!same) { agentLogReset(card.dataset.run); agentFetch(); }
       renderPanelBody();
       call("panel_agent_report", panelAgentSel.id).then((r) => {
+        if (panelAgentSel !== selection) return;  // closed or switched before this reply
         panelAgentOut = r || {note: "the app did not answer"};
-        if ((S.panel_tab || "") === "agents") renderPanelBody();
+        if (panelTab() === "agents") renderPanelBody();
       });
       return;
     }
@@ -1710,7 +1792,9 @@ function initPanel() {
       panelLiveSel = null;               // one detail open at a time (see the copy control)
       panelBgSel = null;                 // one detail open at a time (see the copy control)
       renderPanelBody();
+      const target=panelShellSel;
       call("panel_shell_output", panelShellSel.idx).then((r) => {
+        if(target!==panelShellSel)return;
         panelShellOut = r || {note: "the app did not answer"};
         if (panelTab() === "shell") renderPanelBody();
       });
@@ -1816,8 +1900,6 @@ function renderChrome() {
     // (_set_served_by) and never displayed, which made that diagnosis impossible.
     (S.served_by ? "  \u2192  " + S.served_by : "");
   $("t-ver").textContent = "v" + (S.version || "");
-  $("t-tps").textContent = S.tps ? S.tps : (S.speed || "");
-  $("t-ttft").textContent = S.ttft ? "TTFT " + S.ttft + "s" : "";
   // The activity line, verbatim from the app: "\U0001F916 Thinking\u2026 (step 3)",
   // "\U0001F916 Subagent working...", "\u23F9 Stopping\u2026". The backend pushes it at 20 Hz via
   // _chrome_state()['status']. Owner 2026-11-13: it shows ONLY while a turn is running - at rest
@@ -1908,6 +1990,7 @@ function renderChrome() {
        render one conversation's output under another conversation's card. */
     panelSel = panelDiff = panelPlanDoc = null;       // an open file, search or filter too
     panelFileQ = ""; panelFailOnly = panelPlanDone = false;
+    earlierActivity = null; activityRequest++;
     panelShellSel = null; panelShellOut = null;
     /* v1.2.97: the plan and the open agent report, for the same reason. panelPlan is the
        fetched document and panelPlanKey is what it was fetched FOR; carrying them across a
@@ -1934,8 +2017,11 @@ function renderChrome() {
     liveStop();
   }
   $("sideBtn").classList.toggle("active", S.sidebar === false);
-  $("mic").classList.toggle("on", !!S.mic_on);
-  $("tts").classList.toggle("on", !!S.tts_on);
+  for (const id of ["mic","tts"]) {
+    const on = !!S[id + "_on"];
+    $(id).classList.toggle("on", on);
+    $(id).setAttribute("aria-pressed", String(on));
+  }
   $("stop").classList.toggle("hidden", !S.busy);
   const extraWork = !!S.workflow || (S.panel_bg || []).some(x=>x.running || x.state==="running")
     || (S.panel_agents || []).some(agentActive) || (S.panel_agents || []).some(x=>/^reviewing/.test(x.review||""));
@@ -1947,13 +2033,16 @@ function renderChrome() {
   renderPanel();   // every chrome push repaints the inspector (SOW batch 3)
   paintGroupBtn();
   deskStatus();paintTabs();
+  window.refreshActivity?.();
 }
 
 
 function taskCard(){
   const p=S.task_progress;
   if(!p || !Array.isArray(p.observed))return "";
-  const rows=[["Recheck",p.invalid],["Blocked",p.blocked],["Failed",p.failed],["Unconfirmed",p.unconfirmed],["Observed",p.observed]];
+  const filesByState=[["Changed",p.changed_files],["Missing",p.missing_files],["Unverified",p.unverified_files]];
+  const rows=[...(filesByState.some(([,a])=>Array.isArray(a))?filesByState:[["Recheck",p.invalid]]),
+    ["Blocked",p.blocked],["Failed",p.failed],["Unconfirmed",p.unconfirmed],["Observed",p.observed]];
   const list=rows.filter(([,a])=>Array.isArray(a)&&a.length).map(([label,a])=>
     '<div style="display:block;overflow-wrap:anywhere"><strong>'+label+'</strong> '+a.map(x=>pEsc(String(x))).join(" · ")+'</div>').join("");
   const counts=p.checked?'<div>Commands with checked outputs · '+Number(p.checked)+'</div>':"";

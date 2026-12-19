@@ -275,12 +275,12 @@
    if(!fresh&&S.project&&S.project!==p.name&&!confirm('Move the current chat from '+S.project+' to '+p.name+'?'))return;
    working=true;
    try{
-    const target=fresh?await call('new_chat'):S;
+    const target=fresh?await createVisibleChat():S;
     if(!target?.current||target.error){note('Could not select a chat.',true);return}
     const r=await apiHub('link',{...p,cid:target.current});
     if(r?.linked){
       await call('state');
-      if(fresh){hub.close();$('text').focus()}
+      if(fresh){hub.close();revealCreatedChat(target.current);$('text').focus()}
       else if(box.isConnected){show(p);note('Linked to '+p.name)}
     }
    }finally{working=false}

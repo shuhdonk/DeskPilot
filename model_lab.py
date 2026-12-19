@@ -225,6 +225,9 @@ class Lab:
             text=' '.join(str(x.get('text','')) for x in parts if isinstance(x,dict)) if parts else str(content)
             key=once.get('task') or ('Vision' if any(isinstance(x,dict) and x.get('type')=='image_url' for x in parts) else task(text))
             mode=self.data['mode']
+            if app.plan.is_plan(self.w.settings.get('server_url')):
+                mode='Manual'
+                once={}
             i=once.get('id')
             why='One turn' if i else mode
             if not i and mode=='Rules':
@@ -466,6 +469,8 @@ class Route:
         self.note('failures',1)
         if isinstance(exc,(ConnectionError,TimeoutError)) or type(exc).__name__ in ('APIConnectionError','APITimeoutError'):
             self.note('connections',1)
+        if app.plan.is_plan(self.conn.get("server_url")):
+            return False
         if can_switch and self.chain and not had_success:
             with self.lab.lock:
                 self.select(self.chain.pop(0),'Fallback from '+self.display['label'])

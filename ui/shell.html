@@ -336,6 +336,12 @@ select{font-family:inherit; font-size:inherit}
 @media(max-width:720px){#flows .pair{grid-template-columns:1fr}}
 .ssum.atop b{ color:var(--text); font-size:calc(var(--fs) * 12.5 / 13); font-weight:650; }
 .ahd{ display:flex; align-items:center; flex-wrap:wrap; gap:5px 8px; }
+/* Keep the collapse control within reach while reading a long transcript. */
+.acard.sel > .ahd{ position:sticky; top:0; z-index:1; background:var(--surface3);
+  margin:-5px -5px 0; padding:5px; }
+.ahd [data-agent-toggle]{ margin-left:auto; min-height:24px; color:var(--text); font-family:inherit; }
+.ahd [data-agent-toggle][aria-expanded="true"]{ color:var(--accent); border-color:currentColor; }
+.ahd [data-agent-toggle]:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
 .anm{ font-size:calc(var(--fs) * 13.5 / 13); font-weight:650; color:var(--text); flex:0 1 auto; min-width:0; max-width:100%; overflow-wrap:anywhere; }
 .acard.rcard .anm{ flex-basis:100%; }
 .arole{ flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
@@ -913,6 +919,7 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
 .icon-action:hover{background:var(--surface2); color:var(--text)}
 .icon-action.on{color:var(--accent); background:color-mix(in srgb, var(--accent) 14%, transparent)}
 .send-spacer{flex:1}
+.send-actions{display:contents}
 .send{
   border:none; border-radius:8px; padding:7px 18px; font-weight:600; font-size:calc(var(--fs) * 12.5 / 13);
   background:var(--accent2); color:#fff;
@@ -1267,6 +1274,15 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
   font-size:calc(var(--cfs) * 0.77); letter-spacing:.06em; text-transform:uppercase;
   color:var(--dim); font-weight:700}
 .transcript .turn.user .body{color:var(--text)}
+.transcript .turn.user.review-turn{max-width:min(100%,780px);background:var(--surface);
+ border-color:var(--border);border-radius:10px;padding:0}
+.review-report>summary{padding:8px 12px;cursor:pointer;color:var(--dim);font-size:max(12px,.92em);
+ font-weight:600;line-height:1.5;overflow-wrap:anywhere;border-radius:9px}
+.review-report>summary:hover{color:var(--text);background:var(--surface2)}
+.review-report>summary.review-warning{color:var(--warning)}
+.review-report[open]{padding:0 12px 10px}
+.review-report[open]>summary{margin:0 -12px 9px;border-bottom:1px solid var(--border)}
+.review-report .body{overflow-wrap:anywhere}
 /* A blank line between turns is spacing, and the renderer emits it OUTSIDE the bubbles, so it must
    not pick up bubble chrome even if a future grouping change moves it inside. */
 .transcript .turn.user .blank{background:none; border:0; padding:0}
@@ -1367,7 +1383,7 @@ button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);ou
 /* Keep the one-line height and padding defined with #text. */
 .composer-foot{gap:3px}
 .controls-inner{gap:8px}
-body.simple .controls-inner>.ctrl,body.simple #studioWrap:not(.on),body.simple #promptWrap{display:none}
+body.simple:not(.mini-controls) .controls-inner>.ctrl,body.simple:not(.mini-controls) #studioWrap:not(.on),body.simple:not(.mini-controls) #promptWrap{display:none}
 #advanced{font-size:11px}
 #permissions{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:6px 9px;border-top:1px solid var(--border);max-height:100px;overflow:auto}
 #permissions .dbtn{padding:5px 8px;gap:5px;font-size:max(11px,.9em)}
@@ -1385,6 +1401,8 @@ body.simple .controls-inner>.ctrl,body.simple #studioWrap:not(.on),body.simple #
 #deskMenu .option{width:100%;margin-top:4px;white-space:normal;overflow-wrap:anywhere;text-align:left}
 #deskMenu .option.on{border-color:var(--accent);color:var(--accent)}
 #deskMenu .rowp{display:flex;align-items:center;gap:4px;border-top:1px solid var(--border);padding:7px 0;font-size:max(11px,.92em)}
+#activityMode{margin-left:auto;color:var(--text);font:inherit;cursor:pointer}
+#activityMode option{background:var(--surface2);color:var(--text)}
 .rowp>span{flex:1;min-width:0;overflow-wrap:anywhere}
 .rowp button{border:1px solid transparent;background:transparent;color:var(--dim);border-radius:5px;padding:4px 7px}
 .rowp button:hover{border-color:var(--border)}
@@ -1402,7 +1420,7 @@ body.bigPanel{--overlay-width:min(65vw,960px)}
 body[data-detached] .shell>:not(#panel),body[data-detached] .topbar,body[data-detached] #deskStatus,body[data-detached] .panel-head button{display:none!important}
 body[data-detached] #panel{display:flex!important;flex:1;width:100%;max-width:100%}
 body[data-detached] .panel-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-body.focus .shell>:not(.main),body.focus .topbar>:not(#focusBtn):not(#t-title):not(.metrics):not(.spacer),body.focus #deskStatus,body.focus .controls,body.focus #permissions,body.focus .toolstrip{display:none!important}
+body.focus:not(.minimalist) .shell>:not(.main),body.focus .topbar>:not(#focusBtn):not(#t-title):not(.metrics):not(.spacer),body.focus #deskStatus,body.focus:not(.minimalist) :is(.controls,#permissions,.toolstrip){display:none!important}
 body.focus .main{width:100%;max-width:1050px;margin:auto}
 body.focus .topbar{padding-block:4px;min-height:38px}
 body[data-layout=Studio] .artifact{padding:8px}body[data-layout=Studio] .artifact iframe,body[data-layout=Studio] .art-bar{width:100%}
@@ -1505,6 +1523,7 @@ body.slim #sash{display:none}
 @media(max-width:760px){#memoryManager main{display:flex;flex-direction:column}#memoryManager aside{display:flex;flex:none;gap:5px;overflow:auto;padding:5px 10px;border-bottom:1px solid var(--border)}#memoryManager aside button{width:auto;white-space:nowrap}#memoryManager aside small,#memoryManager header .opt{display:none}#memoryManager section{padding:12px}#memoryManager .pair{grid-template-columns:minmax(0,1fr)}#memoryManager header{padding:10px;gap:6px}}
 .labLinks{display:flex;gap:5px;margin:0 10px 8px;flex-wrap:wrap}
 .labLinks #hubOpen,.labLinks #labOpen{margin:0;flex:1;white-space:nowrap;justify-content:center;padding:7px 6px;font-size:12px;min-width:max-content}
+#usageOpen{justify-content:center;flex:1}
 #labOpen{border-radius:8px;color:var(--text);background:var(--surface2);border:1px solid var(--border);cursor:pointer}
 #labOpen:hover,#labSignal:hover{border-color:var(--accent);color:var(--accent)}
 #labSignal{max-width:95%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font:12px var(--sans);background:none;color:var(--accent);border:0;cursor:pointer;padding:4px 2px}
@@ -1686,6 +1705,113 @@ aside.sidebar{padding-top:9px;overflow-y:auto}
 #studioWrap{display:flex;align-items:center;gap:6px}
 #studioWrap.on .select{border-color:var(--accent);color:var(--accent)}
 #studioMode option{background:var(--surface2);color:var(--text)}
+
+/* Same live token readout in both layouts. A deep green keeps the small text
+   legible on the paper-colored theme. Warnings always take precedence. */
+:root{--token-green:#54e890}
+html[data-theme="light"]{--token-green:#087843}
+#ctx-t,#ctx-max,#t-tps,.transcript .turn-stats{color:var(--token-green)!important}
+.transcript .turn-stats.has-warning{color:var(--warning)!important;font-weight:650}
+
+/* Minimalist is a presentation layer over the current workspace. Keep the
+   actual composer, transcript, Inspector and chat controls mounted. */
+.mini-only{display:none}
+body.minimalist .mini-only{display:flex;align-items:center}
+body.minimalist :is(.topbar,.sash,#deskStatus,.turn-time,#advanced),
+body.minimalist:not(.mini-controls) :is(.controls,#permissions,.toolstrip,#edit){display:none!important}
+body.minimalist .shell>.main{order:1!important;max-width:none;margin:0;width:auto}
+body.minimalist .transcript{padding:22px max(40px,calc((100% - 960px)/2)) 14px}
+body.minimalist .composer-wrap{padding:5px max(12px,calc((100% - 960px)/2)) 14px}
+body.mini-controls .composer-wrap{padding-bottom:6px}
+body.mini-controls .controls{padding:0 max(12px,calc((100% - 960px)/2)) 10px;max-height:26vh;overflow:auto}
+body.mini-controls .controls-inner{gap:6px 8px}
+#miniControls{gap:4px;min-height:30px;font-weight:500;margin-right:4px}
+#miniControls .ico{width:14px;height:14px}
+#miniControls[aria-expanded=true]{color:var(--accent);background:var(--surface2)}
+#miniControls[aria-expanded=true] .ico{transform:rotate(180deg)}
+body.minimalist .composer-foot{position:relative;flex-wrap:wrap}
+body.minimalist .composer-foot>button{flex-shrink:0}
+/* In the regular layout display:contents leaves the audio buttons on the left.
+   In Minimalist keep both beside Send, even when the whole group wraps. */
+body.minimalist .send-spacer{display:none}
+body.minimalist .send-actions{display:flex;gap:4px;align-items:center;flex-wrap:wrap;justify-content:flex-end;margin-left:auto;max-width:100%}
+body.minimalist #stop.hidden + #stopAll{order:-1}
+body.minimalist #text{max-height:min(var(--text-max,220px),35vh)}
+body.minimalist #ctxBlock{flex-wrap:wrap;gap:5px;padding:4px;min-width:0;max-width:100%}
+body.minimalist #ctxBlock .meter{display:none}
+body.minimalist #ctxBlock .ctrl-label{color:var(--muted)}
+/* Use the right margin when it can hold the live numbers. Timings stay
+   together above Context when the margin fits only one group at a time. */
+body.minimalist #miniMetrics{display:flex;align-items:center;flex-wrap:wrap;gap:0 10px;
+ min-width:0;max-width:100%;font-variant-numeric:tabular-nums;line-height:1.3}
+body.minimalist #miniMetrics.outside{position:absolute;left:calc(100% + 14px);top:calc(50% - 1.5px);
+ transform:translateY(-50%);width:max-content;max-width:var(--mini-room)}
+/* In a narrow margin keep the percentage beside Context and use a
+   separate line for both token counts, anchored above the lower edge. */
+body.minimalist #miniMetrics.stack-context{left:calc(100% + 8px);top:auto;bottom:2px;transform:none;
+ flex-direction:column;flex-wrap:nowrap;align-items:flex-start}
+body.minimalist #miniMetrics.stack-context #ctxBlock{row-gap:0;line-height:1.25;padding-block:1px}
+#miniMetrics.stack-context #ctxBlock::after{content:"";order:1;flex-basis:100%}
+#miniMetrics.stack-context :is(#ctx-t,#ctx-max){order:2}
+#miniTimings{display:flex;align-items:center;gap:12px;padding-inline:4px}
+#miniTimings:not(:has(.pill:not(:empty))){display:none}
+#miniTimings .pill{background:none;border:0;padding:0;font:inherit;font-size:max(11px,.91em);color:var(--token-green)}
+body.minimalist .composer-inner>#miniMetrics{justify-content:flex-end;margin-top:4px}
+body.minimalist .composer-wrap:has(.composer-inner>#miniMetrics){padding-bottom:6px}
+body.minimalist .shell>.mini-handle{position:absolute;top:50%;transform:translateY(-50%);
+ padding:0;justify-content:center;width:28px;height:46px;color:var(--muted);cursor:pointer;
+ background:var(--surface);border:1px solid var(--border);border-radius:9px;z-index:5}
+body.minimalist #miniChats{left:0;border-radius:0 9px 9px 0;border-left:0}
+body.minimalist #miniInspector{right:0;border-radius:9px 0 0 9px;border-right:0}
+body.minimalist #miniExit{display:flex!important;right:9px;top:8px;transform:none;width:28px;height:28px;z-index:10}
+body.minimalist .shell>.mini-handle:is(:hover,:focus-visible){color:var(--accent);background:var(--surface2)}
+body.minimalist .mini-handle[aria-expanded=true]{display:none}
+#miniInspector.need::after{content:"";position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:var(--warning)}
+body.minimalist .mini-history-head{padding:0 10px 8px;font-weight:600;gap:5px}
+.mini-history-head span{margin-right:auto}
+body.minimalist #panel .panel-head{padding-right:48px}
+body.minimalist #panelWide{display:none}
+body.minimalist :is(#miniPinChats,#miniPinInspector):disabled{cursor:default;opacity:.45}
+body.minimalist :is(#miniPinChats,#miniPinInspector)[aria-pressed=true]{background:var(--surface2)}
+body.minimalist .shell>:is(#chatSidebar,#panel){display:none!important;position:relative;
+ top:auto;bottom:auto;left:auto!important;right:auto!important;order:0;flex:0 0 var(--mini-width);
+ width:var(--mini-width);max-width:calc(100% - 40px);box-shadow:none}
+body.minimalist .shell>#panel{order:2;border-right:0}
+body.minimalist .shell>:is(#chatSidebar,#panel).mini-open{display:flex!important}
+/* Narrow windows keep the open panels in their own scrollable area.
+   Reserve room for the actual composer, including expanded controls. */
+body.minimalist .shell.mini-above{
+ --panes-h:clamp(110px,min(42%,100% - var(--mini-composer,108px) - 96px),395px);
+ display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:var(--panes-h) minmax(0,1fr)}
+body.minimalist .shell.mini-above>.main{grid-column:1/-1;grid-row:-2/-1}
+body.minimalist .shell.mini-above>:is(#chatSidebar,#panel).mini-open{
+ grid-row:1;min-width:0;width:auto;max-width:none;border-bottom:1px solid var(--border);overflow-y:auto}
+body.minimalist .shell.mini-above.mini-pair{grid-template-columns:minmax(0,4fr) minmax(0,5fr)}
+body.minimalist .shell.mini-above.mini-pair>#panel{grid-column:2}
+body.minimalist .shell.mini-above.mini-stack{
+ --panes-h:clamp(210px,min(55%,100% - var(--mini-composer,108px) - 60px),560px);
+ grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,calc(var(--panes-h)/2)) minmax(0,1fr)}
+body.minimalist .shell.mini-above.mini-stack>#panel.mini-open{grid-column:1;grid-row:2}
+body.minimalist .shell.mini-above:is(:not(.mini-pair),.mini-stack) .mini-history-head{padding-right:48px}
+body.minimalist .shell.mini-above>.mini-handle:not(#miniExit){top:calc(50% + var(--panes-h)/2)}
+body.minimalist .mini-history-head{position:sticky;top:-9px;z-index:1;background:var(--surface)}
+body.minimalist .shell.mini-above #panelBody{min-height:80px}
+body.minimalist .shell.mini-stack #chatSidebar{display:grid!important;
+ grid-template-columns:minmax(0,1fr) auto;grid-auto-rows:max-content;align-content:start}
+body.minimalist .shell.mini-stack #chatSidebar>:not(.labLinks,#sidebarTools){grid-column:1/-1}
+body.minimalist .shell.mini-stack #chatSidebar>.labLinks{grid-column:1}
+body.minimalist .shell.mini-stack #chatSidebar>#sidebarTools:not([open]){grid-column:2}
+body.minimalist .shell.mini-stack #chatSidebar>#sidebarTools[open]{grid-column:1/-1}
+body.minimalist .shell.mini-stack #chatSidebar>#navShortcuts{grid-column:1}
+body.minimalist .shell.mini-stack #chatSidebar>#groupBtn{grid-column:2;margin-block:3px}
+body.minimalist .shell.mini-stack .chatlist{min-height:0;overflow:visible}
+@media(max-width:630px){
+ .topbar .brand{display:none}
+ .topbar #t-title{min-width:0}
+ .topbar #t-status{max-width:9ch}
+ .topbar{gap:4px;padding-inline:4px}
+ body.minimalist #ctxBlock .ctrl-label{display:none}
+}
 </style>
 </head>
 <body>
@@ -1700,17 +1826,25 @@ aside.sidebar{padding-top:9px;overflow-y:auto}
   <div class="metrics"><span id="t-status" class="pill"></span></div>
   <button class="dbtn" id="modelPick" title="Select model"></button>
   <button class="dbtn" id="layoutBtn" title="Workspace layout"></button>
+  <button class="icon-btn" id="minimalBtn" title="Minimalist mode (Ctrl+Shift+M)" aria-label="Minimalist mode" aria-keyshortcuts="Control+Shift+M" aria-pressed="false"></button>
   <button class="icon-btn" id="focusBtn" title="Fullscreen focus (F11)"></button>
   <button class="icon-btn" id="themeBtn" title="Appearance and tool display"></button>
   <button class="icon-btn" id="panelBtn" title="Inspector: files this conversation changed">⊟</button>
 </header>
 
 <div class="shell">
-  <aside class="sidebar">
+  <button class="mini-only mini-handle" id="miniExit" aria-label="Leave minimalist mode" title="Leave minimalist mode (Ctrl+Shift+M)" aria-keyshortcuts="Control+Shift+M"></button>
+  <button class="mini-only mini-handle" id="miniChats" title="Chat history (Ctrl+K)" aria-label="Chat history" aria-controls="chatSidebar" aria-expanded="false"></button>
+  <button class="mini-only mini-handle" id="miniInspector" title="Inspector" aria-label="Inspector" aria-controls="panel" aria-expanded="false"></button>
+  <aside class="sidebar" id="chatSidebar">
+    <div class="mini-only mini-history-head"><span>Chat history</span>
+      <button class="dtext" id="miniPinChats" title="Pin chat history" aria-pressed="false"></button>
+      <button class="dtext" id="miniCloseChats" title="Close chat history" aria-label="Close chat history"></button>
+    </div>
     <div class="labLinks"><button id="hubOpen">Projects</button><button id="memoryOpen" title="Memory Manager">Memory</button></div>
     <details id="sidebarTools">
       <summary>More tools<span id="toolCounts"></span></summary>
-      <div class="labLinks"><button id="labOpen" title="Routing, preferences, performance and benchmarks">Model Lab</button></div>
+      <div class="labLinks"><button id="labOpen" title="Routing, preferences, performance and benchmarks">Model Lab</button><button id="usageOpen" class="dbtn" title="Token usage and API costs">Usage</button></div>
     <div class="pdRow"><button class="dbtn" id="flowOpen" title="Build and monitor agent workflows">Workflows<span id="flowBadge"></span></button><button class="dbtn" id="pdOpen">Productivity<span id="pdBadge"></span><span id="pdQueue"></span></button></div>
     <div id="historyTools"><button class="dbtn" id="branchOpen" title="Branch this conversation from a previous message">Branch</button><button class="dbtn" id="recoveryOpen">Recovery</button></div>
     </details>
@@ -1776,14 +1910,19 @@ aside.sidebar{padding-top:9px;overflow-y:auto}
           <textarea id="text" rows="1"
                     placeholder="Message DeskPilot… (Enter to send, Shift+Enter for a new line)"></textarea>
           <div class="composer-foot">
-            <button class="icon-action" id="attach" title="Attach files">📎</button>
+            <button class="icon-action" id="attach" title="Attach files" aria-label="Attach files">📎</button>
+            <button type="button" class="mini-only dtext" id="miniControls" aria-expanded="false"
+                    aria-controls="edit permissions tools composerControls">Controls</button>
             <button class="icon-action" id="edit" title="Edit and resend your last message">&#9998;</button>
-            <button class="icon-action" id="mic" title="Dictate">🎤</button>
-            <button class="icon-action" id="tts" title="Read aloud">🔊</button>
-            <div class="send-spacer"></div>
-            <button class="stop hidden" id="stop" title="Stop the current turn">Stop</button>
-            <button class="stop hidden" id="stopAll" title="Stop this chat's turn, agents, reviews, workflow and background commands">Stop All</button>
-            <button class="send" id="send">Send</button>
+            <div class="mini-only" id="miniMetrics"><span id="miniTimings"></span></div>
+            <div class="send-actions">
+              <button class="icon-action" id="mic" title="Dictate" aria-label="Dictate" aria-pressed="false">🎤</button>
+              <button class="icon-action" id="tts" title="Read aloud" aria-label="Read aloud" aria-pressed="false">🔊</button>
+              <div class="send-spacer"></div>
+              <button class="stop hidden" id="stop" title="Stop the current turn">Stop</button>
+              <button class="stop hidden" id="stopAll" title="Stop this chat's turn, agents, reviews, workflow and background commands">Stop All</button>
+              <button class="send" id="send">Send</button>
+            </div>
           </div>
 
           <div id="permissions" class="hidden"></div>
@@ -1804,7 +1943,7 @@ aside.sidebar{padding-top:9px;overflow-y:auto}
       </div>
     </div>
 
-    <div class="controls">
+    <div class="controls" id="composerControls">
       <div class="controls-inner">
         <div class="ctrl"><span class="ctrl-label">Thinking</span>
           <select class="select" id="thinking" title="Thinking level · remembered for new chats">
@@ -1851,6 +1990,7 @@ aside.sidebar{padding-top:9px;overflow-y:auto}
   <aside class="panel hidden" id="panel">
     <div class="panel-head">
       <span class="panel-title">Inspector</span>
+      <button class="mini-only dtext" id="miniPinInspector" title="Pin Inspector" aria-pressed="false"></button>
       <button class="dtext" id="tabOptions" title="Organize and pin inspector tabs"></button>
       <button class="dtext" id="panelWide" title="Expand or restore inspector"></button>
       <button class="dtext" id="popPanel" title="Detach inspector tab"></button>

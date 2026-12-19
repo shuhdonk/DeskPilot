@@ -495,6 +495,11 @@ class HtmlRenderer:
                          if t not in ("bold", "italic", "inline_code", "strike", "link"))
         if href:
             s = _anchor(href, s, css)
+        if "turn_time" in tags:
+            return '<span class="turn-time">%s</span>' % s
+        if "turn_stats" in tags:
+            warning = " has-warning" if "unresolved:" in text else ""
+            return '<span class="turn-stats%s">%s</span>' % (warning, s)
         if extra:
             return '<span style="%s">%s</span>' % (extra, s)
         return s
@@ -781,13 +786,21 @@ class HtmlRenderer:
             cls = "acc_hdr" if tag.endswith("_hdr") else "acc_body"
         if hook:
             cls += " clickable"
+            # Only tags supplied by the native tool renderer can become
+            # activity rows. Never classify a tool by parsing chat text.
+            meta = self._live.get(hook, {}).get("activity")
+            if hook.startswith("acc_") and isinstance(meta, dict):
+                for key in ("tool", "tool-id", "kind", "state", "ref", "label", "detail", "duration"):
+                    if key in meta:
+                        attr += ' data-%s="%s"' % (key, html.escape(str(meta[key]), quote=True))
         # data-quote is what the selection popover keys on: a selection may only be quoted when
         # it starts AND ends inside one such element, so the attribute has to sit on the block.
         if tag == "user_hdr":
             for t in ln["tags"]:
                 if t.startswith("prompt_source:"):
                     attr += ' data-prompt="%s"' % html.escape(t.partition(":")[2], quote=True)
-                    break
+                elif t.startswith("auto_review:"):
+                    attr += ' data-review-id="%s"' % html.escape(t.partition(":")[2], quote=True)
         if tag in _QUOTABLE:
             attr += ' data-quote="1"'
         return '<%s class="%s"%s>%s</%s>' % (el, cls, attr, inner, el)

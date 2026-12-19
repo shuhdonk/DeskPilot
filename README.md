@@ -10,6 +10,7 @@
 
 ## Agents and code review
 
+- **Agent checkpoints** - Keep key decisions and progress when older tool results are shortened. Give reviewers a separate verification assignment and see incomplete reviews.
 - **Agent teams** — Assign tasks to named agents, select models by role and run independent jobs in parallel.
 - **Live supervision** — Follow transcripts and tool calls, answer questions, send follow-ups and stop individual agents.
 - **Change review** — Inspect diffs from separate working copies, check for conflicts and apply selected files.
@@ -53,6 +54,8 @@
 
 ## Models and context
 
+- **ChatGPT plan** - Sign in from Connections to use a supported ChatGPT plan. Check your plan limits before starting a large task.
+- **Usage** - Compare requests by model and role, inspect reported cache reads and run a cache test.
 - **Connections** — Switch between OpenAI-compatible servers such as llama.cpp, Ollama, LM Studio, vLLM and hosted providers. DeskPilot requires a model endpoint.
 - **Model Lab** — Compare responses side by side, run benchmarks, rate models and inspect capabilities, speed and usage.
 - **Routing** — Set task-based rules, fallback models and one-turn overrides. Automatic routing can use enabled paid connections.
@@ -69,6 +72,7 @@
 
 ## Chat and workspace
 
+- **Minimalist mode** - Keep Chat history and Inspector open independently. Dictation and read-aloud controls sit beside Send. Speed, time to first token and context usage appear beside or below the message box.
 - **Conversations** — Search, branch, pin, favorite and group chats. Shift-click to select a range. Undo accidental deletions.
 - **Background replies** — Queue instructions, switch chats with drafts intact and open new replies from a banner. Unread markers identify completed replies.
 - **Productivity** — Reuse prompts, snippets, bookmarks, summaries and personas. Open the command palette with **Ctrl+Shift+P**.

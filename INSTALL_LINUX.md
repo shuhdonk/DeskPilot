@@ -357,3 +357,23 @@ For a live test, run `.venv/bin/python check_linux_dialog.py` from the
 extracted folder in your desktop terminal. Leave the test dialogs alone.
 The test checks a harmless error and an overwrite question that affects no
 files. It reports both results and closes only its own test processes.
+
+
+## Optional ChatGPT plan connection
+
+Install the system secret-tool utility and unlock a Secret Service wallet for
+your desktop session. On CachyOS or Arch install libsecret. On Debian or
+Ubuntu install libsecret-tools. Run sh install.sh again after updating.
+DeskPilot keeps ChatGPT credentials separate from exported settings.
+If secure storage is unavailable, sign-in stays off.
+
+Open Settings > Connections > Continue with ChatGPT. Allow plan use for
+DeskPilot in your browser. In https://chatgpt.com/settings/usage open App
+limits, select DeskPilot, choose your weekly limit, then save. Leave
+app credit use and automatic reload off. Enable plan use, save a model, then
+choose Use. Select Manage usage to see account usage. ChatGPT enforces the
+limit. DeskPilot cannot set or read it. A separate device registration may
+have its own limit. All roles on one registration share its limit.
+
+A usage-limit error pauses this connection across roles. Check Manage usage
+before enabling it again. No automatic switch to a paid API is allowed.

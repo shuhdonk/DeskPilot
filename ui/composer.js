@@ -540,7 +540,7 @@ $("stopAll").onclick = async () => {
   badges.forEach(el=>observer.observe(el,{childList:true,subtree:true,characterData:true}));
   updateToolCounts();
 }
-$("new").onclick = () => call("new_chat");
+$("new").onclick = () => createVisibleChat();
 $("selDel").onclick = () => {
   const ids = [...selSet];
   if (!ids.length) return;
@@ -685,7 +685,7 @@ $("mic").onclick = () => call("mic");
 document.addEventListener("keydown", (e) => {
   if(detached)return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
-    e.preventDefault(); call("new_chat");
+    e.preventDefault(); createVisibleChat();
   }
   /* v1.2.161: Ctrl+K jumps to the chat filter; Ctrl+Z inside the Undo window undoes a delete. */
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {

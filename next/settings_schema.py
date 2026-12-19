@@ -97,7 +97,7 @@ SECTIONS = [
                       help="0 = the server's own limit."),
              ]},
             {"id": "consultant", "title": "Consultant", "kind": "consultant",
-             "help": "An optional second model the assistant can ask for an opinion.",
+             "help": "Choose up to two models for advice and delegated tasks.",
              "words": "second opinion ask_expert expert", "label": "Consultant",
              "fields": [
                  dict(key="expert_server_url", label="Consultant URL", type="text", default="",
@@ -155,6 +155,12 @@ SECTIONS = [
              "help": "All optional. An agent with no role does whatever the assistant needs.",
              "words": "team agent role instructions", "label": "The team", "fields": []},
             {"id": "review", "title": "Reviews", "kind": "reviewers", "fields": [
+                 dict(key="consultant_only_reviews",label="Skip duplicate ChatGPT reviews",type="bool",default=False,
+                      help="When both ChatGPT and an external Consultant 1 would review, run only Consultant 1.",
+                      more="Applies to agent and main reviews. Changes nothing when only one reviewer is selected. "
+                           "A failed consultant review stays failed. The consultant may charge for usage."),
+                 dict(key="skip_plan_titles",label="Skip ChatGPT title requests",type="bool",default=False,
+                      help="Use the opening message as the chat title to save a plan request."),
                  dict(key="agent_review", label="Review agent work", type="bool", default=True,
                       help="Review agents report bugs before work is called ready.",
                       more="When an agent finishes changing files, review agents read its changes "
@@ -229,9 +235,17 @@ SECTIONS = [
                  dict(key="agent_max_steps", label="Agent step limit", type="int",
                       default=40, min=0, blank=0, unit="steps",
                       help="Tool steps one agent may take on a task. Blank or 0 = unlimited.",
-                      more="When an agent reaches it, it stops and reports what it has. With no "
-                           "limit an agent works until it is done; the runaway token stop still "
-                           "ends one that never converges."),
+                      more="Step limits and cumulative token limits are independent."),
+                 dict(key="agent_task_tokens", label="Agent task token limit", type="int",
+                      default=0, min=0, blank=0, unit="tokens",
+                      help="Total input and output per delegated task, including repeated input. 0 = unlimited.",
+                      more="Checked after each response. A follow-up starts a new budget. "
+                           "With no step or token limit, a stuck agent can keep using paid requests."),
+                 dict(key="review_task_tokens", label="Reviewer token limit", type="int",
+                      default=0, min=0, blank=0, unit="tokens",
+                      help="Total input and output per reviewer per round. 0 = unlimited.",
+                      more="Counts repeated input. At the limit, the reviewer gets one final request "
+                           "to report findings without tools."),
                  dict(key="agent_autowake_max_per_hour", label="Auto-wake limit", type="int",
                       default=6, min=0, blank=0, unit="per hour",
                       help="Turns your agents' reports may start on their own, per chat per hour. "
@@ -243,21 +257,20 @@ SECTIONS = [
                  dict(key="agent_review_max_steps", label="Reviewer step limit", type="int",
                       default=40, min=0, blank=0, unit="steps",
                       help="Tool steps one reviewer may take. Blank or 0 = unlimited.",
-                      more="On its last step a reviewer must write its findings. With no limit "
-                           "it reads until it is sure; the runaway token stop still applies."),
+                      more="On its last step a reviewer must write its findings."),
                  dict(key="agent_hires_per_turn", label="Hires per turn", type="int",
                       default=3, min=0, unit="hires",
                       help="How many times the assistant may hire agents in one reply. "
                            "0 = no limit.",
                       more="One hire can start several agents at once. The limit stops a "
                            "model that keeps delegating in a loop; the team size, the 4 agents "
-                           "working at once and the runaway token stop still apply with 0."),
+                           "working at once and any configured task limits still apply."),
                  dict(key="agent_max_tokens", label="Agent reply limit", type="int",
                       default=32768, min=0, unit="tokens",
                       help="The most one agent reply may use. 0 = the model's own limit.",
                       more="Thinking is included. Higher lets an agent think and write more, and "
-                           "can cost more. Anything from 1 to 1023 counts as 1024. The reviewers "
-                           "have no limit."),
+                           "can cost more. Anything from 1 to 1023 counts as 1024. This does not "
+                           "set a cumulative task limit."),
                  # SOW 2026-12-06 H6. `check` = a live check as you type; Save refuses a bad value.
                  dict(key="agents_dir", label="Agents folder", type="path", default="",
                       check="agent_folders",

@@ -40,6 +40,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import deskpilot as app                      # noqa: E402
+import cache_probe
 from transcript_buffer import TranscriptBuffer   # noqa: E402
 from transcript_html import HtmlRenderer     # noqa: E402
 from web_dialogs import (EditClipboard, with_edit_menu, DialogRouter, FileDialogRouter, SimpleDialogRouter,  # noqa: E402
@@ -490,6 +491,7 @@ class WebApp(app.DeskpilotApp):
             "current": cur,
             "task_progress":chat.get("task_progress") or {},
             "turn_memory":getattr(self,"_turn_memory",{}).get(cur) if not busy else None,
+            "plan_limit_notice": app.plan.last_limit_notice,
             "endpoint_status": getattr(self, "_endpoint_status", "Unknown"),
             "permission_sections": self._permission_sections(),
             "busy": bool(self._busy),
@@ -520,7 +522,11 @@ class WebApp(app.DeskpilotApp):
                         else "",
             # Which layer produced _ctx_total (override / /models / probe / refusal).
             "ctx_source": str(getattr(self, "_ctx_source", "") or ""),
-            "speed": str(self.speed_label.opts.get("text", "")),
+            # The streaming label belongs to the running chat. Switching tabs
+            # must never carry its measurements into another conversation.
+            "speed": (str(self.speed_label.opts.get("text", ""))
+                      if busy and cur and cur == running and not getattr(self, "_compacting", None)
+                      else app.saved_speed_readout(chat, self.settings)),
             "status": str(self.status_label.opts.get("text", "")),
             "perm": self.settings.get("tool_permissions", "ask"),
             "version": getattr(app, "VERSION_DISPLAY", app.VERSION),
@@ -1438,6 +1444,7 @@ class Api:
 
     def __init__(self, w: WebApp):
         self.w = w
+        self._plan_probe = cache_probe.Probe(w)
         if hasattr(w, "_flows"):
             w._flows.call = self._call
 
@@ -1549,6 +1556,22 @@ class Api:
             return development.launch(self, profile, rel, UI_HTML.with_name("development.html"), game)
         except Exception as exc:
             return {"error": str(exc)}
+
+    def plan_cache_test(self, action: str) -> dict:
+        # Never accept user-supplied URLs, prompts or model options from the page.
+        return self._plan_probe.handle(action)
+
+    def usage_dashboard(self, opts: dict) -> dict:
+        try:
+            def labels():
+                rows=self.w.chats.get("chats",{})
+                cid=self.w.current_chat_id
+                return ({k:str(r.get("title") or "New chat")[:100] for k,r in rows.items()},cid,
+                        dict(rows.get(cid) or {}))
+            titles,cid,chat=self._call(labels)
+            return app.usage_meter.report(app.DATA_DIR,opts or {},titles,cid,chat)
+        except Exception as exc:
+            return {"error":"Could not read usage ("+type(exc).__name__+")."}
 
     def memory_manager(self, action: str, data: dict) -> dict:
         import memory_hub
@@ -2060,6 +2083,55 @@ class Api:
 
     def dialog_preview(self):
         return app.dialogs.preview(self.w,self.w.current_chat_id or "")
+
+    def tool_activity_detail(self, chat_id: str, call_id: str,
+                             call_ref: str, output_ref: str) -> dict:
+        """Fetch drawer text on demand, bound to this conversation and render."""
+        def read():
+            unavailable = {"ok": False, "error": "This entry has changed. Reopen it in the conversation."}
+            if not chat_id or chat_id != self.w.current_chat_id or not (call_ref or output_ref):
+                return unavailable
+            result = {"ok": True, "call": "", "output": ""}
+            name = None
+            for kind, ref in (("call", call_ref), ("output", output_ref)):
+                if not ref:
+                    continue
+                if not isinstance(ref, str):
+                    return unavailable
+                entry = self.w._accordions.get(ref) or {}
+                meta = entry.get("activity") or {}
+                if (meta.get("kind") != kind or meta.get("tool-id") != call_id or
+                        (name is not None and meta.get("tool") != name)):
+                    return unavailable
+                name = meta["tool"]
+                value = entry.get("payload")
+                if value is not None:
+                    result[kind] = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+            return result
+        return self._call(read)
+
+    def activity_earlier(self, chat_id: str, before: int) -> dict:
+        """Page backwards through stored calls without enlarging every UI update."""
+        def read():
+            if not chat_id or chat_id != self.w.current_chat_id or type(before) is not int:
+                return {"ok": False}
+            chat = self.w.chats["chats"].get(chat_id) or {}
+            messages = chat.get("messages") or []
+            if not 0 < before < len(messages):
+                return {"ok": False}
+            return {"ok": True, "rows": self.w._panel_shell({"messages": messages[:before]})}
+        return self._call(read)
+
+    def activity_full_output(self, chat_id: str, idx: int) -> dict:
+        def read():
+            if not chat_id or chat_id != self.w.current_chat_id:
+                return {"ok": False}
+            detail = self.w._panel_shell_output(chat_id, idx)
+            if detail.get("ok") and detail.get("truncated"):
+                raw = self.w.chats["chats"][chat_id]["messages"][int(idx)]["content"]
+                detail.update(truncated=False, output=raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False))
+            return detail
+        return self._call(read)
 
     def panel_shell_output(self, idx: int) -> dict:
         """The full result of one logged command. Fetched on click, never per push."""
@@ -2928,6 +3000,11 @@ function entryHtml(e, results) {
   switch (e.kind) {
     case "brief": return '<details class="e"><summary>Brief (what the agent was told)</summary>'
       + '<div class="pre">' + esc(t) + '</div></details>';
+    case "checkpoint": {
+      const phase = e.phase === "compact" ? " · context compacted" : e.phase === "trim" ? " · older results shortened" : "";
+      return '<details class="e" data-checkpoint="' + esc(e.seq) + '"><summary>Agent checkpoint' + phase
+        + '</summary><div class="pre">' + esc(t) + '</div></details>';
+    }
     case "task": return '<div class="e"><div class="lab">' + (e.followup ? "Task " + e.followup
       + " (follow-up)" : "Task") + (e.endpoint ? " · " + esc(e.endpoint) : "")
       + '</div><div class="pre">' + esc(t) + '</div></div>';
@@ -3002,11 +3079,17 @@ function render(r) {
   } else { rv.style.display = "none"; rv.innerHTML = ""; }
   const log = $("log");
   const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+  const expanded = new Set(Array.from(log.querySelectorAll("[data-checkpoint][open]"), d => d.dataset.checkpoint));
+  const focused = document.activeElement?.closest("#log [data-checkpoint]")?.dataset.checkpoint;
   const results = {_calls: {}};
   P.entries.forEach((e) => { if (e.kind === "result" && e.id) results[e.id] = e;
                              if (e.kind === "call" && e.id) results._calls[e.id] = 1; });
   log.innerHTML = P.entries.length ? P.entries.map((e) => entryHtml(e, results)).join("")
     : '<div class="lab">' + esc(r.note || (P.live ? "Starting…" : "Nothing was recorded.")) + '</div>';
+  for (const d of log.querySelectorAll("[data-checkpoint]")) {
+    if (expanded.has(d.dataset.checkpoint)) d.open = true;
+    if (focused === d.dataset.checkpoint) d.querySelector("summary").focus({preventScroll:true});
+  }
   if (atEnd) log.scrollTop = log.scrollHeight;
 }
 function poll() {
