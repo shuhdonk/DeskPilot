@@ -37,8 +37,8 @@ def smoke():
             assert mirror["chats"]["c"]["messages"]==fixture["chats"]["c"]["messages"]
             with closing(sqlite3.connect(str(chat.with_suffix(".sqlite3")))) as db:
                 assert db.execute("PRAGMA integrity_check").fetchone()[0]=="ok"
-                assert db.execute("SELECT revision=mirror FROM state").fetchone()[0]
-                content=dict(db.execute("SELECT id,body FROM conversations"))
+                assert db.execute("SELECT revision=mirror FROM history").fetchone()[0]
+                content=dict(db.execute("SELECT id,body FROM chats"))
                 assert {k:json.loads(v) for k,v in content.items()}==mirror["chats"]
             log=(profile/"logs/desktop.log").read_text("utf8")
             assert "history."+action in log and "Keep this transcript" not in log

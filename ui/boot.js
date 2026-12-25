@@ -82,6 +82,7 @@
     if (r.chrome) { S = Object.assign({}, S, r.chrome);document.body.classList.toggle('bigPanel',!!S.wide_inspector); renderChrome(); }
     if (r.html) setTranscript(r.html);
     (r.pending_toasts || []).forEach(t => showToast(t));
+    historyNotes(r.notes);
     resumeSession(r.recovery);
     $("search").value = r.chrome && r.chrome.search_q ? r.chrome.search_q : "";
     autosize();

@@ -48,7 +48,7 @@ ta.addEventListener("input", autosize);
    non-empty is reported at once. Sending clears the flag app-side. */
 let typedAt = 0, typedNonEmpty = false;
 ta.addEventListener("input", () => {
-  queueDraft();
+  draftLater();
   const ne = !!ta.value.trim();
   const now = Date.now();
   if (ne !== typedNonEmpty || now - typedAt > 2000) {
@@ -340,7 +340,18 @@ $("edit").onclick = editLast;
 
 /* Per-chat draft recovery. Save text and quotes, never a pending destructive rewind. */
 let sessionClient='',sessionSeq=0,recoveryCards=[],sessionQueued=false;
+/* While you type, wait for a short pause: each call to the app needs its window thread, which must
+   not be kept busy by every letter. At most 2 s behind; leaving the window saves at once. */
+let draftTimer=0,draftSince=0;
+function draftLater(){
+ const now=Date.now();
+ draftSince=draftSince||now;
+ clearTimeout(draftTimer);
+ draftTimer=setTimeout(queueDraft,Math.min(400,Math.max(0,draftSince+2000-now)));
+}
+addEventListener("blur",()=>{if(draftSince)queueDraft()});
 function queueDraft(){
+ clearTimeout(draftTimer);draftSince=0;
  if(!sessionClient||detached||sessionQueued)return;
  sessionQueued=true;
  queueMicrotask(()=>{
@@ -386,6 +397,12 @@ function historyPage(title){
 }
 $('historyClose').onclick=()=>historyDialog.close();
 historyDialog.addEventListener('keydown',e=>e.stopPropagation());
+/* What happened to the stored chats while DeskPilot was not running. Stays until it is closed. */
+function historyNotes(notes){
+ if(!notes?.length)return;
+ historyPage('About your chat history');
+ for(const text of notes){const p=document.createElement('p');p.textContent=text;historyBox.append(p)}
+}
 function historyButton(text,fn){
  const b=document.createElement('button');b.textContent=text;b.onclick=fn;return b
 }

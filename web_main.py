@@ -29,7 +29,9 @@ import json
 import desktop_runtime as runtime
 import os
 import re
+import shutil
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -41,6 +43,7 @@ sys.path.insert(0, str(HERE))
 
 import deskpilot as app                      # noqa: E402
 import cache_probe
+import temp_files
 from transcript_buffer import TranscriptBuffer   # noqa: E402
 from transcript_html import HtmlRenderer     # noqa: E402
 from web_dialogs import (EditClipboard, with_edit_menu, DialogRouter, FileDialogRouter, SimpleDialogRouter,  # noqa: E402
@@ -1574,6 +1577,7 @@ class Api:
         def snap():
             return {"chrome": self.w._chrome_state(),
                     "recovery": self.w._recovery.boot() if hasattr(self.w, "_recovery") else {},
+                    "notes": list(getattr(app._active_store(), "notes", ())),
                     "appearance": self.w.settings.get("desktop_appearance", {}),
                     "css": self.w._html.stylesheet(),
                     "html": self.w._html.render(self.w.chat_text)}
@@ -3223,6 +3227,17 @@ poll();
 """
 
 
+def clear_drops(drafts: dict) -> None:
+    """Pasted and dropped files. What was sent is in its chat, so only a saved draft still needs its copy."""
+    try:
+        wanted = {Path(name).parent.name for names in drafts.values() for name in names}
+        for folder in (Path(tempfile.gettempdir()) / "deskpilot_drops").iterdir():
+            if folder.name not in wanted and time.time() - folder.stat().st_mtime > 86400:
+                shutil.rmtree(folder, ignore_errors=True)
+    except (OSError, TypeError, AttributeError):        # none yet, or a damaged session file
+        pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--settings-window" in argv:
@@ -3301,7 +3316,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         w = WebApp()
     except Exception as exc:
         runtime.event("desktop.start_failed",exc)
-        message = ("DeskPilot could not start. Check the history files and logs in " +
+        message = ("DeskPilot could not start. Check the free disk space, the history files and the logs in " +
                    str(Path(app.CHATS_FILE).parent) + " before retrying. " + type(exc).__name__)
         print(message, file=sys.stderr)
         try:
@@ -3404,7 +3419,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     def warm_client_library(*_args):
         threading.Thread(target=app._openai_class, daemon=True, name="dp-sdk-warmup").start()
     win.events.shown += warm_client_library
-    webview.start(debug="--debug" in argv)
+    clear_drops(w._recovery.files if hasattr(w, "_recovery") else {})
+    webview.start(debug="--debug" in argv, storage_path=str(temp_files.folder()/"window"))
     return 0
 
 

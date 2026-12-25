@@ -128,4 +128,4 @@ def info(action, version, store):
         return dict(error="Unknown action")
     return dict(history(), version=version, database=str(store.db) if store else "",
                 pending=bool(store and store.revision!=store.mirrored),
-                errorType=store.error if store else "", count=len(store.rows) if store else 0)
+                errorType=store.error if store else "", count=store.count if store else 0)

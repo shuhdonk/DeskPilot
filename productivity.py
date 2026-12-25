@@ -456,6 +456,9 @@ def editable(x):
 
 
 def handle(api,a,d):
+    if a.startswith("chats_"):
+        import chat_transfer
+        return chat_transfer.handle(api,a,d)
     desk=api.w._productivity
     if a in ("snapshot","collection"):
         raise ValueError("Invalid action.")

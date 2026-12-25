@@ -1628,9 +1628,10 @@ import lead_acceptance as leadqa
 
 import command_schedule as schedule
 
-VERSION    = "1.4.1"
+VERSION    = "1.4.2"
 import chatgpt_plan as plan
 import claude_code
+import temp_files
 import model_call
 from model_call import (
     THINK_LABEL, _REVIEW_WINDOW_ERROR, _reasoning_text_of, _usage_dict, clamp_thinking_body, is_anthropic_url,
@@ -5374,8 +5375,8 @@ def _atomic_path_lock(path: Path):
         return lock
 
 
-def _atomic_write(path: Path, text: str, keep_bak: bool = True) -> None:
-    """Write a file atomically (temp file + rename) to avoid corruption.
+def _atomic_write(path: Path, text: Any, keep_bak: bool = True) -> None:
+    """Write a file atomically (temp file + rename) to avoid corruption. `text`: a str, or its UTF-8 bytes in pieces.
 
     If the target exists, the immediately-previous version is kept as
     <name>.bak first - exactly one rolling backup, overwritten on every save.
@@ -5403,7 +5404,8 @@ def _atomic_write(path: Path, text: str, keep_bak: bool = True) -> None:
             # guarantee this 47 ms is paying for is "these bytes, before the swap", and it is
             # only literally true when the handle that wrote is the handle that syncs.
             with open(tmp, "wb") as _f:
-                _f.write(text.encode("utf-8"))   # binary: no newline translation; keeps CRLF exact
+                for _piece in (text.encode("utf-8"),) if isinstance(text, str) else text:
+                    _f.write(_piece)             # binary: no newline translation; keeps CRLF exact
                 _f.flush()
                 os.fsync(_f.fileno())
             # v1.2.17: fsync BEFORE the swap. Without it Windows may commit the rename
@@ -7168,6 +7170,16 @@ def _backup_stats(name: str, payload: bytes):
     return (len(d), 0)
 
 
+def _known_stats(name: str, payload: bytes):
+    """_backup_stats() without reading the JSON, for a copy the store wrote itself: it knows those by their hash.
+    Reading the owner's 196 MB held up every other thread for more than a second, twice per cycle."""
+    store = _active_store() if name == Path(CHATS_FILE).name else None
+    try:
+        return store.known(payload) if store else None
+    except Exception:
+        return None
+
+
 def _backup_slots(dirp: Path, name: str):
     """(generations newest-first, suspects newest-first) for one data file.
 
@@ -7227,8 +7239,8 @@ def _backup_one(src_path: Path, reason: str) -> str:
     except OSError as e:
         return "skip(%s)" % e
 
-    stats = _backup_stats(name, payload)
-    if stats is None:
+    stats = _known_stats(name, payload) or _backup_stats(name, payload)
+    if stats is None or not stats[0]:
         return "refuse(unparseable or no chats)"
 
     dirp = _backup_dir()
@@ -7253,7 +7265,8 @@ def _backup_one(src_path: Path, reason: str) -> str:
             bst = baseline.stat()
             if bst.st_size == len(payload) and int(bst.st_mtime) == int(st.st_mtime):
                 return "skip(unchanged)"
-            old = _backup_stats(name, baseline.read_bytes())
+            old = baseline.read_bytes()
+            old = _known_stats(name, old) or _backup_stats(name, old)
         except OSError:
             old = None
         if old:
@@ -7310,6 +7323,12 @@ def run_data_backups(reason: str) -> None:
     The search DB is deliberately NOT backed up: it is a rebuildable cache and the app
     already treats deleting it as safe.
     """
+    store = _active_store()
+    if store and not LOAD_FAILURE_NOTE:
+        try:
+            store.flush()                      # the JSON copy is what gets backed up
+        except Exception as exc:
+            runtime.event("history.mirror_failed", exc)
     for p in (CHATS_FILE, SETTINGS_FILE):
         try:
             msg = _backup_one(Path(p), reason)
@@ -26292,7 +26311,7 @@ class DeskpilotApp:
     def _claude_advice(self, ep: dict, msgs: list) -> str:
         """One question to Claude Code, without tools and in an empty folder: it sees only what it is given."""
         system, question = ("\n\n".join(str(m["content"]) for m in msgs if (m["role"] == "system") == first) for first in (True, False))
-        with tempfile.TemporaryDirectory(prefix="deskpilot-advice-", ignore_cleanup_errors=True) as empty:
+        with tempfile.TemporaryDirectory(dir=temp_files.folder(), ignore_cleanup_errors=True) as empty:
             got = claude_code.ask(question, system=system, folder=empty, env=_child_env(), stop=self._abort_requested, model=ep["alias"],
                                   effort=ep["effort"], quiet=EXPERT_TIMEOUT_S, kill=_kill_process, hold=self._claude_hold)
         self._claude_meter("Consultation", got, actor="claude")
@@ -26858,6 +26877,7 @@ class DeskpilotApp:
             if reply.end == "stopped":
                 # What has arrived is kept as a normal message, so the next turn can go on from it.
                 messages += kept
+                watch.close()
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
                 self._post(self._ui_turn_stopped)
                 return

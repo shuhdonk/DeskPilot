@@ -31,7 +31,7 @@
   side.replaceChildren();
   for(const k of pages){
    const count=k==='Notifications'?data.events?.filter(x=>!x.seen).length:k==='Queue'?S.productivity?.waiting:0;
-   side.append(btn(k+(count?'  ·  '+count:''),()=>show(k),tab===k?'active':''));
+   side.append(btn((k==='Export'?'Export / import':k)+(count?'  ·  '+count:''),()=>show(k),tab===k?'active':''));
    if(k==='Queue')side.lastElementChild.dataset.queueTab='yes';
   }
  }
@@ -274,8 +274,66 @@
    if(!x.seen)bar.append(btn('Mark read',async()=>{if(await read())events()}))
   }
  }
+ /* Chats in a file for another computer. One list serves both ways: tick what should go. */
+ function pick(name,hint,rows,label,go){
+  title(name,hint);
+  const find=field(page,'Find a chat or project'),bar=row(page),list=block(page,'chatPick');
+  const boxes=rows.map(x=>{
+   const line=block(list,'chatPickRow','label'),box=document.createElement('input');
+   box.type='checkbox';box.checked=!x.here;box.disabled=!!x.here;box.onchange=count;line.append(box);
+   const text=block(line,'grow','span');block(text,'','strong',x.title);
+   small(text,[x.project||'No project',x.messages+' messages',stamp(x.created),x.here?'already here':''].filter(Boolean).join(' · '));
+   return {x,line,box}
+  });
+  const shown=b=>!b.line.hidden&&!b.box.disabled;
+  const send=btn('',async()=>{
+   const ids=boxes.filter(b=>b.box.checked).map(b=>b.x.id);
+   send.disabled=true;
+   try{await go(ids)}finally{count()}
+  },'primary');
+  function count(){const n=boxes.filter(b=>b.box.checked).length;send.textContent=label+' · '+n;send.disabled=!n}
+  bar.append(btn('All',()=>{boxes.filter(shown).forEach(b=>b.box.checked=true);count()}),
+   btn('None',()=>{boxes.filter(shown).forEach(b=>b.box.checked=false);count()}),send,btn('Back',()=>show('Export')));
+  find.oninput=()=>{const q=find.value.trim().toLowerCase();
+   for(const b of boxes)b.line.hidden=!(b.x.title+' '+(b.x.project||'')).toLowerCase().includes(q)};
+  count()
+ }
+ const lost=r=>r.missing?' '+r.missing+' picture'+(r.missing===1?' was':'s were')+' no longer available.':'';
+ async function saveChats(ids){
+  notice.textContent='Choose where to save the chats…';
+  const r=await apiDo('chats_save',{ids});
+  if(r)notice.textContent=r.path?'Saved and checked '+r.count+(r.count===1?' chat':' chats')+': '+r.path+'.'+lost(r):'Nothing saved.'
+ }
+ function transfer(){
+  const box=block(page,'','article');
+  block(box,'','h3','Move chats to another computer');
+  small(box,'Saves complete chats with their pictures and tool steps, so you can continue them in DeskPilot on another computer. Project files, settings and keys are not included. Keep the file private.');
+  const bar=row(box),one=btn('Save this chat…',()=>saveChats([cid]));
+  one.disabled=!cid;
+  const many=btn('Save several or all…',async()=>{
+   const r=await apiDo('chats_list');
+   if(r)pick('Save chats','All chats are ticked. Untick the ones you want to leave out.',r.rows,'Save',saveChats)
+  });
+  many.disabled=!data.chat_count;
+  bar.append(one,many,btn('Import chats…',async()=>{
+   notice.textContent='Choose a chats file…';
+   const r=await apiDo('chats_open');
+   if(!r)return;
+   if(r.cancelled){notice.textContent='Nothing imported.';return}
+   notice.textContent='';
+   pick('Import chats','From '+r.name+'. Chats are added to the ones you have. Nothing is replaced.',r.rows,'Import',async ids=>{
+    notice.textContent='Importing…';
+    const a=await apiDo('chats_add',{ids});
+    if(!a)return;
+    await open('Export');
+    notice.textContent='Imported '+a.count+(a.count===1?' chat.':' chats. They are at the top of the list.')+lost(a)
+   })
+  },'primary'))
+ }
  function exportsPage(){
-  title('Export conversation',data.title||'Open a conversation to export it.');
+  title('Export and import');
+  transfer();
+  block(page,'','h3','A copy to read · '+(data.title||'open a conversation first'));
   small(page,'Includes user and assistant text, including extracted attachment text. Images and tool logs are omitted.');
   const grid=block(page,'pair');
   for(const [fmt,name] of Object.entries({md:'Markdown',html:'HTML',pdf:'PDF · image pages',json:'Structured JSON'})){
@@ -286,7 +344,7 @@
    });b.disabled=!cid;grid.append(b)
   }
   const all=block(page,'','article');
-  block(all,'','h3','All chats · '+(data.chat_count||0));
+  block(all,'','h3','A readable copy of all chats · '+(data.chat_count||0));
   small(all,'One local ZIP across all projects, including unassigned chats and archived turns. Extract it and open index.html to browse Markdown and JSON transcripts. Includes extracted attachment text. Omits images, tool logs and settings. Keep the ZIP private.');
   const save=btn('Export all chats (.zip)',async()=>{
    save.disabled=true;notice.textContent='Choose where to save the ZIP.';

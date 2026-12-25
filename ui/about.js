@@ -11,7 +11,7 @@
   const x=await call('desktop_info','status');
   if(!x||x.error||!dlg.open)return;
   $('aboutVersion').textContent='DeskPilot '+x.version;
-  $('storeStatus').textContent=x.database?'SQLite · '+x.count+' conversations · '+(x.errorType?'JSON copy failed ('+x.errorType+')':x.pending?'Updating JSON copy…':'JSON copy up to date'):'JSON storage';
+  $('storeStatus').textContent=x.database?'SQLite · '+x.count+' conversations · '+(x.errorType?'JSON copy failed ('+x.errorType+')':x.pending?'JSON copy follows when DeskPilot is idle':'JSON copy up to date'):'JSON storage';
   $('storeFile').textContent=x.database||'';
   $('logFile').textContent=x.path||'Diagnostics unavailable.';
   $('logEntries').textContent=[...(x.entries||[])].reverse().join('\n')||'No events yet.';

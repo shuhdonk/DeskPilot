@@ -83,6 +83,7 @@
 - **Background replies** — Queue instructions, switch chats with drafts intact and open new replies from a banner. Unread markers identify completed replies.
 - **Productivity** — Reuse prompts, snippets, bookmarks, summaries and personas. Open the command palette with **Ctrl+Shift+P**.
 - **Export** — Save one chat as Markdown, HTML, PDF or JSON. Export all chats and archived turns as a ZIP with a browsable index, Markdown and JSON.
+- **Import** — Save complete chats, with pictures and tool steps, and continue them on another computer. Importing adds chats and never replaces any.
 - **Studio modes** — Full keeps project memory. Pure omits the persona and project memory. Both start with tools withheld.
 - **Personalization** — Save layouts, customize shortcuts, choose themes and accents, and import or export preferences.
 - **Recovery and diagnostics** — Restore drafts, inspect interrupted tasks, check for updates and monitor CPU, RAM and supported GPU statistics.
@@ -121,7 +122,7 @@ Set individual tool permissions to **Allow**, **Ask** or **Off**. Available tool
 
 ## Setup and data
 
-**Manual** - Everything explained in plain words, from the first chat to agents and reviews. Open [DeskPilot-Manual.html](DeskPilot-Manual.html), choose **Download raw file** at the top right and open the downloaded file in your browser. It works offline. It describes version 1.4.2, so a few things can be missing in an older version.
+**Manual** - Everything explained in plain words, from the first chat to agents and reviews. Open [DeskPilot-Manual.html](DeskPilot-Manual.html), choose **Download raw file** at the top right and open the downloaded file in your browser. It works offline.
 
 Download the Windows installer or Linux ZIP. In **Settings → Models**, enter your API base URL and key if required, test the connection and select a model. Choose a tool-capable model for agent work.
 
@@ -136,6 +137,6 @@ Download the Windows installer or Linux ZIP. In **Settings → Models**, enter y
 
 - **Permissions** — File Workspace limits file tools. Shell commands run with your user permissions and can access files outside the workspace.
 - **Privacy** — Chats and settings are stored locally. Configured models, embedding servers and other services receive the data needed for their requests.
-- **Backups** — DeskPilot stores chats in SQLite with a JSON mirror. Back up your profile and project folders separately. Chat exports omit settings, images and tool logs.
+- **Backups** — DeskPilot stores chats in SQLite with a JSON mirror. Save complete chats, with pictures and tool steps, under **Productivity → Export / import**, and import them on another computer. That file has no project files, settings or keys, so back up your profile and project folders separately.
 
 [MIT License](LICENSE)
