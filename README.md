@@ -2,7 +2,7 @@
 
 **A desktop AI client for Windows and Linux.** Chat with local or hosted models, edit projects, run commands and coordinate teams of AI agents.
 
-[Download DeskPilot](https://github.com/shuhdonk/DeskPilot/releases/latest) · [Windows setup](INSTALL_WINDOWS.md) · [Linux setup](INSTALL_LINUX.md) · [Workflows](#workflows) · [Tool reference](#tool-reference)
+[Download DeskPilot](https://github.com/shuhdonk/DeskPilot/releases/latest) · [Manual](DeskPilot-Manual.html) · [Windows setup](INSTALL_WINDOWS.md) · [Linux setup](INSTALL_LINUX.md) · [Workflows](#workflows) · [Tool reference](#tool-reference)
 
 ![DeskPilot in Minimalist mode showing a code review summary](assets/DeskPilot.jpg)
 
@@ -121,9 +121,11 @@ Set individual tool permissions to **Allow**, **Ask** or **Off**. Available tool
 
 ## Setup and data
 
+**Manual** - Everything explained in plain words, from the first chat to agents and reviews. Open [DeskPilot-Manual.html](DeskPilot-Manual.html), choose **Download raw file** at the top right and open the downloaded file in your browser. It works offline. It describes version 1.4.2, so a few things can be missing in an older version.
+
 Download the Windows installer or Linux ZIP. In **Settings → Models**, enter your API base URL and key if required, test the connection and select a model. Choose a tool-capable model for agent work.
 
-[Download DeskPilot](https://github.com/shuhdonk/DeskPilot/releases/latest) · [Windows Installation Instructions](INSTALL_WINDOWS.md) · [Linux Installation Instructions](INSTALL_LINUX.md)
+[Download DeskPilot](https://github.com/shuhdonk/DeskPilot/releases/latest) · [Manual](DeskPilot-Manual.html) · [Windows Installation Instructions](INSTALL_WINDOWS.md) · [Linux Installation Instructions](INSTALL_LINUX.md)
 
 <details>
 <summary>Model connections and consultant settings</summary>
