@@ -62,7 +62,7 @@
      small(data.index)+small(N(data.size)+' / '+(data.workspace_chars?N(data.workspace_chars)+' characters':'off'))+
      meter(data.size,data.workspace_chars)+data.issues.map(small).join(''))+
     selected.map((p,i)=>card(row('<b class="grow">'+E(p.name)+'</b>'+btn('Read'+i,'Documents')+btn('Plan'+i,'Review',!!p.changes))+
-      small(N(p.files)+' files · '+N(p.size)+' / '+(data.cfg.project?N(data.cfg.project)+' index characters':'off'))+
+      small(N(p.files)+(p.files===1?' file':' files')+' · '+N(p.size)+' / '+(data.cfg.project?N(data.cfg.project)+' index characters':'off'))+
       meter(p.size,data.cfg.project)+small(p.issues.length||p.changes?p.issues.length+(p.issues.length===1?' check':' checks')+' to review · '+p.changes+(p.changes===1?' proposed file change':' proposed file changes'):'No issues found by the index checks'))).join('')+
     (!ps.length?small('Use Projects to create your first project.'):'');
    click('Index',()=>openDoc('@index'));click('Manage',()=>move('',5));
@@ -288,7 +288,7 @@ const kinds=['Note','Specification','Decision','Preference','Requirement','Lesso
    const receipt=data.rebuild?'Rebuilt '+at(data.rebuild.at)+' - '+N(data.rebuild.total)+' sections indexed.':lastRebuild?.root===data.root?lastRebuild.message:'';
    page.innerHTML=head('Maintenance',project?'Review unlisted documents, invalid links and aging notes. Long indexes can be split into complete sections. Ambiguous references stay unchanged.':'Review workspace registrations. Select a project above to check and repair its own index.')+
     card('<h3>'+(p?'Project index':'Workspace index')+'</h3>'+issues.map(x=>small('• '+x)).join('')+
-      (!issues.length?small('No index issues detected.'):'')+(p?small(N(p.changes)+' proposed file changes including eligible section splits.'):'')+btn('Repair','Preview repairs',true))+
+      (!issues.length?small('No index issues detected.'):'')+(p?small(N(p.changes)+(p.changes===1?' proposed file change':' proposed file changes')+' including eligible section splits.'):'')+btn('Repair','Preview repairs',true))+
     card('<h3>Local search catalog</h3>'+small(data.fts?'SQLite FTS5 · sections are refreshed on search.':'SQLite keyword fallback · FTS5 unavailable.')+
       small('Rebuilding refreshes Markdown and clears cached embeddings. '+N(data.vectors||0)+' cached vectors across this workspace.')+row(btn('Rebuild','Rebuild catalog')+btn('ClearVectors','Clear vectors only'))+(receipt?'<p role="status" id="mmReceipt"><strong>'+E(receipt)+'</strong></p>':''))+
     card('<h3>Transfer all memory</h3>'+small('The ZIP contains workspace and project Markdown plus the global ledger. It can contain personal information. Review imported replacements before applying.')+

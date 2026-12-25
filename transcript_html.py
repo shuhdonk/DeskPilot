@@ -411,7 +411,8 @@ class HtmlRenderer:
     _configure_text_tags() set up. Pass the app's real one.
     """
 
-    def __init__(self, tag_cfg: Dict[str, dict], base_px: float = 0.0):
+    def __init__(self, tag_cfg: Dict[str, dict], base_px: float = 0.0, *, stream_boundaries=False):
+        self._stream_boundaries = stream_boundaries
         self.cfg = tag_cfg or {}
         # Tag configuration is READ LIVE at render time, not snapshotted. _add_accordion
         # mints a fresh tag per drawer (acc_<id>_hdr / acc_<id>_body) and
@@ -543,7 +544,34 @@ class HtmlRenderer:
             self._binds = dict(getattr(buf, "_tag_binds", {}) or {})
         except Exception:
             pass
-        return self._emit(buf.runs(), buf)
+        runs = buf.runs()
+        if not self._stream_boundaries or len(runs) < 32:
+            self._history = None
+            return self._emit(runs, buf)
+        # A visible user header starts a new turn even after another user
+        # turn. Never split a line, Markdown block or an assistant drawer.
+        for i in range(len(runs)-1, 0, -1):
+            if "user_hdr" in runs[i][1] and runs[i-1][0].endswith("\n"):
+                break
+        else:
+            self._history = None
+            return self._emit(runs, buf)
+        tail = self._emit(runs[i:], buf)
+        if not tail.startswith('<div class="turn user"><div class="user_hdr"'):
+            self._history = None
+            return self._emit(runs, buf)
+        # Compare actual inputs, including mutable drawer properties and
+        # embeds. A version alone cannot identify an unchanged prefix.
+        embeds = tuple(self._embed_html(("e",), {"e": rec})
+                       for rec in getattr(buf, "embedded", lambda: [])())
+        activity = tuple((name, str(cfg["activity"])) for name, cfg in self._live.items()
+                         if "activity" in cfg)
+        key = (id(buf), runs[:i], self._live, self._styles, self._binds, embeds, activity)
+        cache = getattr(self, "_history", None)
+        if cache is None or key != cache[0]:
+            prefix = self._emit(runs[:i], buf)
+            self._history = (key, prefix + "\n<!--dp-turn-->" if prefix else "")
+        return self._history[1] + tail
 
     def _emit(self, runs: List[Tuple[str, Tuple[str, ...]]], buf: Any) -> str:
         # Embedded objects are recorded as zero-width marker runs tagged
@@ -690,10 +718,10 @@ class HtmlRenderer:
                 # to be applied on this path too or no drawer is ever clickable.
                 out.append((role, self._wrap_block(cls, text, ln)))
             i += 1
-        return self._group_turns(out)
+        return self._group_turns(out, self._stream_boundaries)
 
     @staticmethod
-    def _group_turns(blocks: List[tuple]) -> str:
+    def _group_turns(blocks: List[tuple], stream=False) -> str:
         """Wrap runs of same-role blocks in one .turn container.
 
         A blank line is SPACING, not content, and it sits between a user turn and the reply that
@@ -709,7 +737,10 @@ class HtmlRenderer:
         def flush() -> None:
             if not group:
                 return
-            parts.append('<div class="turn %s">%s</div>' % (role, "\n".join(group)))
+            # Only split between complete renderer-owned siblings. User content
+            # is escaped, so it cannot introduce these comment delimiters.
+            joiner = "\n<!--dp-block-->" if stream and role == "asst" else "\n"
+            parts.append('<div class="turn %s">%s</div>' % (role, joiner.join(group)))
             del group[:]
 
         for r, html in blocks:
@@ -726,7 +757,7 @@ class HtmlRenderer:
             group.append(html)
         flush()
         parts.extend(pending_blank)
-        return "\n".join(parts)
+        return ("\n<!--dp-turn-->" if stream else "\n").join(parts)
 
     def _line_hidden(self, ln: dict) -> bool:
         """True when Tk would display nothing for this line.

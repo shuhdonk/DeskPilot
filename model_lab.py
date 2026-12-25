@@ -455,8 +455,8 @@ class Route:
         with self.lab.lock:
             measure(self.lab.row(self.i,self.key),k,v)
 
-    def prepare(self,kwargs,win,pruned,uncapped):
-        preset(kwargs,self.cfg,set(pruned)|{'max_tokens'})
+    def prepare(self,kwargs,win):
+        preset(kwargs,self.cfg,{'max_tokens'})
         if win and self.cfg.get('trim'):
             budget=int(win*float(self.cfg['trim'])/100)
             kwargs['messages'],n=shorten(kwargs['messages'],budget)

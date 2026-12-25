@@ -43,11 +43,13 @@ function pK(n) {
 function panelSignature() {
   const f = S.panel_files || [];
   const c = S.ctx_segments || {};
-  return [JSON.stringify(S.task_progress),JSON.stringify(S.dialog_watch), S.panel_open, panelTab(), S.panel_width, S.panel_revertable,
+  return [S.release_check, JSON.stringify(S.task_progress),JSON.stringify(S.dialog_watch), S.panel_open, panelTab(), S.panel_width, S.panel_revertable,
           S.ctx_used, S.ctx_pct, f.length,
           f.map(x => x.state + ":" + (x.now_bytes === null ? "-" : x.now_bytes)).join(","),
           /* The command log changes DURING a turn while none of the above moves, so it needs its
              own term or a new command would not repaint until something else did. */
+          JSON.stringify(S.panel_reads || []),
+          JSON.stringify(S.panel_commands || []),
           (S.panel_shell || []).length,
           (S.panel_shell || []).map(x => x.idx + ":" + x.state).join(","),
           /* Batch 10: a background command finishing changes nothing else in this signature.
@@ -62,7 +64,7 @@ function panelSignature() {
              BYTES, the only field that moves mid-run. (Exactly the mistake c134 was written about;
              c154 now proves it.) */
           (S.panel_live || []).length,
-          (S.panel_live || []).map(x => x.id + ":" + x.state + ":" + x.bytes).join(","),
+          (S.panel_live || []).map(x => x.id + ":" + x.state + ":" + x.bytes + ":" + (x.move || "")).join(","),
           c.at || 0, c.total || 0, c.tools || 0, c.mcp || 0, c.messages || 0,
           /* Batch 7: plan mode can flip, a plan can land and a step can be ticked while
              none of the above moves. Each needs its own term, or the tab shows a stale
@@ -332,8 +334,14 @@ function shellHtml() {
          existed have none, and show no duration rather than a 0s that never happened. */
   const rows = earlierActivity || S.panel_shell || [];
   const live = S.panel_bg || [];
+  const reads = (S.panel_reads || []).map(x =>
+    '<div class="p-card"><b>' + pEsc(x.state) + '</b> · ' + pEsc(x.label) +
+    (x.preview ? '<div class="scmd">' + pEsc(x.preview) + '</div>' : '') + '</div>').join('');
+  const commands = (S.panel_commands || []).map(x =>
+    '<div class="ssub"><span class="scmd">' + pEsc(x.label) + '</span><span>' +
+    pEsc(x.state) + '</span></div>').join("");
   const now = liveHtml();
-  if (!rows.length && !live.length && !now)
+  if (!commands && !reads && !rows.length && !live.length && !now)
     return '<div class="p-empty">Nothing yet. What the assistant does in this conversation appears '
          + 'here: what is running now at the top, with its output as it arrives, and finished steps '
          + 'below.</div>';
@@ -343,7 +351,8 @@ function shellHtml() {
      unreachable - the click appeared to do nothing.) */
   const bgHtml = (live.length || panelBgSel !== null) ? bgSectionHtml(live) : "";
   const busy = (S.panel_live || []).some(x => x.state === "running");
-  const top = (now ? '<div class="fdir">' + (busy ? "Running now" : "Just finished") + "</div>" + now : "") + bgHtml;
+  const top = (commands ? '<div class="p-card"><b>Command group</b>' + commands + '</div>' : '')
+    + (reads ? '<div class="fdir">Local reads</div>' + reads : '') + (now ? '<div class="fdir">' + (busy ? "Running now" : "Just finished") + "</div>" + now : "") + bgHtml;
   if (!rows.length) return top;
   const isBad = (x) => x.state === "error" || (x.rc !== null && x.rc !== undefined && x.rc !== 0);
   const failed = rows.filter(isBad).length;
@@ -397,6 +406,7 @@ function shellHtml() {
    and dur is measured app-side so this view and the `processes` tool cannot disagree. */
 function bgState(x) {
   if (x.running) return "running";
+  if (x.timed_out) return "timed out";
   if (x.killed) return "stopped";
   return (x.rc === null || x.rc === undefined) ? "gone" : "exit " + x.rc;
 }
@@ -508,6 +518,10 @@ var LIVE_POLL_MS = 400;       // ~2.5 rows/s of tail updates; the pump is 20 Hz,
    start as a list of collapsed rows you have to click before anything is live - and the backend
    cannot do this, because which card is open is page state. */
 function autoExpandLive() {
+  if ((S.panel_live || []).some(x => x.state === "background" && String(x.id) === panelLiveSel)) {
+    panelLiveSel = panelLiveAuto = null;
+    liveStop();
+  }
   /* Bail if ANY card is open, not just if the running one is. A first draft only skipped when the
      SAME id was open, so clicking a finished card while a command ran had auto-expand yank the
      selection back to the running one on the next push - the user could never read a finished
@@ -532,6 +546,7 @@ function autoExpandLive() {
 function liveState(x) {
   if (x.state === "running") return "running";
   if (x.state === "killed") return "stopped";
+  if (x.state === "background") return "moved";
   if (x.state === "gone") return "gone";
   return (x.rc === null || x.rc === undefined) ? "done" : "exit " + x.rc;
 }
@@ -551,6 +566,16 @@ function liveHtml() {
   return rows.map(liveCard).join("");
 }
 
+function moveCommand(x) {
+  if (x.state !== "running" || !x.move) return "";
+  if (x.move === "full" || x.move === "requested")
+    return '<div class="lv-idle">' + (x.move === "full"
+      ? "Waiting for a free background slot…" : "Moving to background…") + '</div>';
+  return '<div class="lv-bar"><button data-move-live="' + pEsc(x.id) + '">Move to background</button></div>'
+    + '<div class="lv-idle">' + (x.move === "always" ? 'Sending a message also moves long commands. ' : '')
+    + 'Keeps the original timeout. Use Stop All to cancel background work.</div>';
+}
+
 function liveCard(x) {
   const on = panelLiveSel !== null && String(panelLiveSel) === String(x.id);
   const bits = [shellDur(x.elapsed || 0)];
@@ -560,7 +585,7 @@ function liveCard(x) {
     + '<span class="lv-cmd">' + pEsc(x.summary || x.name) + "</span>"
     + '<span class="lv-pill ' + pEsc(x.state) + '">' + pEsc(liveState(x)) + "</span>"
     + '<span class="lv-pill">' + pEsc(bits.join(" \u00b7 ")) + "</span></div>"
-    + (on ? liveDetailHtml() : "") + "</div>";
+    + moveCommand(x) + (on ? liveDetailHtml() : "") + "</div>";
 }
 
 function liveDetailHtml() {
@@ -974,10 +999,10 @@ function agentActive(x) {
     || /^reviewing/.test(x.review || ''));
 }
 
-/* green only when every reviewer really reviewed it */
+/* green only when every reviewer checked everything and found nothing */
 function revCls(b) {
-  return /reviewing|failed|partial|cancelled|incomplete| of /i.test(b || '') ? ' run' :
-    (/finding/i.test(b || '') ? ' find' : ' clean');
+  b = b || '';                   /* "clean", "partial" and "1 of 2" are from chats before 1.3.0 */
+  return / \(| of |reviewing|failed|cancelled|partial|incomplete/.test(b) ? ' run' : (/^(no findings$|clean)/.test(b) ? ' clean' : ' find');
 }
 function agentReviewHtml(L) {
   const R = L && L.review;
@@ -988,7 +1013,7 @@ function agentReviewHtml(L) {
     + pEsc(R.badge || '') + '</span></div>';
   h += (R.reviewers || []).map((v) => '<div class="arv' + (v.failed ? ' bad' : '') + '">'
     + '<b>' + pEsc(v.name) + '</b>' + (v.where ? ' <span class="achk">(' + pEsc(v.where) + ')</span>' : '')
-    + ' - ' + pEsc(R.state === 'reviewing' ? 'reading…' : (v.result || 'no answer'))
+    + ' - ' + pEsc(v.result || (R.state === 'reviewing' ? 'reading…' : 'no answer'))
     + (v.spend ? ' <span class="achk">· ' + pEsc(v.spend) + '</span>' : '') + '</div>').join('');
   if (R.note) h += '<div class="p-note">' + pEsc(R.note) + '</div>';
   if (R.state === 'reviewing') {
@@ -1212,9 +1237,9 @@ function reviewerCardHtml(x, where, secs) {
   const reving = x.state === 'reviewing', bad = x.state === 'error';
   /* v1.2.183: reviews of the main model's own edits also wait, and can be cut off by a close */
   const waiting = x.state === 'queued', gone = x.state === 'interrupted' || x.state === 'skipped';
-  const stTxt = x.state === 'partial' ? 'Partial' : x.state === 'cancelled' ? 'Cancelled' : reving ? 'Reviewing' : waiting ? 'Waiting' : x.state === 'interrupted' ? 'Interrupted'
+  const stTxt = x.state === 'cancelled' ? 'Cancelled' : reving ? 'Reviewing' : waiting ? 'Waiting' : x.state === 'interrupted' ? 'Interrupted'
     : x.state === 'skipped' ? 'Skipped' : (bad ? 'Failed' : 'Done');
-  const stCls = x.state === 'partial' ? 'wait' : x.state === 'cancelled' ? 'wait' : reving ? 'live' : waiting ? 'wait' : (bad || gone ? 'error' : 'ok');
+  const stCls = x.state === 'cancelled' ? 'wait' : reving ? 'live' : waiting ? 'wait' : (bad || gone ? 'error' : 'ok');
   const sum = x.summary || (reving ? 'Reading the changes\u2026' : '');
   const foot = [x.where ? where(x.where === "the consultant" ? 'consultant' : 'main') : '',
                 x.model || '', typeof x.dur === 'number' ? secs(x.dur) : '',
@@ -1433,7 +1458,7 @@ function renderPanelBody() {
   if (tab === "context") { body.innerHTML = renderContext(); return; }
   if (tab === "shell") {
     autoExpandLive();
-    keepScroll(body, ".sterm", panelShellSel ? panelShellSel.idx : "b" + panelBgSel, watchCard()+taskCard()+shellHtml());
+    keepScroll(body, ".sterm", panelShellSel ? panelShellSel.idx : "b" + panelBgSel, watchCard()+taskCard()+(S.release_check ? '<div class="p-note">'+pEsc(S.release_check)+'</div>' : '')+shellHtml());
     liveAttach();
     return;
   }
@@ -1546,6 +1571,19 @@ function initPanel() {
     }
   });
   $("panelBody").onclick = (e) => {
+    const move = e.target.closest?.("[data-move-live]");
+    if (move) {
+      const chat = S.current;
+      move.disabled = true;
+      call("panel_live_background", move.dataset.moveLive).then(r => {
+        if (chat !== S.current) return;
+        if (!r?.ok) {
+          move.disabled = false;
+          toast(r?.error || "Could not move this command.");
+        }
+      });
+      return;
+    }
     const page=e.target.closest?.("[data-activity-page]");
     if(page){
       const chat=S.current, ticket=++activityRequest;
@@ -1856,6 +1894,11 @@ function initPanelSash() {
     if (document.visibilityState === "hidden") flush();
   });
 }
+let noticeText = "", noticeEnds = 0;
+function showNotice() {
+  const text = S.busy && noticeText !== "Ready" && Date.now() < noticeEnds ? noticeText : "";
+  $("t-status").textContent = $("t-status").title = text || "";
+}
 function renderChrome() {
   $('flowBadge').textContent=S.workflow||'';
   window.productivityRefresh?.();
@@ -1900,15 +1943,14 @@ function renderChrome() {
     // (_set_served_by) and never displayed, which made that diagnosis impossible.
     (S.served_by ? "  \u2192  " + S.served_by : "");
   $("t-ver").textContent = "v" + (S.version || "");
-  // The activity line, verbatim from the app: "\U0001F916 Thinking\u2026 (step 3)",
-  // "\U0001F916 Subagent working...", "\u23F9 Stopping\u2026". The backend pushes it at 20 Hz via
-  // _chrome_state()['status']. Owner 2026-11-13: it shows ONLY while a turn is running - at rest
-  // the slot is empty (.pill:empty collapses it), because a lingering "MCP ..." read as stuck.
-  // _busy holds across every tool step (set at send, cleared only in _finish_turn_ui), so this
-  // cannot flicker blank mid-turn.
-  const stTxt = S.busy ? (S.status || "Working") : "";
-  $("t-status").textContent = stTxt;
-  $("t-status").title = stTxt;
+  // A short notice from the app, such as "MCP connected". Owner 2026-11-13: only while a turn is running, because a
+  // lingering one read as stuck. Who is working on what stands above the message box.
+  if (S.status !== noticeText) {
+    noticeText = S.status;
+    noticeEnds = Date.now() + 8000;
+    setTimeout(showNotice, 8000);
+  }
+  showNotice();
 
   $("thinking").value = S.thinking || "default";
   $("temp").value = S.temperature == null ? "" : String(S.temperature);
@@ -2024,13 +2066,27 @@ function renderChrome() {
   }
   $("stop").classList.toggle("hidden", !S.busy);
   const extraWork = !!S.workflow || (S.panel_bg || []).some(x=>x.running || x.state==="running")
-    || (S.panel_agents || []).some(agentActive) || (S.panel_agents || []).some(x=>/^reviewing/.test(x.review||""));
+    || (S.panel_agents || []).some(agentActive) || (S.panel_agents || []).some(x=>/^reviewing/.test(x.review||""))
+    || (S.live || []).some(r=>r.chat===S.current);                       // such as handoff notes, which no turn is running for
   $("stopAll").classList.toggle("hidden", !S.current || !(extraWork || (S.busy && (S.chats||[]).some(x=>x.id===S.current && x.running))));
   if(!S.busy)$("stop").textContent="Stop";
   $("stop").title="Stop this turn. Separate agents and background commands have their own Stop controls.";
-  $("send").classList.toggle("hidden", !!S.busy);
+  const activeShell = S.busy && (S.panel_live || []).find(x => x.state === "running" && x.move);
+  $("send").classList.toggle("hidden", !!S.busy && !activeShell);
+  $("send").closest(".composer-foot").style.flexWrap = activeShell ? "wrap" : "";
+  const box = $("text");
+  if (activeShell) {
+    if (!box.dataset.shellPlaceholder) box.dataset.shellPlaceholder = box.placeholder;
+    box.placeholder = activeShell.move === "always" ? "Send a message to keep chatting while the command runs…"
+      : activeShell.move === "ask" ? "Use Activity → Move to background to get a reply now…"
+      : activeShell.move === "full" ? "Waiting for a free background slot…" : "Moving to background…";
+  } else if (box.dataset.shellPlaceholder) {
+    box.placeholder = box.dataset.shellPlaceholder;
+    delete box.dataset.shellPlaceholder;
+  }
   renderChats();
   renderPanel();   // every chrome push repaints the inspector (SOW batch 3)
+  keepRecoveryCards(S.recovery);
   paintGroupBtn();
   deskStatus();paintTabs();
   window.refreshActivity?.();

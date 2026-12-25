@@ -61,6 +61,30 @@ def event(name, error=None, **metrics):
         log.info("%s %s",name,values)
 
 
+def failure(name, error, words="", **metrics):
+    """Why a message failed. `words` must be DeskPilot's own fixed text, never a server's or a user's."""
+    kind = "" if error is None else type(error).__name__
+    cause = str(getattr(error, "cause", "") or "")
+    kind += "(%s)" % cause if re.fullmatch(r"\w{1,60}", cause) else ""
+    status = getattr(error, "status_code", None)
+    if type(status) is int:
+        metrics["status"] = status
+    log.error("%s %s %s %s", name, kind, " ".join(f"{k}={v}" for k,v in metrics.items() if type(v) in (int,float)),
+              " ".join(str(words).split())[:200])
+
+
+def request(who, model, tries, seconds, characters, ending, error=None):
+    """One line for every request to a model. Only a fixed word for who asked and how it ended, numbers, the kind
+    of error and the model's name without its folders. Never text, file names or keys."""
+    name = re.sub(r"[^\w.:@+-]", "_", re.split(r"[\\/]", str(model or "").rstrip("\\/"))[-1])[:80]
+    status = getattr(error, "status_code", None)
+    kind = "" if error is None else " error=%s%s%s" % (
+        type(error).__name__, "(%s)" % error.cause if re.fullmatch(r"\w{1,60}", str(getattr(error, "cause", "") or "")) else "",
+        " status=%d" % status if type(status) is int else "")
+    log.info("model.request who=%s model=%s try=%d seconds=%.1f characters=%d ending=%s%s",
+             who, name, tries, seconds, characters, ending, kind)
+
+
 def history():
     for handler in log.handlers:
         if isinstance(handler, RotatingFileHandler):

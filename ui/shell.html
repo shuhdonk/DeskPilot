@@ -1274,6 +1274,10 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
   font-size:calc(var(--cfs) * 0.77); letter-spacing:.06em; text-transform:uppercase;
   color:var(--dim); font-weight:700}
 .transcript .turn.user .body{color:var(--text)}
+.transcript .pending-turn .body{white-space:pre-wrap}
+.transcript .pending-turn .queue-label{display:inline-block;margin-left:10px;padding:1px 8px;
+  border-radius:12px;background:color-mix(in srgb,var(--accent) 15%,transparent);
+  color:var(--text);text-transform:none;letter-spacing:normal;font-weight:600}
 .transcript .turn.user.review-turn{max-width:min(100%,780px);background:var(--surface);
  border-color:var(--border);border-radius:10px;padding:0}
 .review-report>summary{padding:8px 12px;cursor:pointer;color:var(--dim);font-size:max(12px,.92em);
@@ -1549,6 +1553,13 @@ body.slim #sash{display:none}
 .hub aside{background:var(--surface);border-right:1px solid var(--border);padding:14px 10px;overflow:auto}
 .hub section{padding:18px 22px;overflow:auto;min-width:0}
 .hub h2,.hub h3,.hub p{margin:0 0 10px;overflow-wrap:anywhere}
+.hub #destination{margin:6px 0 12px;padding:10px 14px;border:1px solid var(--border);border-radius:10px;background:var(--surface);font-size:13px;overflow-wrap:anywhere}
+.hub #destination:empty{display:none}
+.hub #destination .targetPath{font-size:13px;color:var(--text);margin:4px 0}
+.hub #destination .targetWarning{color:var(--text);border-left:3px solid var(--accent);padding-left:8px;margin:8px 0}
+.hub .targetMatch{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--border)}
+.hub .targetMatch span{overflow-wrap:anywhere;flex-basis:190px}
+.hub .targetMatch button{white-space:normal;overflow-wrap:anywhere;max-width:100%}
 .hub h2{font-size:21px}.hub h3{font-size:14px;margin-top:16px}
 .hub small,.hub p,.hub label,.hub time{font-size:12px;color:var(--dim)}
 .hub small{display:block;overflow-wrap:anywhere}
@@ -1898,6 +1909,7 @@ body.minimalist .shell.mini-stack .chatlist{min-height:0;overflow:visible}
       <div class="composer-inner">
         <div class="chips hidden" id="qchips"></div>
         <div class="chips hidden" id="editbar"></div>
+        <div id="sendingDraft" role="status" hidden style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim);padding:4px 0"></div>
         <button type="button" id="recoverDraft" class="p-btn hidden">Restore unsent draft</button>
         <div class="tools-off-bar hidden" id="toolsOffBar" role="status">
           <span>All tools are off, so the assistant can only talk.</span>
@@ -1920,7 +1932,7 @@ body.minimalist .shell.mini-stack .chatlist{min-height:0;overflow:visible}
               <button class="icon-action" id="tts" title="Read aloud" aria-label="Read aloud" aria-pressed="false">🔊</button>
               <div class="send-spacer"></div>
               <button class="stop hidden" id="stop" title="Stop the current turn">Stop</button>
-              <button class="stop hidden" id="stopAll" title="Stop this chat's turn, agents, reviews, workflow and background commands">Stop All</button>
+              <button class="stop hidden" id="stopAll" title="Stop this chat's turn, agents, reviews, handoff notes, workflow and background commands">Stop All</button>
               <button class="send" id="send">Send</button>
             </div>
           </div>
@@ -1977,6 +1989,10 @@ body.minimalist .shell.mini-stack .chatlist{min-height:0;overflow:visible}
         <label class="toggle" id="toolsOffWrap"
                title="Turn every tool off at once; unchecking restores each tool's previous permission">
           <input type="checkbox" id="toolsOffBox"><span>Tools off</span>
+        </label>
+        <label class="toggle" id="reviewsOffWrap"
+               title="No review agents until you untick it. Stops reviews that are running. Your review settings are kept, and Agents > Review last changes still works">
+          <input type="checkbox" id="reviewsOffBox"><span>Reviews off</span>
         </label>
         <div class="ctrl-spacer"></div>
         <button class="dtext" id="advanced" title="Thinking, temperature, Studio and prompt"></button>

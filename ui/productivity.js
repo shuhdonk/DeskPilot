@@ -238,8 +238,13 @@
   q.focus()
  }
  async function queue(args={}){
+  const previous=S.productivity?.waiting;
   const r=await apiDo('queue',args);if(!r)return;
-  if(S.productivity){S.productivity.waiting=r.rows.length;nav()}
+  if(cid!==S.current || (previous!==S.productivity?.waiting && r.rows.length!==S.productivity?.waiting)){
+   notice.textContent='Queue changed. Reopen to see current messages.';
+   return;
+  }
+  if(S.productivity)S.productivity.waiting=r.rows.length;
   title('Message queue','Pending follow-ups are delivered at the next step. Save each edit before reordering.');
   page.append(btn('Refresh',()=>queue()));
   if(!r.rows.length)block(page,'','p','No pending messages in this chat.');
@@ -252,6 +257,7 @@
    if(index+1<r.rows.length)bar.append(btn('Move down',()=>op('down')));
    bar.append(btn('Remove',()=>op('remove')))
   })
+  window.productivityRefresh()
  }
  function events(){
   title('Notifications');

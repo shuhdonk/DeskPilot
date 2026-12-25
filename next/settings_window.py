@@ -113,7 +113,7 @@ def load_settings(path: Path) -> Dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            return data
+            return app._carry_reviewers(data)
     except Exception:
         pass
     return dict(getattr(app, "DEFAULT_SETTINGS", {}))
@@ -299,7 +299,7 @@ def _fresh(api: Any) -> None:
             time.sleep(0.03)            # being replaced by the app at this very moment
             continue
         if isinstance(data, dict) and data:
-            api._settings = data
+            api._settings = app._carry_reviewers(data)
         return
 
 
@@ -756,7 +756,7 @@ class Api(EditClipboard):
         info = pl.settings_action("status", account)
         row = next((a for a in info.get("accounts", []) if a["id"] == account), None)
         if not row or not row["confirmed"] or not row["allowed"]:
-            return {"ok": False, "message": "Enable plan use in Connections first."}
+            return {"ok": False, "message": "Enable ChatGPT plan in Settings > Models first."}
         url = pl.PLAN + account
         try:
             pl._access(url, model)
@@ -786,13 +786,15 @@ class Api(EditClipboard):
         con = self._consultant_row()
         mode = "off"
         if app.consultant_ready(self._settings):
-            mode = next(("use:" + p["name"] for p in app._profiles(self._settings)
-                         if Api._consultant_from(Api._conn_row(p)) == con), "custom")
+            selected = app.consultant_connection(self._settings)
+            mode = 'use:' + selected if selected else 'custom'
         default = all(cur[k] == Api._conn_row(app.DEFAULT_SETTINGS)[k]
                       for k in ("server_url", "model_name", "api_key"))
         return {"ok": True, "connections": rows, "max": app.CONNECTION_PROFILES_MAX,
                 "current": dict(Api._conn_public(cur), saved_as=name, exact=exact,
                                 untouched=default),
+                "consultant_parameters": {slot:app.consultant_controls(self._settings,ep)
+                    for slot in ('consultant','consultant2') if (ep:=app.consultant_slot(self._settings,slot))},
                 "consultant2": self._settings.get("consultant2_profile",""),
                 "consultant": {"mode": mode, "server_url": con["server_url"],
                                "model": con["model"],
@@ -826,6 +828,36 @@ class Api(EditClipboard):
                         "message": "Fill in its server and model first."}
             self._adopt(row)
             return self._done("Now using %s" % name)
+
+    def _consultant_identity(self, old, new):
+        # Preserve a connection's initial identity even when it is not
+        # selected. Reserve a fresh identity for reuse of a vacated name.
+        # Freeze legacy resolution before changing the set of matches.
+        if 'expert_connection' not in self._settings and self._settings.get('expert_model'):
+            self._settings['expert_connection'] = app.consultant_connection(self._settings)
+        if old == new:
+            return
+        import uuid
+        ids = dict(self._settings.get('consultant_connection_ids') or {})
+        if old:
+            ids[new] = ids.get(old, old)
+            ids[old] = uuid.uuid4().hex + uuid.uuid4().hex
+            for key in ('expert_connection','consultant2_profile'):
+                if self._settings.get(key) == old:
+                    self._settings[key] = new
+        self._settings['consultant_connection_ids'] = ids
+
+    def _consultant_model(self, name, row, *, remember='', reset=False):
+        # A main-only switch must not become a consultant switch on reselect.
+        stable = (self._settings.get('consultant_connection_ids') or {}).get(name,name)
+        models = dict(self._settings.get('consultant_model_pins') or {})
+        if reset or remember:
+            if reset:
+                models.pop(stable,None)
+            else:
+                models[stable] = remember
+            self._settings['consultant_model_pins'] = models
+        return dict(row,model_name=models.get(stable,row['model_name']))
 
     def connection_save(self, old: str, values: Dict[str, Any], clear_key: bool = False,
                         from_current: bool = False) -> Dict[str, Any]:
@@ -873,20 +905,21 @@ class Api(EditClipboard):
                 return {"ok": False, "errors": errs}
             active = from_current or (idx is not None
                                       and self._active_name()[0] == rows[idx]["name"])
-            consults = was is not None and Api._consultant_from(was) == self._consultant_row()
+            consults = was is not None and app.consultant_connection(self._settings) == rows[idx]['name']
             row = dict(new, name=name,
                        kind="openrouter" if app.is_router_url(url) else "server")
+            self._consultant_identity(rows[idx]['name'] if idx is not None else '', name)
             if idx is None:
                 rows.append(row)
             else:
-                if self._settings.get("consultant2_profile") == rows[idx]["name"]:
-                    self._settings["consultant2_profile"] = name
                 rows[idx] = row
             self._settings["connection_profiles"] = rows
             if active:
                 self._adopt(Api._conn_row(row))
+            if was and (was['server_url'],was['model_name']) != (url,row['model_name']):
+                self._consultant_model(name,row,reset=True)
             if consults:
-                self._set_consultant(Api._consultant_from(Api._conn_row(row)))
+                self._set_consultant(Api._consultant_from(self._consultant_model(name,row)))
             return self._done("Saved %s" % name, name=name)
 
     def connection_duplicate(self, name: str) -> Dict[str, Any]:
@@ -902,6 +935,7 @@ class Api(EditClipboard):
             while not new or new.lower() in taken:
                 new = name[:50] + (" copy" if n == 1 else " copy %d" % n)
                 n += 1
+            self._consultant_identity('',new)
             rows.insert(rows.index(src) + 1, dict(src, name=new))
             self._settings["connection_profiles"] = rows
             return self._done("Copied to %s" % new, name=new)
@@ -911,8 +945,12 @@ class Api(EditClipboard):
             _fresh(self)
             if self._active_name()[0] == name:
                 return {"ok": False, "message": "That one is in use. Switch to another first."}
+            if not any(r['name']==name for r in app._profiles(self._settings)):
+                return dict(ok=False,message='Connection no longer exists.')
             if self._settings.get("consultant2_profile") == name:
                 self._settings["consultant2_profile"] = ""
+            import uuid
+            self._consultant_identity(name,uuid.uuid4().hex + uuid.uuid4().hex)
             self._settings = app.profile_delete(self._settings, name)
             return self._done("Deleted %s" % name)
 
@@ -956,6 +994,12 @@ class Api(EditClipboard):
             rows = app._profiles(self._settings)
             for r in rows:
                 if name and r["name"] == name:
+                    self._consultant_identity(name, name)
+                    # A main-only change must not retarget the consultant.
+                    # Retain its endpoint and stable per-model identity.
+                    if self._settings.get('expert_connection')==name:
+                        previous=self._settings.get('expert_model') or self._consultant_model(name,r)['model_name']
+                        self._consultant_model(name,r,remember=previous)
                     r["model_name"] = model
             self._settings["connection_profiles"] = rows
             self._adopt(dict(cur, model_name=model))
@@ -968,6 +1012,39 @@ class Api(EditClipboard):
         self._settings["expert_model"] = row["model"]
         self._model_entries = []
         self._normalize_models(self._settings)
+
+    def consultant_parameters(self, slot, identity, action, values):
+        with self._lock:
+            _fresh(self)
+            ep=app.consultant_slot(self._settings,slot)
+            spec=app.consultant_controls(self._settings,ep) if ep else None
+            if not spec or spec['id']!=identity or action not in ('save','reset','verify'):
+                return dict(ok=False,message='Consultant changed. Reopen this page.')
+            try:
+                clean=app.consultant_validate(spec,{} if action=='reset' else values)
+            except ValueError as exc:
+                return dict(ok=False,message=str(exc))
+            if action!='verify':
+                profiles=dict(self._settings.get('consultant_profiles') or {})
+                if clean:
+                    profiles[identity]=clean
+                else:
+                    profiles.pop(identity,None)
+                self._settings['consultant_profiles']=profiles
+                return self._done('Consultant settings saved.' if clean else 'Overrides removed.')
+            if not clean or not spec['supported']:
+                return dict(ok=False,message='Choose supported overrides to verify.')
+            kw=dict(model=ep['model'],messages=[dict(role='user',content='Reply OK.')],max_tokens=app.EXPERT_MAX_TOKENS)
+            if ep.get('provider'):
+                kw['extra_body']=dict(provider=ep['provider'])
+            effective=app.consultant_apply(self._settings,ep,kw,draft=clean)
+        try:
+            client=app._openai_class()(base_url=ep['url'],api_key=ep['key'],timeout=30,max_retries=0)
+            with client:
+                client.chat.completions.create(**kw)
+            return dict(ok=True,message='Accepted (not proof of effect): '+effective)
+        except Exception as exc:
+            return dict(ok=False,message='Verification failed ('+type(exc).__name__+'): '+effective)
 
     def consultant2_set(self, name: str) -> Dict[str, Any]:
         with self._lock:
@@ -999,7 +1076,8 @@ class Api(EditClipboard):
                     return {"ok": False, "message": "That connection needs a server and a model."}
                 if not app.helper_allowed(self._settings,row["server_url"]):
                     return {"ok":False,"message":"Direct OpenAI API billing is disabled with ChatGPT."}
-                self._set_consultant(Api._consultant_from(row))
+                self._settings["expert_connection"]=mode[4:]
+                self._set_consultant(Api._consultant_from(self._consultant_model(mode[4:],row)))
                 return self._done("Consultant: %s" % mode[4:])
             old = self._consultant_row()
             url, model = (str(values.get(k) or "").strip() for k in ("server_url", "model"))
@@ -1016,6 +1094,7 @@ class Api(EditClipboard):
                 errs["api_key"] = e
             if errs:
                 return {"ok": False, "errors": errs}
+            self._settings['expert_connection'] = ''
             self._set_consultant({"server_url": url, "api_key": key or "sk-local",
                                   "model": model})
             return self._done("Consultant saved")
@@ -1259,6 +1338,11 @@ class Api(EditClipboard):
     # ---- v1.2.147: the Team panel -------------------------------------------------------
     # What app.agent_team() reads when the assistant hires. One member is saved at a time, as its
     # fields change; only members with something filled in are stored.
+    def claude_status(self) -> Dict[str, Any]:
+        """Can Claude Code be used here? It starts the program, so the page asks once, when it shows the line."""
+        ok, text = app.claude_code.status(app._child_env())
+        return {"ok": ok, "text": text}
+
     def team_list(self) -> Dict[str, Any]:
         _fresh(self)
         eps = app.endpoint_names(self._settings)
@@ -1274,6 +1358,7 @@ class Api(EditClipboard):
                 if app.consultant_ready(self._settings) else "",
                 "consultant2": (app.consultant_slot(self._settings,"consultant2") or {}).get("model",""),
                 "role_max": app.AGENT_ROLE_MAX, "instr_max": app.AGENT_INSTR_MAX,
+                "tester_choices": app.tester_choices(self._settings),
                 "reviews_on": on, "review_note": note,
                 "reviewers": [{"name": r["name"], "model": r["model"], "where": r["where"]}
                               for r in revs]}
@@ -1583,7 +1668,9 @@ class Api(EditClipboard):
                 if not isinstance(raw, dict) or raw.get("format") != "DeskPilot-preferences-1":
                     raise ValueError("Choose an exported DeskPilot preferences file.")
                 values = raw.get("values")
-                if not isinstance(values, dict) or not values or set(values) - keys:
+                if isinstance(values, dict):
+                    values = app._carry_reviewers(values)      # a file from before 1.4.0
+                if not isinstance(values, dict) or not values or set(values) - keys - {"reviewer_1", "reviewer_2"}:
                     raise ValueError("This file includes unsupported settings or contains no preferences.")
             checked = {}
             for k, v in values.items():

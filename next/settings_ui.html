@@ -59,6 +59,41 @@
   details.group > summary { cursor: pointer; padding: 9px 2px; font-weight: 600; font-size: 14px; }
   details.group > summary span { font-weight: 400; font-size: 12px; color: var(--text-mute); margin-left: 6px; }
 
+#plan-panel:empty { border:0; padding:0 !important; }
+  .model-links { display:flex; gap:6px; flex-wrap:wrap; margin:0 0 18px; }
+  .model-links button { border:1px solid var(--border); background:var(--bg-card); color:var(--text-dim);
+    padding:6px 11px; border-radius:7px; cursor:pointer; font-weight:500; }
+  .model-links button:hover { color:var(--text); background:#273650; }
+  .model-panel { margin:0 12px 12px; min-width:0; overflow-wrap:anywhere; }
+  .model-panel > summary, details#g-modeladv > summary { list-style:none; display:flex; flex-wrap:wrap;
+    gap:6px; align-items:center; color:#b6d4ff; background:#202e45; cursor:pointer;
+    border:1px solid #354c70; border-radius:8px; padding:10px 12px; font-size:13px; font-weight:600; }
+  .model-panel > summary:hover, details#g-modeladv > summary:hover { background:#263956; }
+  .model-panel > summary::before, #g-modeladv > summary::before { content:""; width:6px; height:6px;
+    border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(-45deg); margin-right:6px; }
+  .model-panel[open] > summary::before, #g-modeladv[open] > summary::before { transform:rotate(45deg); }
+  .model-panel summary small, #g-modeladv summary .model-scope { font-size:12px; font-weight:400;
+    margin-left:auto; color:#c2d4ed; }
+  .model-panel .model-id, #g-modeladv .model-id { font-weight:400; color:var(--text);
+    min-width:0; flex:1 1 170px; margin:0 6px; overflow-wrap:anywhere; }
+  .model-panel .help, #g-modeladv > .help { margin:10px 2px; color:var(--text-dim); }
+  .model-panel output { display:block; color:#b6d4ff; }
+  .model-panel label { color:var(--text-dim); font-size:12px; }
+  .model-panel input,.model-panel select { margin-top:4px; border-radius:6px; padding:7px 8px;
+    border:1px solid #404b60; background:var(--bg-input);color:var(--text);font-size:13px; }
+  .model-panel :disabled { opacity:.6; }
+  #g-consultant .line { flex-wrap:wrap; }
+  #g-consultant .line .body { flex:1 1 180px; }
+  #g-consultant .line select { min-width:0; max-width:100%; }
+  #g-connections .now .grow { min-width:0; }
+  #g-modeladv { margin:12px 0 16px; }
+  @media(max-width:650px) {
+    #content { padding:14px; }
+    .model-panel .model-id, #g-modeladv .model-id { flex-basis:100%;margin:0; }
+    #g-connections .conn, #g-subagents .line { flex-wrap:wrap; }
+    #g-connections .conn .body, #g-subagents .line .body { flex-basis:100%; }
+  }
+
   /* one setting = one row */
   .field { padding: 11px 14px; }
   .field + .field, .line + .line, .line + .field, .field + .line, .form { border-top: 1px solid var(--border-soft); }
@@ -430,13 +465,16 @@ async function saveFields() {
     if (state.values[k] === sent[k]) state.values[k] = now;   /* not typed over meanwhile */
     state.saved[k] = now;
   }
-  afterFieldSave(keys);
+  await afterFieldSave(keys);
   return true;
 }
-function afterFieldSave(keys) {
+async function afterFieldSave(keys) {
   if (keys.some(k => k === "skills_dir" || k === "file_workspace")) state.skills = null;
   if (keys.some(k => k.startsWith("agent_review"))) state.team = null;
-  if (keys.some(k => FIELD[k].type === "sampler")) state.conns = null;
+  if (keys.some(k => FIELD[k].type === "sampler")) {
+    // Refresh provider warnings without replacing the connection list with a short loading screen.
+    try { await loadConns(); } catch(e) { state.conns=null; }
+  }
 }
 
 let savingAll = false;
@@ -544,9 +582,12 @@ function goTo(page, group) {
   if (group) state.open["g-" + group] = true;
   render();
   content.scrollTop = 0;
-  const show = () => { const g = group && el("g-" + group); if (g) g.scrollIntoView(); };
+  const show = () => { const g = group && el("g-" + group); if(g && state.active===page && !state.filter){
+    if(g.tagName==="DETAILS")g.open=true;
+    g.scrollIntoView();
+  }};
   show();
-  if (group) setTimeout(show, 350);          /* the panels above it may still be loading */
+  if(group && !el("g-"+group))setTimeout(show,350);
 }
 
 /* ── one setting ──────────────────────────────────────────── */
@@ -618,6 +659,19 @@ function fieldEl(f) {
     fc.appendChild(typed(menu));
     if(menu.selectedIndex<0)menu.value=f.default;
     menu.onchange=menu.oninput;
+    if(f.key.startsWith('adversarial_')) {
+      fc.style.minWidth='0'; menu.style.width='min(190px, 100%)';
+      const choices=state.team?.tester_choices || {};
+      if(f.key==='adversarial_model') {
+        for(const o of menu.options) o.textContent+=' · '+(choices[o.value]?.model || 'unavailable');
+        menu.onchange=()=>{menu.oninput();state.values.adversarial_effort='default';render();};
+      }
+      if(f.key==='adversarial_effort') {
+        const allowed=choices[state.values.adversarial_model]?.efforts || [];
+        for(const o of menu.options)o.disabled=o.value!=='default'&&!allowed.includes(o.value);
+        menu.disabled=!allowed.length && menu.value==='default';
+      }
+    }
   } else if (f.type === "path") {
     const row = document.createElement("div");
     row.className = "path-row";
@@ -741,21 +795,67 @@ const PANELS = {
   "endpoints": (h) => renderEndpointsPanel(h),
   "team": (h) => renderTeamPanel(h),
   "reviewers": (h) => renderReviewersPanel(h),
+  "claude": (h) => renderClaudePanel(h),
   "prompt": (h) => renderPromptPanel(h),
   "skills": (h) => renderSkillsPanel(h),
   "mcp": (h) => renderMcpPanel(h),
 };
 
+// Capture the actual DOM before rebuilding. A toggle event may still be queued.
+function rememberView() {
+  const edge=content.getBoundingClientRect().top;
+  const panels=new Map(), edits=new Map();
+  for(const node of content.querySelectorAll('details:not(.menu)')){
+    const key=node.id||node.dataset.panel;
+    if(key)panels.set(key,node.open);
+    if(node.dataset.profile)edits.set(node.id,{
+      id:node.dataset.profile, values:[...node.querySelectorAll('[name]')].map(e=>[e.name,e.value]),
+      message:node.querySelector('output').textContent
+    });
+  }
+  const candidates=content.querySelectorAll('.field[data-key],details[id],.group[id],.conn[data-conn]');
+  let anchor=null;
+  for(const node of candidates){
+    const rect=node.getBoundingClientRect();
+    if(rect.height && rect.top>=edge-1 && rect.top<edge+content.clientHeight){
+      anchor={id:node.id,key:node.dataset.key,conn:node.dataset.conn,y:rect.top};
+      break;
+    }
+  }
+  const top=content.scrollTop, navTop=el('navlist')?.scrollTop;
+  return ()=>{
+    for(const node of content.querySelectorAll('details:not(.menu)')){
+      const key=node.id||node.dataset.panel;
+      if(panels.has(key) && !node.querySelector('.field-error'))node.open=panels.get(key);
+      const saved=edits.get(node.id);
+      if(saved && saved.id===node.dataset.profile){
+        for(const [name,value] of saved.values)node.querySelector('[name="'+name+'"]').value=value;
+        node.querySelector('output').textContent=saved.message;
+      }
+    }
+    if(navTop)el('navlist').scrollTop=navTop;
+    content.scrollTop=top;
+    if(anchor && top>0){
+      const node=anchor.id?el(anchor.id):[...content.querySelectorAll('.field[data-key],.conn[data-conn]')]
+        .find(n=>anchor.key?n.dataset.key===anchor.key:n.dataset.conn===anchor.conn);
+      if(node?.getBoundingClientRect().height)content.scrollTop+=node.getBoundingClientRect().top-anchor.y;
+    }
+  };
+}
+
 let drawn = "";
 function render() {
-  const now = state.filter ? "?" + state.filter : state.active, top = drawn === now ? content.scrollTop : 0;
+  const now = (basic?"basic/":"advanced/")+(state.filter ? "?" + state.filter : state.active);
+  const restore=drawn===now?rememberView():null;
+  const planHeight=restore && el("plan-panel")?.offsetHeight;
   drawn = now;
   renderNav();
   content.innerHTML = "";
   if (state.filter) renderSearch();
   else renderPage(state.sections.find(s => s.id === state.active));
-  content.scrollTop = top;
+  if(planHeight && el("plan-panel"))el("plan-panel").style.minHeight=planHeight+"px";
   touch();
+  if(restore)restore();else content.scrollTop=0;
 }
 
 const preferenceTips=[
@@ -777,6 +877,23 @@ function showTips(tips){
 }
 function renderPage(sec) {
   content.insertAdjacentHTML("beforeend", `<div class="sec-head"><h1>${escapeHtml(sec.title)}</h1><p>${escapeHtml(sec.subtitle)}</p></div>`);
+  if(sec.id==="models"){
+    const links=document.createElement("div");
+    links.className="model-links";
+    for(const [key,label] of [["modeladv","Main chat"],["connections","Connections"],["consultant","Consultants"],
+                              ["subagents","Agent models"],["execution","Limits"],["studiomodel","Studio"]]){
+      const jump=document.createElement("button");
+      jump.textContent=label;
+      jump.onclick=()=>{
+        const target=key==="connections"?el("connections-title"):el("g-"+key);
+        if(!target)return goTo("models",key);
+        if(target.tagName==="DETAILS")target.open=true;
+        target.scrollIntoView({block:"start"});
+      };
+      links.append(jump);
+    }
+    content.append(links);
+  }
   for (const g of sec.groups) {
     const id = "g-" + g.id;
     if(basic && (g.advanced||["consultant","subagents","mcp","mainreview","review"].includes(g.id))
@@ -790,26 +907,42 @@ function renderPage(sec) {
     box.id = id;
     if (g.advanced) {
       box.innerHTML = `<summary>${escapeHtml(g.title)}<span>${escapeHtml(g.note || "")}</span></summary>`;
+      if(g.id==="modeladv"){
+        const current=state.conns?.current, model=current?.model_name || "No model selected";
+        const plan=shortUrl(current?.server_url)==="ChatGPT plan";
+        box.innerHTML=`<summary>Main chat sampling<span class="model-id">${escapeHtml(model)}</span><span class="model-scope">Shared defaults</span></summary>
+          <p class="help">These defaults apply across main chat connections. Set temperature and thinking in each chat.
+          ${plan?"Your active ChatGPT plan uses provider sampling defaults.":"The active provider may ignore unsupported values."}</p>`;
+      }
       box.open = !!state.open[id];
-      box.addEventListener("toggle", () => { state.open[id] = box.open; });
+      box.addEventListener("toggle", () => { if(box.isConnected)state.open[id] = box.open; });
     } else if (g.title) {
       box.innerHTML = `<div class="group-head"><div class="grow"><h2>${escapeHtml(g.title)}</h2>${g.help ? `<p>${escapeHtml(g.help)}</p>` : ""}</div></div>`;
     }
-    content.appendChild(box);
+    const main=g.id==="modeladv" && el("g-connections")?.querySelector(".now");
+    if(main)main.after(box);else content.appendChild(box);
     const rows = g.keys.map(k => FIELD[k]).filter(f => !f.panel);
     const card = document.createElement("div");
     card.className = "card";
     rows.forEach(f => card.appendChild(fieldEl(f)));
-    if (g.kind && g.kind !== "reviewers") {
+    const inside = g.kind === "reviewers" || g.kind === "claude";     /* its line sits inside the card */
+    if (g.kind && !inside) {
       const host = document.createElement("div");
       if (rows.length) host.style.marginBottom = "10px";
       box.appendChild(host);
       PANELS[g.kind](host);
     }
     if (rows.length) box.appendChild(card);
-    if (g.kind === "reviewers") PANELS[g.kind](card);      /* its line sits inside the card */
+    if (inside) PANELS[g.kind](card);
   }
   if(sec.id==="general")showTips(preferenceTips);
+  if(sec.id==='agents') {
+    const card=content.querySelector('[data-key="adversarial_enabled"]')?.parentElement;
+    if(card){const b=document.createElement('button');b.className='btn';b.textContent='Reset test settings';
+      b.onclick=async()=>{const defaults=Object.fromEntries(Object.keys(FIELD).filter(k=>k.startsWith('adversarial_')).map(k=>[k,FIELD[k].default]));
+        const res=await api().save(defaults);if(!res.ok)return setStatus('Reset failed','bad');
+        Object.assign(state.values,defaults);Object.assign(state.saved,defaults);render();};card.appendChild(b);}
+  }
 }
 
 /* ── search: settings, plus everything that lives in a panel ─ */
@@ -1090,7 +1223,7 @@ async function planPanel(box,action="status",account=planSelection,model=""){
       html+='<div class="desc">Use your included ChatGPT allowance across DeskPilot. No API key or automatic provider fallback.</div>';
       html+=row(btn("Continue with ChatGPT","login",true)+btn("Manage usage","usage"));
     }else{
-      html+='<div class="desc">'+(a.allowed?(a.confirmed?"Enabled · no API fallback":"Paused"):"Plan permission missing. Authorize plan use when signing in.")+'</div>';
+      html+='<div class="desc">'+(a.allowed?(a.confirmed?"Enabled · no API fallback":"Paused"+(a.why?": "+escapeHtml(a.why):"")):"Plan permission missing. Authorize plan use when signing in.")+'</div>';
       html+=row(btn("Manage usage","usage")+btn("Sign out","logout")+(!a.confirmed?btn("Continue with ChatGPT","login"):""));
       if(a.allowed){
         if(a.limited)html+='<div role="alert" class="help"><strong>ChatGPT reported a usage limit.</strong> This connection is paused. Check the app and account limits before resuming.</div>';
@@ -1143,19 +1276,20 @@ async function renderConnectionsPanel(host) {
   const { connections, current: cur, warnings, max } = state.conns;
   const d = state.drafts.conn;
   host.innerHTML = `
-    <div class="now"><div class="grow"><div class="help">In use now</div>
+    <div class="now"><div class="grow"><div class="help">Main chat · In use now</div>
       <div class="name" id="now-name">${escapeHtml(cur.saved_as || cur.model_name || "No model chosen")}</div>
       <div class="desc" id="now-model">${escapeHtml(cur.saved_as ? cur.model_name + " · " : "")}${escapeHtml(shortUrl(cur.server_url))}</div>
       <div class="state" id="conn-state" role="status"></div></div>
       <button class="btn" id="conn-test">Test</button></div>
     ${(warnings || []).length ? `<div class="notice"><strong>Sampling values that can scramble replies on OpenRouter</strong>${warnings.map(w => `<div>${escapeHtml(w)}</div>`).join("")}</div>` : ""}
     <div class="card" id="plan-panel" style="padding:14px;margin:12px 0" aria-live="polite"></div>
-    <div class="group-head"><div class="grow"><h2>Your connections</h2></div>
+    <div class="group-head"><div class="grow"><h2 id="connections-title">Your connections</h2></div>
       ${connections.length > 8 ? `<div><input id="conn-filter" type="text" placeholder="Filter" aria-label="Filter connections"></div>` : ""}
       <button class="btn" id="conn-add">Add connection</button></div>
     <div class="card" id="conn-list"></div>`;
   paintTest();
-  planPanel(host.querySelector("#plan-panel"));
+  const planBox=host.querySelector("#plan-panel");
+  planPanel(planBox).finally(()=>{planBox.style.minHeight="";});
   const list = host.querySelector("#conn-list");
   if (!cur.saved_as) {
     const line = document.createElement("div");
@@ -1252,7 +1386,78 @@ function renderConsultantPanel(host) {
     <div class="desc">${selected?escapeHtml(selected.model_name+" / "+shortUrl(selected.server_url)):"Off"}</div></div>
     <select id="consult2-pick" aria-label="Second consultant model" style="max-width:240px"><option value="">Off</option>
     ${choices.map(x=>`<option value="${escapeHtml(x.name)}" ${x.name===second?"selected":""}>${escapeHtml(x.name)}</option>`).join("")}</select>
-    </div></div><div class="help" style="margin:8px 2px">Choose saved connections for advice or delegated work. Your main model can work directly or supervise either or both helpers. Consultant 1 also joins automatic reviews when enabled in Agents. Each helper receives its assigned context and uses its own provider billing. Tool permissions still apply.</div>`);
+    </div></div><div class="help" style="margin:8px 2px">Either one can also review changes. Choose the reviewers in Agents. Each consultant receives its assigned context and uses its own provider billing. Tool permissions still apply.</div>`);
+  for(const [index,slot] of ['consultant','consultant2'].entries()){
+    const spec=state.conns.consultant_parameters?.[slot];
+    if(!spec || (!index && d))continue;
+    const card=host.children[index], panel=document.createElement('details');
+    card.querySelector('.line').style.flexWrap='wrap';
+    panel.className="model-panel";
+    panel.id=slot+"-parameters";
+    panel.dataset.profile=spec.id;
+    const count=Object.keys(spec.values).length;
+    panel.innerHTML=`<summary>Consultant ${index+1} settings<span class="model-id">${escapeHtml(spec.model)}</span><small>${count?count+" override"+(count===1?"":"s"):"Defaults"}</small></summary>
+      <p class="help">Thinking and sampling for this model on this connection. Leave fields blank to use defaults.
+      Output 0 uses the role limit. Recovery can override thinking. Local server support varies.</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(176px,100%),1fr));gap:10px"></div>
+      <p style="display:flex;flex-wrap:wrap;gap:6px"><button class="btn primary">Save overrides</button><button class="btn">Verify parameters</button><button class="btn">Reset</button></p><output aria-live="polite"></output>`;
+    if(state.conns.consultant_parameters.consultant?.id===state.conns.consultant_parameters.consultant2?.id)
+      panel.querySelector(".help").textContent="Both consultants use this profile. Saving changes affects both. "+panel.querySelector(".help").textContent;
+    const fields={};
+    for(const [key,title] of Object.entries({thinking:'Thinking',reasoning_effort:'Reasoning effort',thinking_budget:'Thinking budget',temperature:'Temperature',top_k:'Top K',top_p:'Top P',min_p:'Min P',repetition_penalty:'Repetition penalty',presence_penalty:'Presence penalty',frequency_penalty:'Frequency penalty',seed:'Seed',max_tokens:'Maximum output tokens'})){
+      const label=document.createElement('label'), opts=key==='thinking'?['on','off']:key==='reasoning_effort'?spec.efforts:null;
+      const el=fields[key]=document.createElement(opts?'select':'input');
+      el.name=key; el.style.cssText='display:block;width:100%;min-width:0;max-width:100%';
+      el.disabled=!spec.supported.includes(key);
+      if(opts){el.add(new Option('Default',''));for(const o of opts)el.add(new Option(o,o));}
+      else {el.type='number';el.placeholder='Default';const r=spec.ranges[key];if(r){el.min=r[0];el.max=r[1];el.step=r[2]?'1':'any';}}
+      el.value=spec.values[key]??'';
+      label.textContent=title+(el.disabled?' (unsupported)':'');label.append(el);panel.querySelector('div').append(label);
+    }
+    const output=panel.querySelector('output');
+    panel.querySelectorAll('button').forEach((button,i)=>button.onclick=async()=>{
+      const values={};
+      for(const [k,e] of Object.entries(fields))if(!e.disabled){if(i!==2&&!e.reportValidity())return;values[k]=e.value;}
+      if(i===1&&await ask('Verify parameters?', 'Send one request to the consultant. Provider charges may apply.',[{id:'yes',label:'Verify'},{id:'',label:'Cancel'}])!=='yes')return;
+      const send=()=>api().consultant_parameters(slot,spec.id,['save','verify','reset'][i],values);
+      const controls=[...panel.querySelectorAll("button")];
+      const started=Object.fromEntries(Object.entries(fields).map(([k,e])=>[k,e.value]));
+      controls.forEach(b=>b.disabled=true);
+      try{
+        const result=await send();
+        if(i!==1 && result.ok){
+          // Update matching cards in place, including a second slot sharing the same profile.
+          const fresh=result.consultant_parameters?.[slot];
+          if(!fresh || fresh.id!==spec.id)return;
+          state.team=null;
+          for(const node of content.querySelectorAll(".model-panel")){
+            if(node.dataset.profile!==spec.id)continue;
+            const saved=fresh.values;
+            const n=Object.keys(saved).length;
+            node.querySelector("small").textContent=n?n+" override"+(n===1?"":"s"):"Defaults";
+            let unsaved=false;
+            for(const field of node.querySelectorAll("[name]")){
+              const old=node.id===panel.id?started[field.name]:String(spec.values[field.name]??"");
+              if(field.value===old)field.value=saved[field.name]??"";
+              else if(field.value!==String(saved[field.name]??""))unsaved=true;
+            }
+            node.querySelector("output").textContent=unsaved?"Saved profile. Newer edits here are unsaved.":result.message;
+          }
+          for(const current of Object.values(state.conns.consultant_parameters)){
+            if(current?.id===spec.id)current.values=fresh.values;
+          }
+        }
+        if(i===1 || !result.ok)output.textContent=result.message || (result.ok?"Verified":"Could not save");
+        if(i!==1)setStatus(output.textContent,result.ok?"ok":"bad");
+      }
+      catch(e){output.textContent='Could not reach the app.';}finally{controls.forEach(b=>b.disabled=false);}
+    });
+    panel.oninput=()=>{
+      output.textContent=Object.entries(fields).some(([key,e])=>e.value!==String(spec.values[key]??""))
+        ?"Unsaved changes. Use Save overrides for this consultant.":"";
+    };
+    card.append(panel);
+  }
   host.querySelector("#consult2-pick").onchange=async e=>{
     const name=e.target.value;
     if(!(await connAction(()=>api().consultant2_set(name))).ok)render();
@@ -1357,6 +1562,7 @@ async function renderTeamPanel(host) {
   if (!state.team) {
     host.innerHTML = `<div class="card"><div class="empty">Loading the team…</div></div>`;
     try { await loadTeam(); } catch (e) { host.innerHTML = `<div class="card"><div class="empty">${escapeHtml(e.message || e)}</div></div>`; return; }
+    if(state.active==="agents" && !state.filter){render();return;}
     paintReviewers();
   }
   const data = state.team, eps = data.endpoints || [];
@@ -1416,6 +1622,12 @@ async function renderTeamPanel(host) {
 function renderReviewersPanel(card) {
   card.insertAdjacentHTML("beforeend", `<div class="line" id="team-reviewers"></div>`);
   paintReviewers();
+}
+async function renderClaudePanel(card) {
+  card.insertAdjacentHTML("beforeend", `<div class="line"><div class="body"><div class="desc" id="claude-status">Looking for Claude Code…</div></div></div>`);
+  const line = card.querySelector("#claude-status");
+  try { line.textContent = (await api().claude_status()).text; }
+  catch (e) { line.textContent = "DeskPilot could not check Claude Code."; }
 }
 function paintReviewers() {
   const box = el("team-reviewers"), t = state.team;
@@ -1499,7 +1711,7 @@ async function renderSkillsPanel(host) {
   panel.appendChild(list);
   panel.insertAdjacentHTML("beforeend", `<div class="hint" style="margin:8px 2px 4px">A new skill stays off, and none of
     its code runs, until you switch it on.</div>
-    <details class="hint" style="margin:0 2px"><summary>Folders scanned (${state.skillsFolders.length})</summary>${state.skillsFolders.map(f => `<div>${escapeHtml(f)}</div>`).join("")}</details>`);
+    <details class="hint" data-panel="skills-folders" style="margin:0 2px"><summary>Folders scanned (${state.skillsFolders.length})</summary>${state.skillsFolders.map(f => `<div>${escapeHtml(f)}</div>`).join("")}</details>`);
 
   const drawList = () => {
     const q = (el("skill-filter").value || "").toLowerCase();

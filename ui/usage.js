@@ -147,7 +147,7 @@ btn.onclick=()=>{
     if(s.tools>mixSum*.15)tips.push("Tool definitions repeat on each step. Disable unused tool groups or MCP servers for this task.");
   }
   const reviews=data.roles.filter(r=>r.source==="ChatGPT plan"&&r.role.endsWith("review")).reduce((a,r)=>a+total(r),0);
-  if(reviews)tips.push(fmt(reviews)+" reported ChatGPT tokens went to reviews. In Settings → Agents → Reviews, enable Skip duplicate ChatGPT reviews to use Consultant 1 alone when both would review.");
+  if(reviews)tips.push(fmt(reviews)+" reported ChatGPT tokens went to reviews. In Settings → Agents → Reviews, choose reviewers that are not on ChatGPT to spend fewer.");
   if(s.auto)tips.push(fmt(s.wakes||0)+" recorded auto-wake starts. "+fmt(s.auto)+" responses on automatic turns ("+fmt(s.auto_tokens)+" reported tokens)."+(s.legacy_auto?" "+fmt(s.legacy_auto)+" older responses lack turn markers.":""));
   if(s.mid_updates)tips.push(fmt(s.mid_updates)+" responses received team updates during an existing turn. These updates did not start another turn.");
   if(data.roles.some(r=>r.role==="Chat title"&&r.source==="ChatGPT plan"))tips.push("Enable Skip ChatGPT title requests in Agents → Reviews to use the opening message as the title.");

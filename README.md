@@ -16,7 +16,10 @@
 - **Agent teams** — Assign tasks to named agents, select models by role and run independent jobs in parallel.
 - **Live supervision** — Follow transcripts and tool calls, answer questions, send follow-ups and stop individual agents.
 - **Change review** — Inspect diffs from separate working copies, check for conflicts and apply selected files.
-- **Automatic reviews** — Review the main assistant’s edits, add a second reviewer and limit review rounds.
+- **Automatic reviews** — Up to two reviewers check project changes. Pick each one from your main model, Consultant 1, Consultant 2 or Claude Code, and limit the review rounds.
+- **Findings in full** — Reviewers fill in a short form. Your main model gets every finding in the reviewer’s own words, along with anything the reviewer could not check.
+- **Reviews off** — Turn reviews off with one checkbox. Small standalone scripts do not start a review.
+- **Live status** — One line shows which model is working, on what and for how long. After Stop, no model or reviewer starts until you send a message.
 - **Manual reviews** — Rerun the latest captured edits in the current chat session, even after the automatic limit.
 
 ## Workflows
@@ -57,6 +60,7 @@
 ## Models and context
 
 - **ChatGPT plan** - Sign in from Connections to use a supported ChatGPT plan. Check your plan limits before starting a large task.
+- **Claude Code** - Use an installed and signed-in Claude Code as a reviewer or adviser. It counts toward your own Claude plan, and DeskPilot never handles that sign-in.
 - **Usage** - Compare requests by model and role, inspect reported cache reads and run a cache test.
 - **Connections** — Switch between OpenAI-compatible servers such as llama.cpp, Ollama, LM Studio, vLLM and hosted providers. DeskPilot requires a model endpoint.
 - **Model Lab** — Compare responses side by side, run benchmarks, rate models and inspect capabilities, speed and usage.

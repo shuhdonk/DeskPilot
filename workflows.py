@@ -141,6 +141,7 @@ class Manager:
                 else:
                     run.steps[i-1]["partial"]=prev.get("report","")
             run.run.update(recovered_from=old["id"],from_ai=old.get("from_ai",False),cid=cid)
+            run.asked=time.time()
             self.active[cid]=run
             run.persist()
         elif action in ("save","delete"):
@@ -161,11 +162,13 @@ class Manager:
                 for s in current.steps:
                     if s["state"]=="Paused":
                         s.update(state="Queued",approved=True)
+                current.asked=time.time()
         elif action=="start":
             if current or (w._busy and not from_ai):
                 raise ValueError("Wait for the current turn or workflow to finish.")
             run=Run(w,cid,project,d)
             run.run.update(from_ai=from_ai,cid=cid)
+            run.asked=0.0 if from_ai else time.time()
             self.active[cid]=run
             run.persist()
         elif action!="get":
@@ -212,6 +215,7 @@ class Manager:
 class Run:
     def __init__(self,w,cid,project,d,reused=()):
         self.w,self.cid,self.project=w,cid,project
+        self.asked=0.0                                  # when the user started it by hand: a Stop before that does not hold it back
         self.run=clean(d)
         self.steps=self.run["steps"]
         goal=d.get("goal","").strip()
@@ -332,7 +336,7 @@ class Run:
             mode="edit" if role=="Developer" else "read"
             task=ROLES[role]+"\n"+s["instructions"]+"\n\nUser task\n"+self.run["goal"]
             job=w._agent_spawn_with(self.cid,self.project,None,task,context,s["label"],
-                    mode=mode,folder=self.folder,title=f"{n} · {role}",role=role,workflow=self.selected[n])
+                    mode=mode,folder=self.folder,title=f"{n} · {role}",role=role,workflow=self.selected[n],asked=self.asked)
             s.update(uid=job.uid,agent=job.name,activity=job.activity)
         self.jobs[n]=job
         s.update(state="Running",started=time.time())

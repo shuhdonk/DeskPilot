@@ -15,7 +15,7 @@ faster-whisper>=1.0     # local dictation (🎤 button) - preferred over the clo
 pyspellchecker>=0.8     # spell check in the message box (Settings -> Spell Check). Pure
                         # Python, no deps, ships its own dictionary. Absent = feature
                         # quietly unavailable; it is off by default either way.
-av<19                   # faster-whisper needs av.open(metadata_errors=...); av 19 removed it
+av!=18.1.0,<19          # exclude withdrawn wheel and keep av.open(metadata_errors=...) for Whisper
 nvidia-cublas-cu12      # GPU dictation: ctranslate2 needs cuBLAS (deskpilot.py adds it to the library path)
                         # Windows: that is all - ctranslate2 bundles cudnn64_9.dll itself.
                         # Linux: also install nvidia-cudnn-cu12 (cuDNN 9) - see INSTALL_LINUX.md.

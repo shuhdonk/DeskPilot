@@ -50,8 +50,11 @@
 #transcript .act-data pre{max-height:min(45vh,380px);margin:5px 0 10px;overflow:auto;line-height:1.55;
  white-space:pre-wrap;overflow-wrap:anywhere;font: .96em/1.55 var(--mono);color:var(--text);user-select:text;tab-size:4}
 #transcript .act-data pre:last-child{margin-bottom:2px}
-.activity-hud{width:100%;color:var(--act-dim);margin:0 0 5px;font-size:max(12px,.95em)}
-.activity-hud .act-label{font-weight:550}
+.activity-hud{width:100%;color:var(--act-dim);margin:0 0 5px;font-size:max(12px,.95em);flex-wrap:wrap;row-gap:0}
+.activity-hud .act-label{font-weight:550;flex:0 1 auto;max-width:calc(100% - 48px)}
+.activity-hud .act-time{flex:1 1 0;min-width:min(24ch,70%);white-space:normal}
+.activity-hud .act-pulse[hidden]{display:none}
+.activity-hud[data-slow=true] :is(.act-label,.act-time){color:var(--act-gold)}
 @media(max-width:650px){.act-data{margin-inline:0;padding:7px}.act-summary:not([hidden])+.act-list{margin-left:6px;padding-left:3px}.act-call,.activity-hud{gap:5px;padding-inline:4px}}
 `;
   document.head.append(style);
@@ -69,12 +72,6 @@
     return el;
   };
   const count=(n,unit)=>n+" "+unit+(n===1?"":"s");
-  function duration(s){
-    if(s==null)return "";
-    if(s<1)return "<1s";
-    const n=Math.floor(s);
-    return n<60?n+"s":Math.floor(n/60)+"m "+n%60+"s";
-  }
   function progress(row){
     const action={Read:"Reading",Edited:"Editing",Wrote:"Writing",Checked:"Checking",
       Ran:"Running",Opened:"Opening",Searched:"Searching",Saved:"Saving",Asked:"Asking",
@@ -87,9 +84,9 @@
   hud.hidden=true;
   hud.title="Open Activity in the Inspector";
   hud.onclick=()=>revealPanel("shell");
-  const hudText=node("span","act-label"),hudCount=node("span","act-time");
+  const hudPulse=node("span","act-pulse"),hudText=node("span","act-label"),hudMore=node("span","act-time");
   hudText.setAttribute("aria-live","polite");
-  hud.append(node("span","act-pulse"),hudText,hudCount,icon("activity"));
+  hud.append(hudPulse,hudText,hudMore,icon("activity"));
   document.querySelector(".composer-inner").prepend(hud);
 
   let mode="compact",owner=null,groups=[],records=new Map(),active=null,tick=null;
@@ -116,6 +113,7 @@
     for(const turn of tr.querySelectorAll(".turn.asst")){
       let block=null,spacing=[];
       for(const h of Array.from(turn.children)){
+        if(h.classList.contains("act-group"))continue;
         const d=h.dataset;
         if(!d.tool || !["call","output"].includes(d.kind)){
           if(block && h.matches("pre.code_block") && /^Running(?:\.{1,3}|…)\s*$/.test(h.textContent.trim()) &&
@@ -228,12 +226,12 @@
     const state={ok:"Completed",failed:"Failed",unknown:"No result",running:"Running"}[row.state];
     const mark=row.state==="running"?node("span","act-pulse"):
                row.state==="unknown"?node("span","act-mark","?"):icon(row.state==="failed"?"close":"check","act-mark");
-    row.clock=node("span","act-time",duration(row.duration));
+    row.clock=node("span","act-time",liveTime(row.duration));
     b.append(mark,node("span","act-name",label));
     if(row.state==="failed" || row.state==="unknown")b.append(node("span","act-alert",state));
     b.append(row.clock);
     b.title=[label,row.name,row.hint].filter(Boolean).join("\n");
-    b.setAttribute("aria-label",[state,label,row.name,duration(row.duration)].filter(Boolean).join(", "));
+    b.setAttribute("aria-label",[state,label,row.name,liveTime(row.duration)].filter(Boolean).join(", "));
     b.onclick=()=>{
       const info=details.get(row.key);
       if(info){
@@ -278,7 +276,7 @@
     if(group.missing)b.append(node("span","act-alert",group.missing+" without a result"));
     group.count=node("span","act-time");
     group.count.hidden=true;
-    group.clock=node("span","act-time",duration(group.elapsed));
+    group.clock=node("span","act-time",liveTime(group.elapsed));
     group.clock.title="Time spent running tools";
     group.clock.hidden=group.elapsed==null;
     b.append(group.count,group.clock);
@@ -302,22 +300,19 @@
     for(const h of group.sources)h.classList.add("activity-source");
   }
 
-  // Called on status changes even if no transcript push was required. Tick
-  // only the active row, never the full history, while a tool is running.
+  // Tick only the active row, never the full history, while a tool is running.
   function updateElapsed(){
     if(!active)return;
     const row=active.pending;
     const seconds=Math.max(0,(performance.now()-liveSince.get(row.key))/1000);
-    const total=duration((active.elapsed||0)+seconds);
     active.clock.hidden=false;
-    active.clock.textContent=total;
-    if(row.clock)row.clock.textContent=duration(seconds);
+    active.clock.textContent=liveTime((active.elapsed||0)+seconds);
+    if(row.clock)row.clock.textContent=liveTime(seconds);
   }
   function refresh(){
     if(owner!==S.current)clear();
     const busy=runningHere();
-    const agents=(S.panel_agents||[]).filter(agentActive);
-    const n=agents.length;
+    const n=(S.panel_agents||[]).filter(agentActive).length;
     if(active && !busy){
       for(const row of active.rows)if(row.state==="running")row.state="unknown";
       active.element.remove();
@@ -327,23 +322,27 @@
     if(active){
       active.count.hidden=!n;
       active.count.textContent=n?count(n,"agent"):"";
-      if(!tick)tick=setInterval(updateElapsed,1000);
-      updateElapsed();
-    }else if(tick){clearInterval(tick);tick=null}
-    const attention=agents.some(a=>a.need || a.hung || a.state==="waiting_permission");
-    const visible=!!(attention || ((busy||n) && (mode==="quiet" || !stick || !active || mode==="detailed")));
-    const changed=hud.hidden===visible;
+    }
+    showLive();
+  }
+  // The line above the message box. The page counts the seconds itself, the app only reports changes.
+  function showLive(){
+    updateElapsed();
+    const attention=(S.panel_agents||[]).some(a=>agentActive(a) && (a.need || a.hung || a.state==="waiting_permission"));
+    const line=liveLine(S,Date.now()/1000,active?progress(active.pending)+"…":"");
+    const visible=!!line || attention, changed=hud.hidden===visible;
     hud.hidden=!visible;
     if(visible){
-      const status=attention?"Agent needs attention":active?progress(active.pending)+"…":
-        busy?(S.status||"Working…"):"Agents working…";
+      const text=attention?"Agent needs attention":line.text, more=line?.more||"";
       hud.dataset.alert=String(attention);
-      if(hudText.textContent!==status)hudText.textContent=status;
-      const notes=[];
-      if(active)notes.push(count(active.rows.length,"tool call"));
-      if(n)notes.push(count(n,"agent"));
-      const text=notes.join(" · ");
-      if(hudCount.textContent!==text)hudCount.textContent=text;
+      hud.dataset.slow=String(!!line?.slow);
+      hudPulse.hidden=!!line?.still;
+      if(hudText.textContent!==text)hudText.textContent=text;
+      if(hudMore.textContent!==more)hudMore.textContent=more;
+    }
+    if(visible!==!!tick){
+      clearInterval(tick);
+      tick=visible?setInterval(showLive,1000):null;
     }
     if(changed && stick)tr.scrollTop=tr.scrollHeight;
   }
@@ -357,12 +356,23 @@
   };
   function paint(focus){
     if(owner!==S.current)clear();
+    const prior=new Map(groups.map(g=>[g.key,g]));
     groups=[];records.clear();active=null;
     collect();
-    for(const group of groups){
-      makeGroup(group);
+    for(let i=0;i<groups.length;i++){
+      let group=groups[i];
+      const old=prior.get(group.key);
+      if(old?.element.isConnected && old.sources.length===group.sources.length &&
+         old.sources.every((h,j)=>h===group.sources[j]) &&
+         old.rows.length===group.rows.length &&
+         old.rows.every((r,j)=>r.state===group.rows[j].state && r.key===group.rows[j].key)){
+        groups[i]=group=old;
+        for(const row of group.rows)records.set(row.key,row);
+        prior.delete(group.key);
+      }else makeGroup(group);
       if(group.pending)active=group;
     }
+    for(const old of prior.values())old.element.remove();
     refresh();
     for(const {box} of details.values()){
       for(const pre of box.querySelectorAll("pre[data-y]"))if(pre.offsetHeight){
@@ -383,7 +393,6 @@
     quietReveals.clear();
     const follow=stick;
     for(const group of groups)syncDisclosure(group);
-    refresh();
     if(follow)tr.scrollTop=tr.scrollHeight;
   }
   function openRecord(key){
@@ -398,7 +407,6 @@
     row.element.scrollIntoView({block:"start",inline:"nearest"});
     return true;
   }
-  tr.addEventListener("scroll",refresh,{passive:true});
   Object.assign(window,{
     setActivityMode:setMode,refreshActivity:refresh,paintActivity:paint,beforeActivityPaint:beforePaint,
     getActivityHistory:()=>unchangedOwner()?Array.from(records.values(),({key,name,label,duration,state})=>

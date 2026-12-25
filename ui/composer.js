@@ -350,6 +350,7 @@ function queueDraft(){
    if(d&&(d.text||d.quotes?.length))drafts[key||'']={text:d.text||'',quotes:d.quotes||[],edit:null}
   }
   for(const [key,d] of chatDrafts)add(key,d);
+  for(const [key,d] of pendingSends)add(key,d);
   add(S.current,readDraft());
   call('save_session',sessionClient,++sessionSeq,drafts)
  })
@@ -372,6 +373,11 @@ function resumeSession(r){
 function updateRecoveryBadge(){
  $('recoveryOpen').textContent='Recovery'+(recoveryCards.length?' ('+recoveryCards.length+')':'');
  $('recoveryOpen').classList.toggle('hasPending',!!recoveryCards.length)
+}
+/* What is settled in the meantime needs no reminder any more. */
+function keepRecoveryCards(ids){
+ const left=recoveryCards.filter(c=>!ids||ids.includes(c.id));
+ if(left.length!==recoveryCards.length){recoveryCards=left;updateRecoveryBadge()}
 }
 const historyDialog=$('historyDialog'),historyBox=$('historyBox');
 function historyPage(title){
@@ -466,7 +472,14 @@ function readDraft() {
 function draftHasContent(d) {
   return d && (d.text || d.quotes.length || d.edit);
 }
+const pendingSends = new Map();
+function showPendingSend() {
+  const el = $("sendingDraft"), d = pendingSends.get(S.current);
+  el.hidden = !d;
+  el.textContent = d ? "Sending… " + (d.text || d.quotes.join(" ") || "Attachment").slice(0,240) : "";
+}
 function putDraft(d) {
+  showPendingSend();
   ta.value = d ? d.text : "";
   quotes.length = 0;
   if (d) quotes.push(...d.quotes);
@@ -490,11 +503,14 @@ function doSend() {
   if (!msg.trim() && !(S.attachments || []).length && !(rep && rep.attachments.length)) return;
   if (sendingChats.has(owner)) { toast("Waiting for the previous send"); return; }
   sendingChats.add(owner);
+  pendingSends.set(owner,draft);
   putDraft(null); stick = true;
   // Keep a structured copy until the bridge explicitly acknowledges delivery.
   // A late response must never replace a newer draft or move it to a different chat.
   call("send", msg, rep ? rep.index : null, rep ? rep.attachments : null, owner || "").then(r => {
     sendingChats.delete(owner);
+    pendingSends.delete(owner);
+    showPendingSend();
     queueDraft();
     if (r && r.sent === true) { rememberSent(draft.text); return; }
     const here = S.current === owner;
@@ -676,6 +692,7 @@ $("studioMode").onchange = e => call("set_studio_mode", e.target.value);
 $("planBox").onchange = () => call("toggle_plan");
 $("promptBox").onchange = () => call("toggle_prompt");
 $("toolsOffBox").onchange = (e) => call("toggle_tools_off", e.target.checked);
+$("reviewsOffBox").onchange = (e) => call("toggle_reviews_off", e.target.checked);
 $("toolsOnBtn").onclick = () => call("toggle_tools_off", false);
 $("toast").onclick = () => $("toast").classList.remove("show");
 $("attach").onclick = () => call("attach", S.current || "");

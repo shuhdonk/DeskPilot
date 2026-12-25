@@ -26,13 +26,26 @@ ROOT = Path(os.getenv("LOCALAPPDATA") or (Path.home()/".local"/"share"))/"DeskPi
 LOCK = threading.RLock()
 LOGIN = threading.Lock()
 PLAN = "https://chatgpt-plan.invalid/v1/"
-LIMIT = "ChatGPT plan paused. Open Settings > Connections > Manage usage. No API fallback."
-REACHED = "ChatGPT reported an app or plan usage limit. Requests paused. Check Manage usage in Settings > Connections."
+LIMIT = "Plan use is paused in DeskPilot. Open Settings > Models > Enable ChatGPT plan after checking your limits. No API fallback."
+DENIED = "ChatGPT denied plan access. Check account permissions in Settings > Models. No API fallback."
+SIGN_IN = "Continue with ChatGPT and allow plan use in Settings > Connections."
+REACHED = "ChatGPT reported an app or plan usage limit. Requests paused. Check Manage usage in Settings > Models."
 last_limit_notice = 0
+# Why plan use is off. These are DeskPilot's own words: they go to the chat, Settings and the log.
+WHY = {"user": "you paused it in Settings", "new": "a new sign-in starts paused",
+       "session": "ChatGPT ended the session", "renewal": "ChatGPT refused to renew the sign-in",
+       "limit": "ChatGPT reported a usage limit", "denied": "ChatGPT denied plan access", "eligible": "ChatGPT said this account or workspace is not eligible"}
 
 
 class PlanError(RuntimeError):
     pass
+
+
+class StreamInterrupted(PlanError):
+    """No validated completion. The caller can retry the current generation."""
+
+
+EARLY_END = "ChatGPT stream ended before completion. No actions accepted."
 
 
 class PlanRequestRejected(PlanError):
@@ -41,6 +54,10 @@ class PlanRequestRejected(PlanError):
 
 class SessionExpired(PlanError):
     pass
+
+
+class PlanUnavailable(PlanError):
+    """The service is down or busy. Nothing was refused, so the same request can be retried."""
 
 
 def is_plan(url):
@@ -86,19 +103,32 @@ def _protected(data, decrypt):
         raise PlanError("Unlock Secret Service and install secret-tool (libsecret) for ChatGPT sign-in.") from None
 
 
+def _save(data):
+    """Write the registrations atomically. Call only while holding the vault lock."""
+    raw = _protected(json.dumps(data).encode(), False)
+    with tempfile.NamedTemporaryFile(dir=ROOT, delete=False) as tmp:
+        tmp.write(raw)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, ROOT/"accounts.bin")
+
+
 @contextlib.contextmanager
-def _vault():
-    # Both the desktop and its separate Settings process can refresh this registration.
-    with LOCK:
+def _vault(wait=True):
+    # Both the desktop and its separate Settings process can refresh this registration. That takes as
+    # long as the network does. Without `wait` it is an error when somebody else is at it.
+    if not LOCK.acquire(wait):
+        raise BlockingIOError("The sign-in store is in use.")
+    try:
         ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (ROOT/"session.lock").open("a+b") as f:
             if os.name == "nt":
                 import msvcrt
                 f.seek(0)
-                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
-                fcntl.flock(f, fcntl.LOCK_EX)
+                fcntl.flock(f, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
             path = ROOT/"accounts.bin"
             data = (json.loads(_protected(path.read_bytes(), True)) if path.exists()
                     else {"host": "urn:uuid:"+str(uuid.uuid4()), "accounts": {}})
@@ -107,12 +137,9 @@ def _vault():
                 yield data
             finally:
                 if previous != json.dumps(data):
-                    raw = _protected(json.dumps(data).encode(), False)
-                    with tempfile.NamedTemporaryFile(dir=ROOT, delete=False) as tmp:
-                        tmp.write(raw)
-                        tmp.flush()
-                        os.fsync(tmp.fileno())
-                    os.replace(tmp.name, path)
+                    _save(data)
+    finally:
+        LOCK.release()
 
 
 def _http():
@@ -134,7 +161,13 @@ def _discover(http):
 
 
 def _identity(http, token, client, nonce):
-    import jwt
+    try:
+        import jwt
+        if not jwt.algorithms.has_crypto or not hasattr(jwt, "PyJWK"):
+            raise ImportError
+    except (ImportError, AttributeError):
+        raise PlanError("ChatGPT identity verification is unavailable. Repair DeskPilot or install "
+                        "PyJWT[crypto] from requirements.txt when running from source.") from None
     keys = http.get(_trusted(_discover(http)["jwks_uri"])).raise_for_status().json()["keys"]
     kid = jwt.get_unverified_header(token)["kid"]
     key = next(k for k in keys if k.get("kid")==kid and k.get("use","sig")=="sig"
@@ -160,6 +193,8 @@ def _exchange(http, client, **fields):
                 "invalid_grant","invalid_refresh_token","token_expired","refresh_token_expired",
                 "refresh_token_invalidated","refresh_token_reused"):
             raise SessionExpired("ChatGPT session expired. Continue with ChatGPT again.")
+        if r.status_code>=500 or r.status_code in (408,429) or code in ("temporarily_unavailable","server_error"):
+            raise PlanUnavailable(f"ChatGPT sign-in is temporarily unavailable ({r.status_code}). Try again. No API fallback.")
         raise PlanError("ChatGPT authentication failed. Continue with ChatGPT again.")
     return r.json()
 
@@ -226,6 +261,40 @@ def _callback(old, host):
                        redirect_uri=redirect,code_verifier=verifier),nonce
 
 
+def _off(row,why):
+    """Turn plan use off and note why. Requests that were already on their way fail too, a little later,
+    so the first reason stays, except that the user has the last word. `on`: it was on until the session
+    ended, and nothing else has spoken against it since. Only then does signing in again turn it on."""
+    ended=why in ("session","renewal")
+    if row.get("confirmed") or why=="user" or not row.get("off"):
+        row["off"]=dict(why=why,at=time.time(),on=ended and bool(row.get("confirmed")))
+    elif not ended:
+        row["off"]["on"]=False
+    row["confirmed"]=False
+
+
+def _why(row):
+    off=row.get("off") or {}
+    if row.get("confirmed") or off.get("why") not in WHY:
+        return ""
+    return WHY[off["why"]]+", "+time.strftime("%Y-%m-%d %H:%M",time.localtime(off["at"]))
+
+
+def _paused(row):
+    if row.get("limited"):
+        return REACHED
+    return LIMIT.replace("DeskPilot.","DeskPilot: "+_why(row)+".",1) if _why(row) else LIMIT
+
+
+def _sign_in(row):
+    ended=(row.get("off") or {}).get("why") in ("session","renewal","denied")
+    return _why(row)+". "+SIGN_IN if ended else SIGN_IN
+
+
+def _signed_out(row,*keep):
+    return {k:row[k] for k in ("client","sub","email","welcomed",*keep) if k in row}
+
+
 def login(key=""):
     if not LOGIN.acquire(False):
         raise PlanError("A ChatGPT sign-in is already open.")
@@ -244,8 +313,19 @@ def login(key=""):
             previous=db["accounts"].get(key,{})
             if previous and previous["sub"]!=identity["sub"]:
                 raise PlanError("Account mismatch.")
-            db["accounts"][key]=dict(client=client,sub=identity["sub"],email=identity.get("email",""),
-                confirmed=False, welcomed=previous.get("welcomed",False), **_credentials(tokens))
+            row=db["accounts"][key]=dict(client=client,sub=identity["sub"],email=identity.get("email",""),
+                confirmed=False, welcomed=previous.get("welcomed",False),
+                **{k:previous[k] for k in ("limited","off","models") if k in previous}, **_credentials(tokens))
+            # The same account again: plan use stays as it was. A session that ended is no reason to
+            # turn it off. A pause of the user's own, a limit or a refusal still is.
+            off=previous.get("off") or {}
+            if _granted(row) and not row.get("limited") and (previous.get("confirmed") or off.get("on")):
+                row["confirmed"]=True
+                row.pop("off",None)
+            else:
+                if off.get("why") in ("session","renewal"):
+                    row.pop("off")               # that is over: it was off before
+                _off(row,"new")
         return key
     finally:
         LOGIN.release()
@@ -261,7 +341,8 @@ def status():
     with _vault() as db:
         return [dict(id=k,label=(v.get("email") or "ChatGPT")+" · "+k[:6],
                      connected=bool(v.get("access")), allowed=_granted(v),
-                     limited=bool(v.get("limited")), confirmed=bool(v.get("confirmed")), welcomed=v.get("welcomed",False))
+                     limited=bool(v.get("limited")), confirmed=bool(v.get("confirmed")), welcomed=v.get("welcomed",False),
+                     why=_why(v))
                 for k,v in db["accounts"].items()]
 
 
@@ -276,16 +357,43 @@ def logout(key):
                                        token_type_hint="refresh_token")).status_code==200
         except Exception:
             pass
-        db["accounts"][key]={k:row[k] for k in ("client","sub","email","welcomed")}
+        db["accounts"][key]=_signed_out(row)
     return revoked
 
 
-def confirm(key,enabled,*,limited=False):
+def confirm(key,enabled,*,limited=False,why="user"):
     with _vault() as db:
         row=db["accounts"][key]
         if enabled and not (row.get("access") and _granted(row)):
             raise PlanError("Sign in and authorize ChatGPT plan use first.")
+        if enabled is True:
+            row.pop("off",None)
+        else:
+            _off(row,"limit" if limited else why)
         row.update(confirmed=enabled is True,welcomed=True,limited=False if enabled else limited or row.get("limited",False))
+
+
+def blocked(url):
+    """Why a request to this connection would be refused before it leaves, or "". No network. This runs in
+    the window's own thread, so it gives up after a second: a renewal can hold the store for longer, and on
+    Linux the key comes from another program. Then the request itself says what is wrong."""
+    if not is_plan(url):
+        return ""
+    said=[]
+    def look():
+        try:
+            with _vault(wait=False) as db:
+                row=db["accounts"].get(_record_id(url),{})
+            if not row.get("access") or not _granted(row):
+                said.append(_sign_in(row))
+            elif not row.get("confirmed"):
+                said.append(_paused(row))
+        except Exception:
+            pass
+    t=threading.Thread(target=look,name="plan-blocked",daemon=True)
+    t.start()
+    t.join(1)
+    return said[0] if said else ""
 
 
 def _access(url,model=None):
@@ -293,27 +401,50 @@ def _access(url,model=None):
     with _vault() as db:
         row=db["accounts"].get(key,{})
         if not row.get("access") or not _granted(row):
-            raise PlanError("Continue with ChatGPT and allow plan use in Settings > Connections.")
+            raise PlanError(_sign_in(row))
         if model is not None:
             if not row.get("confirmed"):
-                raise PlanError(REACHED if row.get("limited") else LIMIT)
+                raise PlanError(_paused(row))
             if not model or model not in row.get("models",[]):
                 raise PlanError("Refresh the ChatGPT model list and select an available model.")
-        if row["expires"] < time.time()+90:
-            try:
+        renew=row["expires"] < time.time()+90
+        try:
+          for last in (False,True):
+            if renew:
                 with _http() as http:
                     tokens=_exchange(http,row["client"],grant_type="refresh_token",refresh_token=row["refresh"])
-                    if tokens.get("id_token") and _identity(http,tokens["id_token"],row["client"],None)["sub"]!=row["sub"]:
-                        raise PlanError("ChatGPT account changed.")
-                    row.update(_credentials(tokens,row))
-                    if not _granted(row):
-                        raise PlanError("ChatGPT plan access was withdrawn.")
-            except SessionExpired:
-                db["accounts"][key]={k:row[k] for k in ("client","sub","email","welcomed")}
-                raise
-            except PlanError:
-                row["confirmed"]=False
-                raise
+                # The old refresh token is spent now. Store its replacement before any
+                # other step can fail, or the next renewal signs the user out.
+                row.update(_credentials(tokens,row),unverified=bool(tokens.get("id_token") or row.get("unverified")))
+                _save(db)
+                if not _granted(row):
+                    raise PlanError("ChatGPT plan access was withdrawn.")
+            if row.get("unverified"):
+                # An outage here leaves the token stored but unused until this check passes.
+                try:
+                    with _http() as http:
+                        identity=_identity(http,row["identity"],row["client"],None)
+                except Exception as e:
+                    # Stored during an outage and expired since. Renewing brings a fresh one.
+                    if last or renew or type(e).__name__!="ExpiredSignatureError":
+                        raise
+                    renew=True
+                    continue
+                if identity["sub"]!=row["sub"]:
+                    db["accounts"][key]=_signed_out(row)
+                    raise SessionExpired("ChatGPT account changed. Continue with ChatGPT again.")
+                row["unverified"]=False
+            break
+        except SessionExpired:
+            if db["accounts"][key] is row:       # the same account: signing in again carries on
+                _off(row,"session")
+                db["accounts"][key]=_signed_out(row,"limited","off","models")
+            raise
+        except PlanUnavailable:
+            raise
+        except PlanError:
+            _off(row,"renewal" if _granted(row) else "denied")
+            raise
         return row["access"]
 
 
@@ -330,14 +461,16 @@ def _error(url,code,status=0):
     if code=="subscription_sharing_unsupported_capability":
         raise PlanRequestRejected("This request uses an unsupported ChatGPT capability. Check the model and tools.")
     if code=="subscription_sharing_user_not_eligible":
-        confirm(_record_id(url),False)
+        confirm(_record_id(url),False,why="eligible")
         raise PlanError("ChatGPT plan usage is unavailable for this account or workspace.")
     if status in (401,403) or str(code).startswith(("subscription_sharing_","chatpass_")):
-        confirm(_record_id(url),False)
+        confirm(_record_id(url),False,why="session" if status==401 else "denied")
         if status==401:
             raise PlanError("ChatGPT session expired. Reconnect in Settings > Connections.")
-        raise PlanError(LIMIT)
+        raise PlanError(DENIED)
     safe=code if re.fullmatch(r"[A-Za-z0-9_]{1,72}",str(code or "")) else "request_failed"
+    if status>=500:
+        raise PlanUnavailable(f"ChatGPT is temporarily unavailable ({status}, {safe}). No API fallback.")
     exc = PlanRequestRejected if (status in (400,422) or
                                   code in ("unsupported_parameter","unknown_parameter")) else PlanError
     raise exc(f"ChatGPT plan request failed ({status or 'stream'}, {safe}). No API fallback.")
@@ -534,14 +667,15 @@ def compare_request(recent, key, current):
     return dict(prefix_kind=change, prefix_count=count, prefix_total=total)
 
 
-def helper_comparison(recent, url, kw):
-    """Use the plan serializer and a task-local baseline for completed helper calls."""
-    if not is_plan(url):
+def helper_comparison(recent, url, kw, usage, chat=""):
+    """How a request to ChatGPT differs from the one before it (in this chat). {} for every other server. An interrupted
+    request has no `usage`: it is not compared, and the next one is not compared with it."""
+    if not usage or not is_plan(url):
         return {}
     try:
         current = request_signature(build_request(kw))
         if current:
-            return compare_request(recent, url, current)
+            return compare_request(recent, (chat, url), current)
     except Exception:
         pass  # Measurements must never break a review or lose a completed reply.
     return {}
@@ -570,6 +704,7 @@ class _Stream:
         self.closed=False
         self.response=None
         self.cache_observer=None
+        self.last_progress=None
 
     def close(self):
         self.closed=True
@@ -594,8 +729,10 @@ class _Stream:
                     yield from self._chunks(r)
         except PlanError:
             raise
-        except Exception:
-            raise PlanError("ChatGPT connection interrupted. Check sign-in and network. No API fallback.") from None
+        except Exception as exc:
+            error = PlanError("ChatGPT connection interrupted. Check sign-in and network. No API fallback.")
+            error.cause = type(exc).__name__     # for the log: this one text covers every local failure
+            raise error from None
         finally:
             self.close()
 
@@ -605,6 +742,12 @@ class _Stream:
             delta=NS(content=text,tool_calls=calls or [],role="assistant",model_extra={})
             return NS(model=model,choices=[NS(delta=delta,finish_reason=finish,index=0)],
                       usage=usage,model_extra={"provider":"ChatGPT plan"})
+        def sign(name="",text="",index=None):
+            # Only a finished tool request counts, and thinking is not shown. These say that one of them is
+            # being written, so that a long reply does not look like silence and an endless one can be stopped.
+            return NS(model=model,choices=[],usage=None,model_extra={"provider":"ChatGPT plan"},
+                      sign=NS(name=name,text=text,index=index))
+        writing={}
         # An assistant may emit several message items (e.g. a status note
         # followed by a report). Keep the boundary between messages, without
         # ever putting whitespace between deltas from the same message.
@@ -620,8 +763,17 @@ class _Stream:
             if self.closed:
                 return
             kind=ev.get("type")
+            # Count real generation, including hidden reasoning and function
+            # arguments. Keepalives and repeated status events are not progress.
+            if (kind in ("response.created","response.output_item.added",
+                         "response.output_item.done","response.completed")
+                    or (isinstance(kind,str) and kind.startswith("response.")
+                        and kind.endswith(".delta") and ev.get("delta"))):
+                self.last_progress=time.monotonic()
             response=ev.get("response") or {}
-            if kind in ("error","response.failed","response.incomplete","response.cancelled"):
+            reason=(response.get("incomplete_details") or {}).get("reason") if kind=="response.incomplete" else ""
+            cut={"max_output_tokens":"length","content_filter":"content_filter"}.get(reason)
+            if kind in ("error","response.failed","response.incomplete","response.cancelled") and not cut:
                 error=response.get("error") or ev.get("error") or ev
                 _error(self.url,error.get("code") or kind.replace(".","_"))
             if kind in ("response.output_text.delta","response.refusal.delta"):
@@ -635,9 +787,17 @@ class _Stream:
                     previous_tail=delta[-1]
                     streamed=True
                     yield chunk(delta)
-            if kind!="response.completed":
+            index,item=ev.get("output_index"),ev.get("item") or {}
+            if kind=="response.output_item.added" and item.get("type") in ("function_call","reasoning"):
+                writing[index]=str(item.get("name") or "")
+                yield sign(writing[index],"",index)
+            elif kind=="response.function_call_arguments.delta":
+                yield sign(writing.get(index) or "request",str(ev.get("delta") or ""),index)
+            elif kind in ("response.reasoning_summary_text.delta","response.reasoning_text.delta"):
+                yield sign("",str(ev.get("delta") or ""),index)
+            if kind!="response.completed" and not cut:
                 continue
-            if response.get("status","completed")!="completed" or response.get("error"):
+            if not cut and (response.get("status","completed")!="completed" or response.get("error")):
                 _error(self.url,(response.get("error") or {}).get("code"))
             calls=[]
             text=[]
@@ -645,19 +805,16 @@ class _Stream:
                 if item["type"]=="function_call":
                     permitted = ((item["name"] in allowed and item.get("namespace","deskpilot")=="deskpilot")
                                  or (item["name"] in added and item.get("namespace") is None))
-                    if (not permitted
-                            or not item.get("call_id") or item.get("status","completed")!="completed"
-                            or not isinstance(json.loads(item["arguments"]),dict)):
-                        raise PlanError("Invalid or unrequested ChatGPT tool call.")
-                    calls.append(NS(index=len(calls),id=item["call_id"],type="function",
-                                    function=NS(name=item["name"],arguments=item["arguments"])))
+                    usable = (permitted and item.get("call_id") and item.get("status","completed")=="completed"
+                              and item["call_id"] not in [c.id for c in calls])
+                    # Without a name nothing can run it. The caller asks for it again.
+                    calls.append(NS(index=len(calls),id=item.get("call_id") or "",type="function",
+                                    function=NS(name=item["name"] if usable else "",arguments=item["arguments"])))
                 elif item["type"]=="message" and not streamed:
                     message="".join(p.get("text") or p.get("refusal") or "" for p in item.get("content",[]))
                     if message:
                         text.append(separate(message)+message)
                         previous_tail=message[-1]
-            if len({c.id for c in calls})!=len(calls):
-                raise PlanError("Duplicate tool call in ChatGPT response.")
             u=response.get("usage") or {}
             usage=dict(prompt_tokens=u.get("input_tokens"),completion_tokens=u.get("output_tokens"),
                        total_tokens=u.get("total_tokens",0),completion_tokens_details=u.get("output_tokens_details",{}),
@@ -666,9 +823,9 @@ class _Stream:
             # usage record, transcript, ordinary client results and web bridge.
             if self.cache_observer is not None:
                 self.cache_observer(response.get("id"),response.get("prompt_cache_diagnostics"))
-            yield chunk("" if streamed else "".join(text),calls,"tool_calls" if calls else "stop",usage)
+            yield chunk("" if streamed else "".join(text),calls,cut or ("tool_calls" if calls else "stop"),usage)
             return
-        raise PlanError("ChatGPT stream ended before completion. No actions accepted.")
+        raise StreamInterrupted(EARLY_END)
 
 
 class Client:
@@ -706,6 +863,8 @@ class Client:
             return stream
         text=[]
         for ch in stream:
+            if not ch.choices:
+                continue
             c=ch.choices[0]
             text.append(c.delta.content or "")
             if c.finish_reason:

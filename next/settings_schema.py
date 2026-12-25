@@ -68,7 +68,7 @@ def _s(key, label, help_text, default="", lo=None, hi=None, is_int=False):
 SECTIONS = [
     {
         "id": "models", "title": "Models", "icon": "plug",
-        "subtitle": "The model DeskPilot talks to, and your other choices.",
+        "subtitle": "Choose the model for each role and adjust how it responds.",
         "groups": [
             {"id": "connections", "title": "", "kind": "connections",
              "words": "connection server url api key model name openrouter provider routing profile "
@@ -96,28 +96,10 @@ SECTIONS = [
                       panel="connections", default=0, min=0, unit="tokens",
                       help="0 = the server's own limit."),
              ]},
-            {"id": "consultant", "title": "Consultant", "kind": "consultant",
-             "help": "Choose up to two models for advice and delegated tasks.",
-             "words": "second opinion ask_expert expert", "label": "Consultant",
+            {"id": "modeladv", "title": "Main chat sampling", "advanced": True,
+             "note": "Shared defaults", "label": "Main chat sampling",
+             "words": "main model settings parameters top p top k penalties seed",
              "fields": [
-                 dict(key="expert_server_url", label="Consultant URL", type="text", default="",
-                      panel="consultant", help="Any OpenAI-compatible server."),
-                 dict(key="expert_api_key", label="Consultant key", type="password", default="",
-                      panel="consultant", help="Kept separate from your connections."),
-                 dict(key="expert_model", label="Consultant model", type="text", default="",
-                      panel="consultant", refresh="expert_models", suggest="expert_model_history",
-                      help="Blank turns the consultant off."),
-             ]},
-            {"id": "subagents", "title": "Extra models for agents", "kind": "endpoints",
-             "help": "Optional. With none, agents use your main model or the consultant.",
-             "words": "subagents endpoint pin second model", "label": "Extra models for agents",
-             "fields": []},
-            {"id": "modeladv", "title": "Advanced", "advanced": True,
-             "note": "time limit, sampling, Studio",
-             "fields": [
-                 dict(key="turn_time_limit", label="Turn time limit", type="int",
-                      default=0, min=0, unit="seconds",
-                      help="Stops a turn that runs longer than this. 0 = no limit."),
                  _s("top_p", "Top P", "Nucleus sampling, 0 to 1. Blank = server default.",
                     "", 0.0, 1.0),
                  _s("top_k", "Top K", "0 = off. Blank = server default.", "", 0, 400, True),
@@ -134,10 +116,57 @@ SECTIONS = [
                       more="Sends a few bounded probe requests and reports whether the server "
                            "accepts each sampling key and whether the output looks like your "
                            "settings are live. Evidence only - it changes nothing."),
-                 # These three are TOP-LEVEL settings, not entries in sampling_defaults.
+                 # The following flags are TOP-LEVEL settings, not entries in sampling_defaults.
                  dict(key="show_sampling_note", label="Show what was sent", type="bool",
                       default=True, store="top",
                       help="One note per prompt with the sampling values sent."),
+             ]},
+            {"id": "consultant", "title": "Consultant models", "kind": "consultant",
+             "help": "Choose up to two models for advice and delegated work. Settings are saved per connection and model.",
+             "words": "second opinion ask_expert expert thinking reasoning effort parameters overrides sampling temperature top p top k", "label": "Consultant",
+             "fields": [
+                 dict(key="expert_server_url", label="Consultant URL", type="text", default="",
+                      panel="consultant", help="Any OpenAI-compatible server."),
+                 dict(key="expert_api_key", label="Consultant key", type="password", default="",
+                      panel="consultant", help="Kept separate from your connections."),
+                 dict(key="expert_model", label="Consultant model", type="text", default="",
+                      panel="consultant", refresh="expert_models", suggest="expert_model_history",
+                      help="Blank turns the consultant off."),
+             ]},
+            {"id": "claude", "title": "Claude Code", "kind": "claude",
+             "help": "Your own Claude Code program on this PC, on your Claude plan. Choose it as a reviewer under Agents > Reviews.",
+             "words": "claude anthropic opus sonnet plan subscription reviewer consultant advice", "label": "Claude Code",
+             "fields": [
+                 dict(key="claude_model", label="Model", type="choice", default="opus", choices=[("opus", "Opus"), ("sonnet", "Sonnet")],
+                      help="Opus finds more. Sonnet uses less of your plan."),
+                 dict(key="claude_effort", label="Reasoning effort", type="choice", default="medium",
+                      choices=[("low", "Low"), ("medium", "Medium"), ("high", "High")], help="More effort takes longer and uses more of your plan."),
+                 dict(key="claude_consult", label="Let the main model ask it for advice", type="bool", default=False,
+                      help="Sends the question and the files it names to Anthropic.",
+                      more="Works like the consultants above: only on request, up to five times for each message, and your permission for "
+                           "asking an expert applies. DeskPilot never sees your sign-in and never uses an API key. It shares your "
+                           "plan's limits with everything else you do in Claude."),
+             ]},
+            {"id": "subagents", "title": "Extra models for agents", "kind": "endpoints",
+             "help": "Optional connections for delegated work. Edit a connection here and assign it in Agents.",
+             "words": "subagents endpoint pin second model", "label": "Extra models for agents",
+             "fields": []},
+            {"id": "execution", "title": "Chat execution limits", "advanced": True,
+             "note": "Concurrent tools and turn length",
+             "fields": [
+                 dict(key="parallel_commands", label="Concurrent shell commands", type="int",
+                      default=2, min=1, max=4,
+                      help="Lead chat only. Overlap commands with declared, independent resources and Always permission. Set to 1 for sequential execution."),
+                 dict(key="parallel_reads", label="Concurrent local reads", type="int",
+                      default=3, min=1, max=4,
+                      help="Lead chat only. Up to 4 independent reads at once. Use 1 for sequential execution."),
+                 dict(key="turn_time_limit", label="Turn time limit", type="int",
+                      default=0, min=0, unit="seconds",
+                      help="Stops a turn that runs longer than this. 0 = no limit."),
+             ]},
+            {"id": "studiomodel", "title": "Studio chats", "advanced": True,
+             "note": "Tools and sampling",
+             "fields": [
                  dict(key="studio_tools_off", label="Studio withholds tools", type="bool",
                       default=True, store="top",
                       help="Studio chats get no tools unless you grant one."),
@@ -154,24 +183,36 @@ SECTIONS = [
             {"id": "team", "title": "The team", "kind": "team",
              "help": "All optional. An agent with no role does whatever the assistant needs.",
              "words": "team agent role instructions", "label": "The team", "fields": []},
+            {"id":"tester", "title":"Independent adversarial testing", "fields":[
+                dict(key="adversarial_enabled", label="Test main edits independently", type="bool", default=False,
+                     help="Requires main review and Always allow file reads. Sends requirements and source excerpts to the selected model for planning and verification. Up to two additional paid requests per review. No shell or project code execution."),
+                dict(key="adversarial_model", label="Testing model", type="choice", default="main",
+                     choices=[("main","Main"),("consultant","Consultant 1"),("consultant2","Consultant 2")], help="Uses this connection only. Missing routes block completion."),
+                dict(key="adversarial_effort", label="Reasoning effort", type="choice", default="default",
+                     choices=[(x,x) for x in ("default","minimal","low","medium","high","xhigh")], help="Provider default unless supported and selected."),
+                dict(key="adversarial_seconds", label="Total time budget",type="int", default=120,min=15,max=600,unit="seconds",help="15–600 seconds including replay."),
+                dict(key="adversarial_tools", label="Permitted checks",type="choice",default="both",
+                     choices=[("source","Source + bounded predicates"),("scenario","Fake release scenarios"),("both","Both")], help="Frozen text and single-function integer predicates, or synthetic gate checks. Synthetic/static evidence alone cannot verify behavior. Never grants tool access.") ]},
             {"id": "review", "title": "Reviews", "kind": "reviewers", "fields": [
-                 dict(key="consultant_only_reviews",label="Skip duplicate ChatGPT reviews",type="bool",default=False,
-                      help="When both ChatGPT and an external Consultant 1 would review, run only Consultant 1.",
-                      more="Applies to agent and main reviews. Changes nothing when only one reviewer is selected. "
-                           "A failed consultant review stays failed. The consultant may charge for usage."),
+                 dict(key="reviewer_1", label="First reviewer", type="choice", default="main",
+                      choices=[("main", "Main model"), ("consultant", "Consultant 1"), ("consultant2", "Consultant 2"), ("claude", "Claude Code")],
+                      help="Checks agents' work and the assistant's own edits.",
+                      more="Used wherever a review is switched on below. A choice that is not set up does not review, and no "
+                           "other model takes its place."),
+                 dict(key="reviewer_2", label="Second reviewer", type="choice", default="consultant",
+                      choices=[("main", "Main model"), ("consultant", "Consultant 1"), ("consultant2", "Consultant 2"), ("claude", "Claude Code"), ("off", "Off")],
+                      help="A second opinion. A consultant's provider GETS THE CHANGED CODE, and so does Anthropic with Claude Code.",
+                      more="Works on its own, next to the first. The same model twice counts as one reviewer."),
                  dict(key="skip_plan_titles",label="Skip ChatGPT title requests",type="bool",default=False,
                       help="Use the opening message as the chat title to save a plan request."),
+                 dict(key="lead_acceptance", label="Require lead acceptance for delegated edits", type="bool", default=False,
+                      help="The lead defines scope and checks, then records evidence before applying agent edits.",
+                      more="Use for new jobs. Read-only work and manual Apply are unchanged. Run a fresh assignment after restart. Visual work needs rendered evidence. No extra reviewer is started."),
                  dict(key="agent_review", label="Review agent work", type="bool", default=True,
                       help="Review agents report bugs before work is called ready.",
                       more="When an agent finishes changing files, review agents read its changes "
                            "and report bugs before the assistant is told the work is ready. They "
-                           "only report - they never change anything. Reviewer-<model> runs on "
-                           "the assistant's own model."),
-                 dict(key="agent_review_consultant", label="Use the consultant as second reviewer",
-                      type="bool", default=True,
-                      help="SENDS THE CHANGED CODE to the consultant's provider.",
-                      more="Adds a second reviewer on the consultant model, when one is set up. "
-                           "Off = only the assistant's own model reviews."),
+                           "only report - they never change anything."),
                  dict(key="agent_review_shell", label="Reviewers may run commands",
                       type="bool", default=True,
                       help="In a throwaway copy, deleted afterwards.",
@@ -189,9 +230,8 @@ SECTIONS = [
                       default=True,
                       help="After each turn that changes files, reviewers check the changes.",
                       more="The changed files are copied to a review folder (before and after) "
-                           "and checked in the background by Reviewer-<model> on the assistant's "
-                           "own model and, when set up, the consultant - each in its own "
-                           "conversation. Changes made by commands and scripts are found too, by "
+                           "and checked in the background by the reviewers chosen above, each in "
+                           "its own conversation. Changes made by commands and scripts are found too, by "
                            "comparing the project folder with a copy of its text files taken "
                            "before the turn. They only report; they never change anything."),
                  dict(key="main_review_rounds", label="Review rounds per message", type="int",
@@ -206,9 +246,6 @@ SECTIONS = [
                       more="On: findings reach the assistant at its next step, or wake it to fix "
                            "them when it is idle (auto-wake and its hourly limit apply). Off: the "
                            "review is shown to you only."),
-                 dict(key="main_review_consultant", label="Use the consultant as second reviewer",
-                      type="bool", default=True,
-                      help="SENDS THE CHANGED CODE to the consultant's provider."),
                  dict(key="main_review_shell", label="Reviewers may run commands",
                       type="bool", default=True,
                       help="In a throwaway copy of the project's text files, deleted afterwards.",
@@ -257,7 +294,8 @@ SECTIONS = [
                  dict(key="agent_review_max_steps", label="Reviewer step limit", type="int",
                       default=40, min=0, blank=0, unit="steps",
                       help="Tool steps one reviewer may take. Blank or 0 = unlimited.",
-                      more="On its last step a reviewer must write its findings."),
+                      more="On its last step a reviewer must write its findings. Without a limit, or "
+                           "with a higher one, it is reminded once after 40 steps."),
                  dict(key="agent_hires_per_turn", label="Hires per turn", type="int",
                       default=3, min=0, unit="hires",
                       help="How many times the assistant may hire agents in one reply. "
@@ -300,13 +338,6 @@ SECTIONS = [
         "id": "chats", "title": "Chats and memory", "icon": "chat",
         "subtitle": "What happens when a chat gets long, and what is remembered.",
         "groups": [
-            {"id": "completion", "title": "Reply completion", "fields": [
-                 dict(key="completion_mode", label="DONE check", type="choice", default="prompt",
-                      choices=[["prompt","Follow explicit prompt instructions"],["off","Off"],
-                               ["tools","Tool tasks only"],["always","Always"]],
-                      help="Retry once if a final answer omits DONE. Tool tasks only applies after a tool call. Studio skips this check.",
-                      more="Off stops the automatic retry. It leaves your prompt unchanged. Tool tasks only and Always add an explicit instruction when active."),
-             ]},
             {"id": "longchats", "title": "Long chats", "fields": [
                  dict(key="handoff_threshold_pct", label="Handoff threshold", type="int",
                       default=75, min=0, max=100, unit="%",

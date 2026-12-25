@@ -31,14 +31,30 @@ for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => {
   clearTimeout(pressTimer); pressTimer = setTimeout(pressEnd, 20);      // after the click
 }, true);
 
+// Keep the wire snapshot independent of selection and pointer holds. Either
+// hold may defer a paint while subsequent updates depend on the prior frame.
+let wireFrame = 0, wireHtml = "";
 window.dpUpdate = function (p) {
   if (!p) return;
+  if (p.base) {
+    if (wireFrame !== p.base) return -1;
+    const at = wireHtml.lastIndexOf(p.split);
+    if (at < 0) return -1;
+    p.html = wireHtml.slice(0, at) + p.tail;
+  }
+  if (p.frame) {
+    wireFrame = p.frame;
+    wireHtml = p.html;
+  } else if (typeof p.html === "string") {
+    wireFrame = 0;
+    wireHtml = "";
+  }
   if (pressTimer) {
     const h = pressHeld = pressHeld || {};
     if (p.chrome) h.chrome = Object.assign(h.chrome || {}, p.chrome);
-    if (typeof p.html === "string") h.html = p.html;
+    if (typeof p.html === "string") { h.html = p.html; h.frame = p.frame; }
     if (p.toasts) h.toasts = (h.toasts || []).concat(p.toasts);
-    return;
+    return p.frame;
   }
   /* CHROME FIRST. It carries the chat identity, and setTranscript()'s selection-hold has
      to learn the chat changed BEFORE it decides whether to paint - otherwise a switch
@@ -50,6 +66,7 @@ window.dpUpdate = function (p) {
   if (p.chrome) { S = Object.assign({}, S, p.chrome); renderChrome(); }
   if (typeof p.html === "string") setTranscript(p.html);
   (p.toasts || []).forEach(t => showToast(t));
+  return p.frame;
 };
 
 window.dpEvent = function (e) {

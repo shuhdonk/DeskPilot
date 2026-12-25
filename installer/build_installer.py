@@ -519,6 +519,29 @@ def guard_version_is_new(version: str, allow_duplicate: bool) -> None:
         f"  If this really is a rebuild of the same source, pass --allow-duplicate.")
 
 
+# ctranslate2, onnxruntime and espeak-ng need these next to the app. PyInstaller only
+# warns when it cannot find them, so 1.2.302 was built with no working voice.
+CPP_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+
+
+def _missing_runtime(folders) -> list:
+    found = {p.name.lower() for d in folders if Path(d).is_dir() for p in Path(d).iterdir()}
+    return [n for n in CPP_RUNTIME if n not in found]
+
+
+def check_cpp_runtime(folders=None) -> None:
+    """Stop before the freeze (and the release claim) if the runtime cannot be collected."""
+    if folders is None:
+        folders = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+        folders += [sys.base_prefix, os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")]
+    missing = _missing_runtime(folders)
+    if missing:
+        raise SystemExit(
+            "Microsoft C++ runtime not found: " + ", ".join(missing) +
+            "\n  Voice input and speech would not work in the shipped app."
+            "\n  Put a folder holding the 64-bit files on PATH, then build again.")
+
+
 def make_installer(version: str, iscc: Path) -> Path:
     OUT.mkdir(parents=True, exist_ok=True)
     run([iscc, f"/DAppVersion={version}",
@@ -569,6 +592,7 @@ def main() -> int:
         verify_release.preflight()
 
     if not args.skip_pyinstaller:
+        check_cpp_runtime()
         pyinstaller_build(version)
     if not DIST.is_dir():
         raise SystemExit(f"{DIST} missing - run without --skip-pyinstaller first")

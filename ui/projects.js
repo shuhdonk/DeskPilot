@@ -72,22 +72,66 @@
     q('[data-field=folder]').value=r.folder;dirty=true;if(after)after(r.folder)
   }
  }
- function create(folder,template){
+ function destinationPreview(){
+  const field=q('[data-field=name]'),parent=q('[data-field=folder]'),box=q('#destination'),save=q('.primary');
+  let generation=0,timer;
+  function update(search=false){
+   search=search===true;
+   const current=++generation,name=field.value,folder=parent.value;
+   clearTimeout(timer);save.disabled=true;save.textContent='Create project';
+   delete save.dataset.destination;delete save.dataset.nested;
+   box.textContent=name.trim()?(search?'Searching workspace…':'Checking folders…'):'Enter a name to see the destination.';
+   if(!name.trim())return;
+   timer=setTimeout(async()=>{
+    if(!box.isConnected||current!==generation)return;
+    const r=await call('projects','preview',{name,folder,search});
+    if(!box.isConnected||current!==generation)return;
+    if(!r||r.error||r.warning){box.textContent=r?.error||r?.warning||'Could not check the destination.';return}
+    const matches=r.matches.map(item=>{
+     const linked=projects.find(x=>x.name===item.profile)||projects.find(x=>x.folder===item.folder);
+     return {...item,linked}
+    });
+    let warning=r.registered?'This project name is already registered. Open it or change the name.':
+      r.exists?'That path already exists. Choose a folder below or change the name.':
+      r.nested?'The new folder would repeat its parent’s name.':
+      matches.length?'Similar folders already exist. Choose one or create a separate project.':'';
+    box.innerHTML=(r.destination?'<small>New project folder</small><p class="targetPath">'+esc(r.destination)+'</p>':'<p>Choose a parent folder to preview the new path.</p>')+
+     (warning?'<p class="targetWarning">'+esc(warning)+'</p>':'')+
+     matches.map(x=>'<div class="targetMatch"><span class="grow">'+esc(x.folder)+'</span>'+
+       button(x.linked?'Open '+x.linked.name:'Use this folder')+'</div>').join('')+
+     (r.limited?'<small>Only some matching locations could be checked.</small>':'')+
+     (r.searchable&&!search?button('Search deeper in workspace','findFolders'):search&&!matches.length?'<small>No matching folders found in the locations checked.</small>':'');
+    if(q('.findFolders'))q('.findFolders').onclick=()=>update(true);
+    box.querySelectorAll('.targetMatch button').forEach((b,i)=>b.onclick=()=>{
+     const item=matches[i];
+     if(item.linked)show(item.linked);
+     else create(item.folder,'',r.registered?'':name)
+    });
+    if(!r.destination||r.exists||r.registered)return;
+    save.dataset.destination=r.destination;
+    if(r.nested){save.dataset.nested='yes';save.textContent='Create nested project'}
+    else if(matches.length)save.textContent='Create separate project';
+    save.disabled=false
+   },180)
+  }
+  field.addEventListener('input',update);update();return update
+ }
+ function create(folder,template,suggested){
   reset();p=null;list();tab='Create';
   page.innerHTML='<h2>'+(template?'New project':'Import existing folder')+'</h2><p>'+(template?'Creates a new subfolder using the normalized project name. Existing folders are left untouched.':'DeskPilot checks file types and framework markers. Importing does not move files or run commands.')+'</p>'+
-   input('name','Project name',folder.split(/[\\/]/).pop(),80)+
-   (template?'<label>Template<select data-field="template">'+options(templates,template)+'</select></label>':'')+
-   folderField(folder,template?'Parent folder':'Project folder')+'<div id="analysis"></div>'+
-   '<div class="pair">'+(template?'':input('language','Language')+input('framework','Framework'))+'</div>'+button(template?'Create project':'Import project','primary');
+   (template?'<div class="pair">':'')+input('name','Project name',suggested??folder.split(/[\\/]/).pop(),80)+
+   (template?'<label>Template<select data-field="template">'+options(templates,template)+'</select></label></div>':'')+
+   folderField(folder,template?'Parent folder':'Project folder')+(template?'<div id="destination" aria-live="polite"></div>':'<div id="analysis"></div>')+
+   (template?'':'<div class="pair">'+input('language','Language')+input('framework','Framework')+'</div>')+button(template?'Create project':'Import project','primary');
   async function inspect(path){
    const el=q('#analysis');el.textContent='Checking files…';
    const r=await apiHub('analyze',{folder:path});
    if(!r||q('[data-field=folder]').value!==path)return;
-   el.textContent=r.count+(r.partial?'+':'')+' files found';
+   el.textContent=r.count+(r.partial?'+':'')+(r.count===1&&!r.partial?' file found':' files found');
    for(const k of ['language','framework'])q('[data-field='+k+']').value=r[k]
   }
   if(folder&&!template)inspect(folder);
-  pick(template?null:inspect);bindSave()
+  pick(template?destinationPreview():inspect);bindSave()
  }
  function bindSave(){
   q('.primary').onclick=async()=>{
@@ -95,6 +139,15 @@
    const data={...p};
    all('[data-field]').forEach(el=>data[el.dataset.field]=el.value);
    if(tab==='Create'&&(!data.folder||!data.name.trim())){note('Choose a folder and enter a name.',true);return}
+   if(tab==='Create'&&data.template){
+    const action=q('.primary');
+    if(action.disabled||!action.dataset.destination)return;
+    data.destination=action.dataset.destination;
+    if(action.dataset.nested){
+     if(!confirm('Create a second folder with the same project name?\n\n'+data.destination+'\n\nCancel to choose an existing folder instead.'))return;
+     data.confirm_nested=data.destination
+    }
+   }
    if(tab==='Tasks'&&q('#taskTitle').value.trim())q('.add').click();
    if(tab==='Tasks')data.tasks=all('.task').map(el=>({title:el.querySelector('input').value.trim(),state:el.querySelector('select').value}));
    working=true;page.inert=true;
@@ -178,12 +231,42 @@
    finally{working=false;page.inert=false}
    if(!result)return;
    await snapshots(box,result.id||args.id);
-   note(action==='restore'?result.restored+' file(s) restored. A safety snapshot was saved. Reopen any changed files in Develop.':
+   note(action==='restore'?result.restored+(result.restored===1?' file':' files')+' restored. A safety snapshot was saved. Reopen any changed files in Develop.':
     action==='mark'?(args.id?'Last known working version updated.':'Working marker cleared.'):'Snapshot saved.')
   }
   const title=q('#snapName');
   q('.primary').onclick=()=>mutate('save',{title:title.value},'Saving project files…');
   title.onkeydown=e=>{if(e.key==='Enter')q('.primary').click()};
+  const scope=document.createElement('details');
+  scope.innerHTML=`<summary>Snapshot coverage and warnings</summary>
+    <p>Excluded project-relative paths, one per line. * matches within a name. Protected files always stay excluded.</p>
+    <textarea rows="6" aria-label="Snapshot exclusions" style="width:100%"></textarea>
+    <div style="display:flex;flex-wrap:wrap;gap:6px"><button type="button">Preview only</button><button type="button">Save exclusions</button><button type="button">Reset to defaults</button></div>
+    <pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto"></pre>`;
+  const editor=scope.querySelector('textarea'), output=scope.querySelector('pre');
+  function coverage(data,preview=false){
+    const info=data.report||{};
+    if(!preview) editor.value=(data.rules||[]).join('\n');
+    const warnings=info.errors||[];
+    output.textContent=[preview?'Preview only':'Latest saved snapshot',
+      info.count==null?'No capture report yet':`${info.count} included · ${info.size.toLocaleString()} bytes`,
+      ...warnings,...Object.entries(info.excluded||{}).map(([k,v])=>k+' — '+v)].join('\n');
+    if(warnings.length)scope.open=true;
+  }
+  scope.querySelectorAll('button').forEach((b,i)=>b.onclick=async()=>{
+    const action=['preview','policy','reset'][i];
+    const data=await apiHub(i?'snapshot_policy':'snapshot_preview',{...model,reset:i===2,rules:editor.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)});
+    if(data){if(i&&box.isConnected)await snapshots(box);else coverage({report:data},true);}
+  });
+  q('.snapshotTop').append(scope);
+  coverage(data);
+  if(data.warnings?.length){
+    scope.open=true;
+    const warnings=document.createElement('p');
+    warnings.style.whiteSpace='pre-wrap';
+    warnings.textContent=data.warnings.map(w=>time(w)+' · '+w.kind+' · No usable snapshot saved: '+w.error).join('\n');
+    scope.prepend(warnings);
+  }
   if(!items.length)return;
   const left=q('#snapLeft'),right=q('#snapRight'),out=q('#snapDiff');
   if(chosen&&items.some(x=>x.id===chosen))right.value=chosen;
@@ -196,7 +279,7 @@
    const r=await apiHub('snapshot_compare',args);
    if(ticket!==revision)return;
    out.replaceChildren();if(!r)return;
-   if(!r.rows.length){out.textContent='These versions match.';return}
+   if(!r.rows.length){out.textContent='No differences in shared coverage. Exclusions and unrecorded legacy paths are not compared.';return}
    const live=!args.left,removed=r.rows.filter(x=>x.state==='Removed').length;
    out.innerHTML='<p>'+r.rows.length+(r.rows.length===1?' difference':' differences')+' · '+(live?'Select files to restore. Files added since the snapshot are kept unless explicitly selected for removal.':'Comparing saved versions. Choose Current files on the left to restore.')+'</p>'+
     (live?row(button('Select restorable','snapAll')+button('Clear','snapNone')+'<span class="grow"></span>'+button('Restore selected','restoreFiles')):'')+
@@ -227,8 +310,8 @@
     q('.snapNone').onclick=()=>{checks.forEach(x=>x.check.checked=false);count()};
     q('.restoreFiles').onclick=()=>{
      const selected=checks.filter(x=>x.check.checked),remove=selected.filter(x=>x.state==='Removed');
-     if(!selected.length||!confirm('Restore '+selected.length+' selected file(s) from “'+items.find(x=>x.id===args.right).title+'”?'+
-       (remove.length?'\n\nRemove '+remove.length+' file(s) absent from that snapshot:\n'+remove.slice(0,10).map(x=>x.path).join('\n'):'')+
+     if(!selected.length||!confirm('Restore '+selected.length+(selected.length===1?' selected file':' selected files')+' from “'+items.find(x=>x.id===args.right).title+'”?'+
+       (remove.length?'\n\nRemove '+remove.length+(remove.length===1?' file':' files')+' absent from that snapshot:\n'+remove.slice(0,10).map(x=>x.path).join('\n'):'')+
        '\n\nDeskPilot will save the current files first. Stop external programs that are writing to this folder.'))return;
      mutate('restore',{id:args.right,expected:r.expected,paths:selected.map(x=>x.path)},'Saving a safety snapshot and restoring files…')
     };
@@ -242,7 +325,7 @@
    const needle=q('#snapFilter').value.toLowerCase(),kind=q('#snapKind').value;
    const rows=items.filter(x=>(!kind||x.kind===kind)&&(x.title+' '+x.chat).toLowerCase().includes(needle));
    const target=q('#snapTimeline');
-   target.innerHTML=rows.map(x=>'<article class="version'+(x.id===green?' verified':'')+'"><div class="grow"><small>'+time(x)+' · '+esc(x.kind)+'</small><b>'+(x.id===green?'★ ':'')+esc(x.title)+'</b><small>'+x.count+' files · '+(x.size/1048576).toFixed(2)+' MiB</small>'+
+   target.innerHTML=rows.map(x=>'<article class="version'+(x.id===green?' verified':'')+'"><div class="grow"><small>'+time(x)+' · '+esc(x.kind)+'</small><b>'+(x.id===green?'★ ':'')+esc(x.title)+'</b><small>'+x.count+(x.count===1?' file':' files')+' · '+(x.size/1048576).toFixed(2)+' MiB</small>'+
       (x.cid?'<button class="sourceChat" title="Open conversation">'+esc(x.chat||'Chat')+' · '+x.messages+' messages</button>':'')+'</div>'+
        button('Compare / restore','restoreOne')+button(x.id===green?'Unmark':'Mark working','markGood')+'</article>').join('')||'<small>No matching snapshots.</small>';
    target.querySelectorAll('article').forEach((el,i)=>{
@@ -277,7 +360,7 @@
    try{
     const target=fresh?await createVisibleChat():S;
     if(!target?.current||target.error){note('Could not select a chat.',true);return}
-    const r=await apiHub('link',{...p,cid:target.current});
+    const r=await apiHub('link',{...p,cid:target.current,fresh});
     if(r?.linked){
       await call('state');
       if(fresh){hub.close();revealCreatedChat(target.current);$('text').focus()}

@@ -81,6 +81,10 @@ def project_brief(name):
         if not p:
             return ""
         lines = [f"{k.capitalize()}: {p[k]}" for k in ("folder", "language", "framework", "development", "instructions") if p.get(k)]
+        if p.get("run") == TEMPLATES["Python app"][3]["run"]:
+            lines.append("Projects > Run uses python main.py. When building an app, check for the "
+                         "template's Hello, DeskPilot! and callable-only test_main.py. If still present, "
+                         "wire the entry point to the actual app and test real behavior. Preserve user code.")
         return "Active project settings (use absolute paths within the allowed workspace)\n" + "\n".join(lines)
     except (ValueError, OSError, TypeError, KeyError):
         return ""
@@ -219,6 +223,98 @@ def directory(p):
     return root
 
 
+def destination(parent, key):
+    # Use the same computation for the preview and the exclusive mkdir.
+    target = parent / key
+    if target.is_symlink() or getattr(target, "is_junction", lambda: False)():
+        raise ValueError("Choose a different name. The destination is a linked path.")
+    return child(parent, key)
+
+
+def preview(data):
+    """Suggest paths without creating anything or walking entire project trees."""
+    key = app.project_key(data.get("name"))
+    if not key:
+        return {"warning": "Enter a project name with letters or numbers."}
+    parent = directory(data) if data.get("folder") else None
+    target = destination(parent, key) if parent else None
+    nested = bool(parent and app.project_key(parent.name) == key)
+    matches = {}
+    limited = False
+
+    def add(path, profile=""):
+        if not path or (path in matches and not profile):
+            return
+        matches[path] = {"folder": str(path), "profile": profile}
+
+    if nested:
+        add(parent)
+    if target and target.is_dir():
+        add(target)
+    profile = read(key)
+    if profile:
+        try:
+            add(checked(profile["folder"]), profile["name"])
+        except (ValueError, OSError):
+            limited = True
+    # Direct descendants only. Include normalized spellings on case-sensitive
+    # filesystems, even when there are several matches for the same key.
+    roots = [parent, app.projects_root()]
+    if getattr(app, "_ACTIVE_FILE_WORKSPACE", ""):
+        roots.append(app.default_workspace_root())
+    for base in dict.fromkeys(roots):
+        if not base or not base.is_dir():
+            continue
+        try:
+            base = checked(base)
+            exact = base / key
+            if visible(exact) and exact.is_dir():
+                add(checked(exact))
+            with os.scandir(base) as entries:
+                for i, entry in enumerate(entries):
+                    if i >= 2000 or len(matches) >= 12:
+                        limited = True
+                        break
+                    if app.project_key(entry.name) != key:
+                        continue
+                    path = Path(entry.path)
+                    if visible(path) and entry.is_dir(follow_symlinks=False):
+                        add(checked(path))
+        except (OSError, ValueError):
+            limited = True
+    # Only search more deeply on request. Skip linked paths and generated
+    # trees, bound both work and returned results, and disclose truncation.
+    if data.get('search') and getattr(app, '_ACTIVE_FILE_WORKSPACE', ''):
+        start = time.monotonic()
+        queue = [checked(app.default_workspace_root())]
+        scanned = 0
+        for base in queue:
+            if len(matches) >= 12 or scanned >= 20000 or time.monotonic() - start >= 1.5:
+                limited = True
+                break
+            try:
+                with os.scandir(base) as entries:
+                    for entry in entries:
+                        scanned += 1
+                        if scanned >= 20000 or len(matches) >= 12 or time.monotonic() - start >= 1.5:
+                            limited = True
+                            break
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                        path = Path(entry.path)
+                        if not visible(path) or entry.name in {'_scratch', '_archive', '_agents', 'Agents'}:
+                            continue
+                        if app.project_key(entry.name) == key:
+                            add(checked(path))
+                        queue.append(path)
+            except (OSError, ValueError):
+                limited = True
+    return dict(destination=str(target) if target else "", nested=nested,
+                searchable=bool(getattr(app, '_ACTIVE_FILE_WORKSPACE', '')),
+                exists=bool(target and target.exists()), registered=bool(profile),
+                matches=list(matches.values()), limited=limited)
+
+
 def save(data):
     p = required(data) if data.get("updated") else {}
     name, folder, _ = app.resolve_project(data["name"])
@@ -240,7 +336,13 @@ def save(data):
         raise ValueError("Instructions can use 8,000 characters and other fields 2,000.")
     if template:
         lang, framework, sources, commands = TEMPLATES[template]
-        root = child(root, app.project_key(name))
+        key = app.project_key(name)
+        nested = app.project_key(root.name) == key
+        root = destination(root, key)
+        if data.get("destination", str(root)) != str(root):
+            raise ValueError("The destination changed. Check the folder and try again.")
+        if nested and data.get("confirm_nested") != str(root):
+            raise ValueError("Confirm the nested project folder or import the parent instead.")
         root.mkdir(exist_ok=False)
         for filename, content in {"README.md":"# "+name+"\n", **sources}.items():
             with (root/filename).open("x",encoding="utf-8") as f:
@@ -262,6 +364,8 @@ def dispatch(api, action, data):
         rows = [json.loads(path.read_text("utf-8")) for path in store().glob("*.json")]
         return {"projects":sorted(rows,key=lambda p:p["updated"],reverse=True),
                 "templates":list(TEMPLATES), "workspace":str(app.projects_root())}
+    if action == "preview":
+        return preview(data)
     if action == "pick":
         path = app.filedialog.askdirectory(title="Select a project folder")
         return {"folder":str(checked(path))} if path else {"cancelled":True}
@@ -292,6 +396,21 @@ def dispatch(api, action, data):
             raise ValueError("Select an idle chat and retry.")
         if action == "link":
             directory(p)
+            if data.get("fresh") is True:
+                chat = w.current_chat()
+                if chat and not chat.get("messages") and chat.get("title") == "New Chat":
+                    titles = {str(c.get("title") or "").strip().casefold()
+                              for k, c in w.chats["chats"].items() if k != cid}
+                    title = p["name"]
+                    number = 2
+                    while title.casefold() in titles:
+                        title = f'{p["name"]} ({number})'
+                        number += 1
+                    chat["title"] = title
+                    chat["_project_named"] = True
+                    # Linking normally saves both changes in one write.
+                    if chat.get("project") == p["name"]:
+                        app.save_chats(w.chats)
             w._set_active_project(p["name"],chat_id=cid)
             w._update_project_topbar()
             w._refresh_chat_list()

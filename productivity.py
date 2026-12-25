@@ -52,7 +52,7 @@ def transcript(chat):
             continue
         text=recovery.text_of(m)
         files=attachments(m)
-        if text or files:
+        if (text or files) and not app.model_call.own_note(text):
             rows.append(dict(index=i,role=m["role"],text=text,attachments=files,
                              model=m.get("dp_model",""),time=str(m.get("ts") or "")))
     return dict(title=chat.get("title") or "Untitled",project=app.chat_project(chat),messages=rows)
@@ -310,6 +310,15 @@ class Desk:
                       if e["cid"] in w.chats["chats"]),
                     waiting=len(getattr(w,"_steer_queue",[])) if w.current_chat_id==getattr(w,"_run_chat_id",None) else 0)
 
+    def pending_bubbles(self):
+        """Snapshot display fields only. Never send attachment data to the page."""
+        w = self.w
+        if not w.current_chat_id or w.current_chat_id != w._run_chat_id or not w._steer_queue:
+            return ()
+        with w._steer_lock:
+            return tuple((x if isinstance(x, str) else x[0]["text"] if editable(x) else "",
+                          tuple(attachments(dict(content=x)))) for x in w._steer_queue)
+
     def queue(self,d,cid):
         w=self.w
         with w._steer_lock:
@@ -337,8 +346,6 @@ class Desk:
                     j=i+(1 if op=="down" else -1)
                     if 0<=j<len(q):
                         q[i],q[j]=q[j],q[i]
-                if op=="remove" and "Queued for the next step" in getattr(getattr(w,"status_label",None),"opts",{}).get("text",""):
-                    w._set_status(f"Queued for the next step ({len(q)} waiting)" if q else "Queue empty")
                 w._chrome_dirty=True
             return dict(token=token(),rows=[dict(editable=editable(x),text=x if isinstance(x,str)
                         else x[0]["text"] if editable(x) else "",files=attachments(dict(content=x))) for x in q])

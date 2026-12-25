@@ -1274,6 +1274,10 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
   font-size:calc(var(--cfs) * 0.77); letter-spacing:.06em; text-transform:uppercase;
   color:var(--dim); font-weight:700}
 .transcript .turn.user .body{color:var(--text)}
+.transcript .pending-turn .body{white-space:pre-wrap}
+.transcript .pending-turn .queue-label{display:inline-block;margin-left:10px;padding:1px 8px;
+  border-radius:12px;background:color-mix(in srgb,var(--accent) 15%,transparent);
+  color:var(--text);text-transform:none;letter-spacing:normal;font-weight:600}
 .transcript .turn.user.review-turn{max-width:min(100%,780px);background:var(--surface);
  border-color:var(--border);border-radius:10px;padding:0}
 .review-report>summary{padding:8px 12px;cursor:pointer;color:var(--dim);font-size:max(12px,.92em);
@@ -1549,6 +1553,13 @@ body.slim #sash{display:none}
 .hub aside{background:var(--surface);border-right:1px solid var(--border);padding:14px 10px;overflow:auto}
 .hub section{padding:18px 22px;overflow:auto;min-width:0}
 .hub h2,.hub h3,.hub p{margin:0 0 10px;overflow-wrap:anywhere}
+.hub #destination{margin:6px 0 12px;padding:10px 14px;border:1px solid var(--border);border-radius:10px;background:var(--surface);font-size:13px;overflow-wrap:anywhere}
+.hub #destination:empty{display:none}
+.hub #destination .targetPath{font-size:13px;color:var(--text);margin:4px 0}
+.hub #destination .targetWarning{color:var(--text);border-left:3px solid var(--accent);padding-left:8px;margin:8px 0}
+.hub .targetMatch{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--border)}
+.hub .targetMatch span{overflow-wrap:anywhere;flex-basis:190px}
+.hub .targetMatch button{white-space:normal;overflow-wrap:anywhere;max-width:100%}
 .hub h2{font-size:21px}.hub h3{font-size:14px;margin-top:16px}
 .hub small,.hub p,.hub label,.hub time{font-size:12px;color:var(--dim)}
 .hub small{display:block;overflow-wrap:anywhere}
@@ -1898,6 +1909,7 @@ body.minimalist .shell.mini-stack .chatlist{min-height:0;overflow:visible}
       <div class="composer-inner">
         <div class="chips hidden" id="qchips"></div>
         <div class="chips hidden" id="editbar"></div>
+        <div id="sendingDraft" role="status" hidden style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim);padding:4px 0"></div>
         <button type="button" id="recoverDraft" class="p-btn hidden">Restore unsent draft</button>
         <div class="tools-off-bar hidden" id="toolsOffBar" role="status">
           <span>All tools are off, so the assistant can only talk.</span>
@@ -1920,7 +1932,7 @@ body.minimalist .shell.mini-stack .chatlist{min-height:0;overflow:visible}
               <button class="icon-action" id="tts" title="Read aloud" aria-label="Read aloud" aria-pressed="false">🔊</button>
               <div class="send-spacer"></div>
               <button class="stop hidden" id="stop" title="Stop the current turn">Stop</button>
-              <button class="stop hidden" id="stopAll" title="Stop this chat's turn, agents, reviews, workflow and background commands">Stop All</button>
+              <button class="stop hidden" id="stopAll" title="Stop this chat's turn, agents, reviews, handoff notes, workflow and background commands">Stop All</button>
               <button class="send" id="send">Send</button>
             </div>
           </div>
@@ -1977,6 +1989,10 @@ body.minimalist .shell.mini-stack .chatlist{min-height:0;overflow:visible}
         <label class="toggle" id="toolsOffWrap"
                title="Turn every tool off at once; unchecking restores each tool's previous permission">
           <input type="checkbox" id="toolsOffBox"><span>Tools off</span>
+        </label>
+        <label class="toggle" id="reviewsOffWrap"
+               title="No review agents until you untick it. Stops reviews that are running. Your review settings are kept, and Agents > Review last changes still works">
+          <input type="checkbox" id="reviewsOffBox"><span>Reviews off</span>
         </label>
         <div class="ctrl-spacer"></div>
         <button class="dtext" id="advanced" title="Thinking, temperature, Studio and prompt"></button>
@@ -2568,19 +2584,29 @@ function paintTimings(){
  $("t-tps").textContent=isMinimal()?(rate.split(/\s*·\s*/).find(s=>/tok\/s/i.test(s))||""):rate;
  $("t-ttft").textContent=S.ttft?"TTFT "+S.ttft+"s":split[1]?"TTFT "+split[1]:"";
 }
-let shownPlanLimit=0;
+let shownPlanLimit=0, shownPlanPause=0;
+function planBar(kind,text,label,go){
+ $('planNotice')?.remove();
+ const bar=document.createElement('div');
+ bar.id='planNotice';
+ bar.dataset.kind=kind;
+ bar.setAttribute('role','alert');
+ bar.style.cssText='display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px 10px;margin-bottom:6px;border:1px solid var(--warning);border-radius:8px;font-size:13px';
+ bar.innerHTML='<span style="flex:1 1 190px">'+pEsc(text)+'</span><button class="p-btn" id="planReview">'+label+'</button><button class="p-btn" id="planDismiss">Dismiss</button>';
+ $('text').closest('.composer').before(bar);
+ $('planReview').onclick=go;
+ $('planDismiss').onclick=()=>bar.remove();
+}
 function deskStatus(){
  if(S.plan_limit_notice && shownPlanLimit!==S.plan_limit_notice){
    shownPlanLimit=S.plan_limit_notice;
-   $('planNotice')?.remove();
-   const bar=document.createElement('div');
-   bar.id='planNotice';
-   bar.setAttribute('role','alert');
-   bar.style.cssText='display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px 10px;margin-bottom:6px;border:1px solid var(--warning);border-radius:8px;font-size:13px';
-   bar.innerHTML='<span style="flex:1 1 190px">ChatGPT reported an app or plan limit. Plan requests paused. Resume in Settings &gt; Connections.</span><button class="p-btn" id="planReview">Manage usage</button><button class="p-btn" id="planDismiss">Dismiss</button>';
-   $('text').closest('.composer').before(bar);
-   $('planReview').onclick=()=>call('open_url','https://chatgpt.com/settings/usage');
-   $('planDismiss').onclick=()=>bar.remove();
+   planBar('limit','ChatGPT reported an app or plan limit. Plan requests paused. Resume in Settings > Models after checking usage.','Manage usage',()=>call('open_url','https://chatgpt.com/settings/usage'));
+ }
+ const paused=S.plan_paused||{};
+ if((paused.at||0)!==shownPlanPause){
+   shownPlanPause=paused.at||0;
+   if(paused.text)planBar('paused','Your message was not sent. '+paused.text,'Open Settings',()=>call('open_settings'));
+   else if($('planNotice')?.dataset.kind==='paused')$('planNotice').remove();
  }
  const status=S.server?(S.endpoint_status||'Unknown'):'No server';
  const conn=$('connection');conn.classList.toggle('good',status==='Connected');
@@ -2597,7 +2623,7 @@ function deskStatus(){
  $('ctxPercent').textContent=S.ctx_window?Math.round(S.ctx_pct||0)+'%':'';
  const jobs=[...(S.panel_bg||[]),...(S.panel_live||[])].filter(x=>x.running||x.state==='running').length,
        agents=(S.panel_agents||[]).filter(agentActive).length, count=jobs+agents;
- $('jobLabel').textContent=count?count+' background task'+(count===1?'':'s'):(S.busy?(/^Generating tool/.test(S.status||'')?'Generating tool request':'Working'):'Idle');
+ $('jobLabel').textContent=count?count+' background task'+(count===1?'':'s'):(S.busy?'Working':S.stopped?'Stopped':'Idle');
  $('jobs').title=jobs+' active commands, '+agents+' active agents or reviews';
  $('jobs').classList.toggle('active',count>0||!!S.busy);
  $('jobs').onclick=()=>revealPanel(jobs||!agents?'shell':'agents');
@@ -2741,22 +2767,66 @@ function bindDesk(){
     q('[data-field=folder]').value=r.folder;dirty=true;if(after)after(r.folder)
   }
  }
- function create(folder,template){
+ function destinationPreview(){
+  const field=q('[data-field=name]'),parent=q('[data-field=folder]'),box=q('#destination'),save=q('.primary');
+  let generation=0,timer;
+  function update(search=false){
+   search=search===true;
+   const current=++generation,name=field.value,folder=parent.value;
+   clearTimeout(timer);save.disabled=true;save.textContent='Create project';
+   delete save.dataset.destination;delete save.dataset.nested;
+   box.textContent=name.trim()?(search?'Searching workspace…':'Checking folders…'):'Enter a name to see the destination.';
+   if(!name.trim())return;
+   timer=setTimeout(async()=>{
+    if(!box.isConnected||current!==generation)return;
+    const r=await call('projects','preview',{name,folder,search});
+    if(!box.isConnected||current!==generation)return;
+    if(!r||r.error||r.warning){box.textContent=r?.error||r?.warning||'Could not check the destination.';return}
+    const matches=r.matches.map(item=>{
+     const linked=projects.find(x=>x.name===item.profile)||projects.find(x=>x.folder===item.folder);
+     return {...item,linked}
+    });
+    let warning=r.registered?'This project name is already registered. Open it or change the name.':
+      r.exists?'That path already exists. Choose a folder below or change the name.':
+      r.nested?'The new folder would repeat its parent’s name.':
+      matches.length?'Similar folders already exist. Choose one or create a separate project.':'';
+    box.innerHTML=(r.destination?'<small>New project folder</small><p class="targetPath">'+esc(r.destination)+'</p>':'<p>Choose a parent folder to preview the new path.</p>')+
+     (warning?'<p class="targetWarning">'+esc(warning)+'</p>':'')+
+     matches.map(x=>'<div class="targetMatch"><span class="grow">'+esc(x.folder)+'</span>'+
+       button(x.linked?'Open '+x.linked.name:'Use this folder')+'</div>').join('')+
+     (r.limited?'<small>Only some matching locations could be checked.</small>':'')+
+     (r.searchable&&!search?button('Search deeper in workspace','findFolders'):search&&!matches.length?'<small>No matching folders found in the locations checked.</small>':'');
+    if(q('.findFolders'))q('.findFolders').onclick=()=>update(true);
+    box.querySelectorAll('.targetMatch button').forEach((b,i)=>b.onclick=()=>{
+     const item=matches[i];
+     if(item.linked)show(item.linked);
+     else create(item.folder,'',r.registered?'':name)
+    });
+    if(!r.destination||r.exists||r.registered)return;
+    save.dataset.destination=r.destination;
+    if(r.nested){save.dataset.nested='yes';save.textContent='Create nested project'}
+    else if(matches.length)save.textContent='Create separate project';
+    save.disabled=false
+   },180)
+  }
+  field.addEventListener('input',update);update();return update
+ }
+ function create(folder,template,suggested){
   reset();p=null;list();tab='Create';
   page.innerHTML='<h2>'+(template?'New project':'Import existing folder')+'</h2><p>'+(template?'Creates a new subfolder using the normalized project name. Existing folders are left untouched.':'DeskPilot checks file types and framework markers. Importing does not move files or run commands.')+'</p>'+
-   input('name','Project name',folder.split(/[\\/]/).pop(),80)+
-   (template?'<label>Template<select data-field="template">'+options(templates,template)+'</select></label>':'')+
-   folderField(folder,template?'Parent folder':'Project folder')+'<div id="analysis"></div>'+
-   '<div class="pair">'+(template?'':input('language','Language')+input('framework','Framework'))+'</div>'+button(template?'Create project':'Import project','primary');
+   (template?'<div class="pair">':'')+input('name','Project name',suggested??folder.split(/[\\/]/).pop(),80)+
+   (template?'<label>Template<select data-field="template">'+options(templates,template)+'</select></label></div>':'')+
+   folderField(folder,template?'Parent folder':'Project folder')+(template?'<div id="destination" aria-live="polite"></div>':'<div id="analysis"></div>')+
+   (template?'':'<div class="pair">'+input('language','Language')+input('framework','Framework')+'</div>')+button(template?'Create project':'Import project','primary');
   async function inspect(path){
    const el=q('#analysis');el.textContent='Checking files…';
    const r=await apiHub('analyze',{folder:path});
    if(!r||q('[data-field=folder]').value!==path)return;
-   el.textContent=r.count+(r.partial?'+':'')+' files found';
+   el.textContent=r.count+(r.partial?'+':'')+(r.count===1&&!r.partial?' file found':' files found');
    for(const k of ['language','framework'])q('[data-field='+k+']').value=r[k]
   }
   if(folder&&!template)inspect(folder);
-  pick(template?null:inspect);bindSave()
+  pick(template?destinationPreview():inspect);bindSave()
  }
  function bindSave(){
   q('.primary').onclick=async()=>{
@@ -2764,6 +2834,15 @@ function bindDesk(){
    const data={...p};
    all('[data-field]').forEach(el=>data[el.dataset.field]=el.value);
    if(tab==='Create'&&(!data.folder||!data.name.trim())){note('Choose a folder and enter a name.',true);return}
+   if(tab==='Create'&&data.template){
+    const action=q('.primary');
+    if(action.disabled||!action.dataset.destination)return;
+    data.destination=action.dataset.destination;
+    if(action.dataset.nested){
+     if(!confirm('Create a second folder with the same project name?\n\n'+data.destination+'\n\nCancel to choose an existing folder instead.'))return;
+     data.confirm_nested=data.destination
+    }
+   }
    if(tab==='Tasks'&&q('#taskTitle').value.trim())q('.add').click();
    if(tab==='Tasks')data.tasks=all('.task').map(el=>({title:el.querySelector('input').value.trim(),state:el.querySelector('select').value}));
    working=true;page.inert=true;
@@ -2847,12 +2926,42 @@ function bindDesk(){
    finally{working=false;page.inert=false}
    if(!result)return;
    await snapshots(box,result.id||args.id);
-   note(action==='restore'?result.restored+' file(s) restored. A safety snapshot was saved. Reopen any changed files in Develop.':
+   note(action==='restore'?result.restored+(result.restored===1?' file':' files')+' restored. A safety snapshot was saved. Reopen any changed files in Develop.':
     action==='mark'?(args.id?'Last known working version updated.':'Working marker cleared.'):'Snapshot saved.')
   }
   const title=q('#snapName');
   q('.primary').onclick=()=>mutate('save',{title:title.value},'Saving project files…');
   title.onkeydown=e=>{if(e.key==='Enter')q('.primary').click()};
+  const scope=document.createElement('details');
+  scope.innerHTML=`<summary>Snapshot coverage and warnings</summary>
+    <p>Excluded project-relative paths, one per line. * matches within a name. Protected files always stay excluded.</p>
+    <textarea rows="6" aria-label="Snapshot exclusions" style="width:100%"></textarea>
+    <div style="display:flex;flex-wrap:wrap;gap:6px"><button type="button">Preview only</button><button type="button">Save exclusions</button><button type="button">Reset to defaults</button></div>
+    <pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto"></pre>`;
+  const editor=scope.querySelector('textarea'), output=scope.querySelector('pre');
+  function coverage(data,preview=false){
+    const info=data.report||{};
+    if(!preview) editor.value=(data.rules||[]).join('\n');
+    const warnings=info.errors||[];
+    output.textContent=[preview?'Preview only':'Latest saved snapshot',
+      info.count==null?'No capture report yet':`${info.count} included · ${info.size.toLocaleString()} bytes`,
+      ...warnings,...Object.entries(info.excluded||{}).map(([k,v])=>k+' — '+v)].join('\n');
+    if(warnings.length)scope.open=true;
+  }
+  scope.querySelectorAll('button').forEach((b,i)=>b.onclick=async()=>{
+    const action=['preview','policy','reset'][i];
+    const data=await apiHub(i?'snapshot_policy':'snapshot_preview',{...model,reset:i===2,rules:editor.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)});
+    if(data){if(i&&box.isConnected)await snapshots(box);else coverage({report:data},true);}
+  });
+  q('.snapshotTop').append(scope);
+  coverage(data);
+  if(data.warnings?.length){
+    scope.open=true;
+    const warnings=document.createElement('p');
+    warnings.style.whiteSpace='pre-wrap';
+    warnings.textContent=data.warnings.map(w=>time(w)+' · '+w.kind+' · No usable snapshot saved: '+w.error).join('\n');
+    scope.prepend(warnings);
+  }
   if(!items.length)return;
   const left=q('#snapLeft'),right=q('#snapRight'),out=q('#snapDiff');
   if(chosen&&items.some(x=>x.id===chosen))right.value=chosen;
@@ -2865,7 +2974,7 @@ function bindDesk(){
    const r=await apiHub('snapshot_compare',args);
    if(ticket!==revision)return;
    out.replaceChildren();if(!r)return;
-   if(!r.rows.length){out.textContent='These versions match.';return}
+   if(!r.rows.length){out.textContent='No differences in shared coverage. Exclusions and unrecorded legacy paths are not compared.';return}
    const live=!args.left,removed=r.rows.filter(x=>x.state==='Removed').length;
    out.innerHTML='<p>'+r.rows.length+(r.rows.length===1?' difference':' differences')+' · '+(live?'Select files to restore. Files added since the snapshot are kept unless explicitly selected for removal.':'Comparing saved versions. Choose Current files on the left to restore.')+'</p>'+
     (live?row(button('Select restorable','snapAll')+button('Clear','snapNone')+'<span class="grow"></span>'+button('Restore selected','restoreFiles')):'')+
@@ -2896,8 +3005,8 @@ function bindDesk(){
     q('.snapNone').onclick=()=>{checks.forEach(x=>x.check.checked=false);count()};
     q('.restoreFiles').onclick=()=>{
      const selected=checks.filter(x=>x.check.checked),remove=selected.filter(x=>x.state==='Removed');
-     if(!selected.length||!confirm('Restore '+selected.length+' selected file(s) from “'+items.find(x=>x.id===args.right).title+'”?'+
-       (remove.length?'\n\nRemove '+remove.length+' file(s) absent from that snapshot:\n'+remove.slice(0,10).map(x=>x.path).join('\n'):'')+
+     if(!selected.length||!confirm('Restore '+selected.length+(selected.length===1?' selected file':' selected files')+' from “'+items.find(x=>x.id===args.right).title+'”?'+
+       (remove.length?'\n\nRemove '+remove.length+(remove.length===1?' file':' files')+' absent from that snapshot:\n'+remove.slice(0,10).map(x=>x.path).join('\n'):'')+
        '\n\nDeskPilot will save the current files first. Stop external programs that are writing to this folder.'))return;
      mutate('restore',{id:args.right,expected:r.expected,paths:selected.map(x=>x.path)},'Saving a safety snapshot and restoring files…')
     };
@@ -2911,7 +3020,7 @@ function bindDesk(){
    const needle=q('#snapFilter').value.toLowerCase(),kind=q('#snapKind').value;
    const rows=items.filter(x=>(!kind||x.kind===kind)&&(x.title+' '+x.chat).toLowerCase().includes(needle));
    const target=q('#snapTimeline');
-   target.innerHTML=rows.map(x=>'<article class="version'+(x.id===green?' verified':'')+'"><div class="grow"><small>'+time(x)+' · '+esc(x.kind)+'</small><b>'+(x.id===green?'★ ':'')+esc(x.title)+'</b><small>'+x.count+' files · '+(x.size/1048576).toFixed(2)+' MiB</small>'+
+   target.innerHTML=rows.map(x=>'<article class="version'+(x.id===green?' verified':'')+'"><div class="grow"><small>'+time(x)+' · '+esc(x.kind)+'</small><b>'+(x.id===green?'★ ':'')+esc(x.title)+'</b><small>'+x.count+(x.count===1?' file':' files')+' · '+(x.size/1048576).toFixed(2)+' MiB</small>'+
       (x.cid?'<button class="sourceChat" title="Open conversation">'+esc(x.chat||'Chat')+' · '+x.messages+' messages</button>':'')+'</div>'+
        button('Compare / restore','restoreOne')+button(x.id===green?'Unmark':'Mark working','markGood')+'</article>').join('')||'<small>No matching snapshots.</small>';
    target.querySelectorAll('article').forEach((el,i)=>{
@@ -2946,7 +3055,7 @@ function bindDesk(){
    try{
     const target=fresh?await createVisibleChat():S;
     if(!target?.current||target.error){note('Could not select a chat.',true);return}
-    const r=await apiHub('link',{...p,cid:target.current});
+    const r=await apiHub('link',{...p,cid:target.current,fresh});
     if(r?.linked){
       await call('state');
       if(fresh){hub.close();revealCreatedChat(target.current);$('text').focus()}
@@ -3071,7 +3180,7 @@ $("sideBtn").onclick = () => call("toggle_sidebar");
      small(data.index)+small(N(data.size)+' / '+(data.workspace_chars?N(data.workspace_chars)+' characters':'off'))+
      meter(data.size,data.workspace_chars)+data.issues.map(small).join(''))+
     selected.map((p,i)=>card(row('<b class="grow">'+E(p.name)+'</b>'+btn('Read'+i,'Documents')+btn('Plan'+i,'Review',!!p.changes))+
-      small(N(p.files)+' files · '+N(p.size)+' / '+(data.cfg.project?N(data.cfg.project)+' index characters':'off'))+
+      small(N(p.files)+(p.files===1?' file':' files')+' · '+N(p.size)+' / '+(data.cfg.project?N(data.cfg.project)+' index characters':'off'))+
       meter(p.size,data.cfg.project)+small(p.issues.length||p.changes?p.issues.length+(p.issues.length===1?' check':' checks')+' to review · '+p.changes+(p.changes===1?' proposed file change':' proposed file changes'):'No issues found by the index checks'))).join('')+
     (!ps.length?small('Use Projects to create your first project.'):'');
    click('Index',()=>openDoc('@index'));click('Manage',()=>move('',5));
@@ -3297,7 +3406,7 @@ const kinds=['Note','Specification','Decision','Preference','Requirement','Lesso
    const receipt=data.rebuild?'Rebuilt '+at(data.rebuild.at)+' - '+N(data.rebuild.total)+' sections indexed.':lastRebuild?.root===data.root?lastRebuild.message:'';
    page.innerHTML=head('Maintenance',project?'Review unlisted documents, invalid links and aging notes. Long indexes can be split into complete sections. Ambiguous references stay unchanged.':'Review workspace registrations. Select a project above to check and repair its own index.')+
     card('<h3>'+(p?'Project index':'Workspace index')+'</h3>'+issues.map(x=>small('• '+x)).join('')+
-      (!issues.length?small('No index issues detected.'):'')+(p?small(N(p.changes)+' proposed file changes including eligible section splits.'):'')+btn('Repair','Preview repairs',true))+
+      (!issues.length?small('No index issues detected.'):'')+(p?small(N(p.changes)+(p.changes===1?' proposed file change':' proposed file changes')+' including eligible section splits.'):'')+btn('Repair','Preview repairs',true))+
     card('<h3>Local search catalog</h3>'+small(data.fts?'SQLite FTS5 · sections are refreshed on search.':'SQLite keyword fallback · FTS5 unavailable.')+
       small('Rebuilding refreshes Markdown and clears cached embeddings. '+N(data.vectors||0)+' cached vectors across this workspace.')+row(btn('Rebuild','Rebuild catalog')+btn('ClearVectors','Clear vectors only'))+(receipt?'<p role="status" id="mmReceipt"><strong>'+E(receipt)+'</strong></p>':''))+
     card('<h3>Transfer all memory</h3>'+small('The ZIP contains workspace and project Markdown plus the global ledger. It can contain personal information. Review imported replacements before applying.')+
@@ -3593,18 +3702,81 @@ function readingSelected() {
   return !!(a && f && tr.contains(a) && tr.contains(f));
 }
 
+// Compare renderer output, never decorated DOM. The markers stand only between complete siblings. What is before the
+// first sibling that changed stays as it is. If that one is an answer, what is before its first changed block stays too.
+// Blank lines are siblings of their own, and how many of them follow the answer changes all the time while it grows.
+function patchStream(html) {
+  if (!trHtml) return false;
+  const open = '<div class="turn asst">', close = "</div>";
+  // The first sibling that changed: its text before and now, the marker in front of it and the siblings after it
+  function change(parent, name, before, after) {
+    const sep = "\n<!--" + name + "-->", a = before.split(sep), b = after.split(sep);
+    let i = 0;
+    while (i < Math.min(a.length,b.length)-1 && a[i] === b[i]) i++;
+    let mark = null;
+    for (let n = parent.firstChild, left = i; left && n; n = n.nextSibling)
+      if (n.nodeType === 8 && n.data === name && !--left) mark = n;
+    return i && !mark ? null : {was:a[i], now:b[i], mark, more:b.slice(i+1).map(x => sep + x).join("")};
+  }
+  function replace(parent, after, tail) {
+    const fragment = document.createElement("template");
+    fragment.innerHTML = tail;
+    while (parent.lastChild !== after) parent.lastChild.remove();
+    parent.append(fragment.content);
+  }
+  const top = change(tr, "dp-turn", trHtml, html);
+  if (!top) return false;
+  const turn = top.mark ? top.mark.nextSibling : tr.firstChild;
+  if (turn?.nodeType === 1 && turn.matches(".turn.asst") &&
+      [top.was,top.now].every(s => s.startsWith(open) && s.endsWith(close) && !s.includes('<div class="turn ',open.length))) {
+    const inner = change(turn, "dp-block", ...[top.was,top.now].map(s => s.slice(open.length,-close.length)));
+    if (inner?.mark) {
+      replace(turn, inner.mark, inner.now + inner.more);
+      replace(tr, turn, top.more);
+      return true;
+    }
+  }
+  if (!top.mark) return false;
+  replace(tr, top.mark, top.now + top.more);
+  return true;
+}
+// Most reasoning frames just extend a text node. Keep that node, its
+// ancestors and all decorated history intact. Any markup change falls back
+// to the regular block renderer, including escaping and link handling.
+function appendStreamText(html) {
+  if (!trHtml || html.length <= trHtml.length) return false;
+  const turn = tr.lastElementChild;
+  if (!turn?.matches(".turn.asst")) return false;
+  const line = turn.lastElementChild;
+  if (!line?.matches("div.dim,div.asst_body") || line.hasAttribute("data-tool")) return false;
+  let leaf = line.lastChild, end = "</div></div>";
+  if (leaf?.nodeName === "SPAN") { end = "</span>" + end; leaf = leaf.lastChild; }
+  if (leaf?.nodeType !== Node.TEXT_NODE || !trHtml.endsWith(end) || !html.endsWith(end)) return false;
+  const at = trHtml.length - end.length;
+  const extra = html.slice(at, -end.length);
+  if (/[<&\r\0]/.test(extra) || !html.startsWith(trHtml.slice(0,at))) return false;
+  leaf.appendData(extra);
+  return true;
+}
 function setTranscript(html) {
+  if (html === trHtml && trOwner === S.current) pendingHtml = null;
   if (html === trHtml && trOwner === S.current) return;   // nothing changed in this chat
   if (readingSelected()) { pendingHtml = html; return; }   // hold it; paint on release
   pendingHtml = null;
+  if (trOwner === S.current && appendStreamText(html)) {
+    trHtml = html;
+    if (stick) tr.scrollTop = tr.scrollHeight;
+    return;
+  }
   const restoreActivity = window.beforeActivityPaint?.();
   // Keep a user's expanded report open through streaming repaints in this chat.
   const sameChat=trOwner===S.current;
   const openReviews=new Set(sameChat?[...tr.querySelectorAll("details.review-report[open]")].map(e=>e.dataset.report):[]);
   const focused=sameChat&&document.activeElement?.closest?.("details.review-report > summary")?.parentElement.dataset.report;
+  const patched = sameChat && patchStream(html);
   trHtml = html;
   trOwner = S.current;
-  tr.innerHTML = html;
+  if (!patched) tr.innerHTML = html;
   hideQPop();   // the block the popover was anchored to no longer exists
   decorate();
   foldReviews(openReviews,focused);
@@ -3622,30 +3794,15 @@ document.addEventListener("selectionchange", () => {
 // A report can share a wake-up with team questions. Only headers marked by
 // the renderer for actual automated reviews get a disclosure. User text,
 // including a pasted report, never opts itself in.
+function reviewTitle(line){
+  const m=/^Round (\d+), (.+?), of the \d+ file\(s\)/.exec(line);
+  /* DeskPilot's own words, also in older chats. Anything but a plain count needs a look. */
+  return m?["Review \u00b7 Round "+m[1]+" \u00b7 "+m[2],!/^(no findings|\d+ finding(s|\(s\))?)$/.test(m[2])]:["Automated review",false];
+}
 function foldReviews(open,focused){
   tr.querySelectorAll(".turn.user > .user_hdr[data-review-id]").forEach(h=>{
     const turn=h.parentElement, id=h.dataset.reviewId;
-    const line=JSON.parse(h.dataset.prompt).split("\n",2)[1]||"";
-    const match=/^Round (\d+), (.+?), of the \d+ file\(s\)/i.exec(line);
-    let title="Automated review", issue=false;
-    if(match){
-      const status=match[2];
-      const n=/^(\d+) finding\(s\)/i.exec(status);
-      const coverage=/only (\d+) of (\d+) reviewers reviewed it/i.exec(status);
-      const partial=/(\d+) complete, (\d+) partial, (\d+) failed/i.exec(status);
-      const parts=["Review", "Round "+match[1]];
-      if(n)parts.push(n[1]+(+n[1]===1?" finding":" findings"));
-      if(coverage)parts.push(coverage[1]+" of "+coverage[2]+" reviewers");
-      if(partial){
-        if(+partial[2])parts.push(partial[2]+" partial");
-        if(+partial[3])parts.push(partial[3]+" failed");
-      }
-      if(/^review failed/i.test(status))parts.push("Review failed");
-      else if(/^no findings/i.test(status))parts.splice(2,0,"No findings");
-      else if(!n)parts.push("Incomplete");
-      issue=!!(coverage||partial||(!n&&!/^no findings/i.test(status)));
-      title=parts.join(" · ");
-    }
+    const [title,issue]=reviewTitle(JSON.parse(h.dataset.prompt).split("\n",2)[1]||"");
     const box=document.createElement("details"), summary=document.createElement("summary");
     box.className="review-report";box.dataset.report=id;
     box.open=open.has(id);
@@ -4126,10 +4283,58 @@ function renderTools() {
   // "Tools off" checkbox reflects the app's stored snapshot state.
   $("toolsOffBox").checked = !!S.tools_off;
   $("toolsOffWrap").classList.toggle("on", !!S.tools_off);
+  $("reviewsOffBox").checked = !!S.reviews_off;
+  $("reviewsOffWrap").classList.toggle("on", !!S.reviews_off);
   $("toolsOffBar").classList.toggle("hidden", !S.tools_off);
   permissionBar();
 }
 
+/* The line above the message box: who is working, on what and for how long. S.live comes from the workers themselves, one row
+   each, so a notice about something else cannot take its place. */
+const LIVE_SILENT = 180, LIVE_LONG = 300;     /* seconds: from then on a model's reply is called unusually long */
+function liveTime(s) {
+  if (s == null) return "";
+  if (s < 1) return "<1s";
+  const n = Math.floor(s);
+  return n < 60 ? n + "s" : Math.floor(n / 60) + "m " + n % 60 + "s";
+}
+function liveDoing(r, running) {
+  const [what, tool] = r.doing.split(" "), main = r.kind === "chat", command = tool === "run_shell" || tool === "run_background";
+  if (what === "run" && main && running) return running;
+  if (tool === "compact") return "Compacting this chat";
+  if (tool === "handoff") return "Writing handoff notes";
+  if (what === "run") {
+    const words = command ? "running a command" : "using " + tool;
+    return main ? words[0].toUpperCase() + words.slice(1) : r.who + " is " + words;
+  }
+  if (what === "tool") {
+    const thing = {write_local_file: "a file", edit_local_file: "an edit", submit_review: "its report"}[tool];
+    return r.who + " is writing " + (command ? "a command" : thing || "a request (" + tool + ")");
+  }
+  if (what === "thinking" || what === "writing") return r.who + " is " + what;
+  return main ? "Waiting for " + r.who : r.who + " is waiting for its model";
+}
+/* What the line says in this state of the app, or null for no line. `now` is in seconds, like the rows' times. `running` is
+   how the chat itself names the tool that runs now, such as "Running npm test…". */
+function liveLine(s, now, running) {
+  const rows = (s.live || []).filter(r => r.chat === s.current), main = rows.find(r => r.kind === "chat");
+  const chat = (s.chats || []).find(c => c.id === s.current), busy = !!s.busy && (chat?.running ?? true);
+  const line = (text, more = [], slow = false) =>
+    ({text, more: more.filter(Boolean).join(" \u00b7 "), slow, still: !busy && !rows.length});
+  if (busy && chat?.pending) return line("Waiting for your answer");
+  if (s.stopped && !busy) {
+    return line("Stopped. Send a message to continue.",
+      [rows.length === 1 ? rows[0].who + " is still working" : rows.length ? rows.length + " still working" : ""]);
+  }
+  const r = main || (!busy && rows[0]);
+  if (!r) return busy ? line(s.stopped ? "Stopping\u2026" : running || "Working\u2026") : null;
+  const age = now - r.since, silent = now - r.heard, slow = !r.doing.startsWith("run ") && (silent >= LIVE_SILENT || age >= LIVE_LONG);
+  return line(s.stopped && main ? "Stopping\u2026" : liveDoing(r, running), [
+    r.about, liveTime(age), r.chars ? r.chars.toLocaleString("en-US") + " characters" : "", r.note,
+    slow && "Unusually long." + (silent >= LIVE_SILENT ? " Nothing new for " + liveTime(silent) + "." : "")
+      + (main ? " Press Stop if it looks stuck" : ""),
+    rows.length > 1 ? rows.length - 1 + " more at work" : ""], slow);
+}
 /* Transcript activity is a view of the rendered chat only. The original drawers
    stay in the DOM and the bridge supplies full contents only on an explicit open. */
 (()=>{
@@ -4182,8 +4387,11 @@ function renderTools() {
 #transcript .act-data pre{max-height:min(45vh,380px);margin:5px 0 10px;overflow:auto;line-height:1.55;
  white-space:pre-wrap;overflow-wrap:anywhere;font: .96em/1.55 var(--mono);color:var(--text);user-select:text;tab-size:4}
 #transcript .act-data pre:last-child{margin-bottom:2px}
-.activity-hud{width:100%;color:var(--act-dim);margin:0 0 5px;font-size:max(12px,.95em)}
-.activity-hud .act-label{font-weight:550}
+.activity-hud{width:100%;color:var(--act-dim);margin:0 0 5px;font-size:max(12px,.95em);flex-wrap:wrap;row-gap:0}
+.activity-hud .act-label{font-weight:550;flex:0 1 auto;max-width:calc(100% - 48px)}
+.activity-hud .act-time{flex:1 1 0;min-width:min(24ch,70%);white-space:normal}
+.activity-hud .act-pulse[hidden]{display:none}
+.activity-hud[data-slow=true] :is(.act-label,.act-time){color:var(--act-gold)}
 @media(max-width:650px){.act-data{margin-inline:0;padding:7px}.act-summary:not([hidden])+.act-list{margin-left:6px;padding-left:3px}.act-call,.activity-hud{gap:5px;padding-inline:4px}}
 `;
   document.head.append(style);
@@ -4201,12 +4409,6 @@ function renderTools() {
     return el;
   };
   const count=(n,unit)=>n+" "+unit+(n===1?"":"s");
-  function duration(s){
-    if(s==null)return "";
-    if(s<1)return "<1s";
-    const n=Math.floor(s);
-    return n<60?n+"s":Math.floor(n/60)+"m "+n%60+"s";
-  }
   function progress(row){
     const action={Read:"Reading",Edited:"Editing",Wrote:"Writing",Checked:"Checking",
       Ran:"Running",Opened:"Opening",Searched:"Searching",Saved:"Saving",Asked:"Asking",
@@ -4219,9 +4421,9 @@ function renderTools() {
   hud.hidden=true;
   hud.title="Open Activity in the Inspector";
   hud.onclick=()=>revealPanel("shell");
-  const hudText=node("span","act-label"),hudCount=node("span","act-time");
+  const hudPulse=node("span","act-pulse"),hudText=node("span","act-label"),hudMore=node("span","act-time");
   hudText.setAttribute("aria-live","polite");
-  hud.append(node("span","act-pulse"),hudText,hudCount,icon("activity"));
+  hud.append(hudPulse,hudText,hudMore,icon("activity"));
   document.querySelector(".composer-inner").prepend(hud);
 
   let mode="compact",owner=null,groups=[],records=new Map(),active=null,tick=null;
@@ -4248,6 +4450,7 @@ function renderTools() {
     for(const turn of tr.querySelectorAll(".turn.asst")){
       let block=null,spacing=[];
       for(const h of Array.from(turn.children)){
+        if(h.classList.contains("act-group"))continue;
         const d=h.dataset;
         if(!d.tool || !["call","output"].includes(d.kind)){
           if(block && h.matches("pre.code_block") && /^Running(?:\.{1,3}|…)\s*$/.test(h.textContent.trim()) &&
@@ -4360,12 +4563,12 @@ function renderTools() {
     const state={ok:"Completed",failed:"Failed",unknown:"No result",running:"Running"}[row.state];
     const mark=row.state==="running"?node("span","act-pulse"):
                row.state==="unknown"?node("span","act-mark","?"):icon(row.state==="failed"?"close":"check","act-mark");
-    row.clock=node("span","act-time",duration(row.duration));
+    row.clock=node("span","act-time",liveTime(row.duration));
     b.append(mark,node("span","act-name",label));
     if(row.state==="failed" || row.state==="unknown")b.append(node("span","act-alert",state));
     b.append(row.clock);
     b.title=[label,row.name,row.hint].filter(Boolean).join("\n");
-    b.setAttribute("aria-label",[state,label,row.name,duration(row.duration)].filter(Boolean).join(", "));
+    b.setAttribute("aria-label",[state,label,row.name,liveTime(row.duration)].filter(Boolean).join(", "));
     b.onclick=()=>{
       const info=details.get(row.key);
       if(info){
@@ -4410,7 +4613,7 @@ function renderTools() {
     if(group.missing)b.append(node("span","act-alert",group.missing+" without a result"));
     group.count=node("span","act-time");
     group.count.hidden=true;
-    group.clock=node("span","act-time",duration(group.elapsed));
+    group.clock=node("span","act-time",liveTime(group.elapsed));
     group.clock.title="Time spent running tools";
     group.clock.hidden=group.elapsed==null;
     b.append(group.count,group.clock);
@@ -4434,22 +4637,19 @@ function renderTools() {
     for(const h of group.sources)h.classList.add("activity-source");
   }
 
-  // Called on status changes even if no transcript push was required. Tick
-  // only the active row, never the full history, while a tool is running.
+  // Tick only the active row, never the full history, while a tool is running.
   function updateElapsed(){
     if(!active)return;
     const row=active.pending;
     const seconds=Math.max(0,(performance.now()-liveSince.get(row.key))/1000);
-    const total=duration((active.elapsed||0)+seconds);
     active.clock.hidden=false;
-    active.clock.textContent=total;
-    if(row.clock)row.clock.textContent=duration(seconds);
+    active.clock.textContent=liveTime((active.elapsed||0)+seconds);
+    if(row.clock)row.clock.textContent=liveTime(seconds);
   }
   function refresh(){
     if(owner!==S.current)clear();
     const busy=runningHere();
-    const agents=(S.panel_agents||[]).filter(agentActive);
-    const n=agents.length;
+    const n=(S.panel_agents||[]).filter(agentActive).length;
     if(active && !busy){
       for(const row of active.rows)if(row.state==="running")row.state="unknown";
       active.element.remove();
@@ -4459,23 +4659,27 @@ function renderTools() {
     if(active){
       active.count.hidden=!n;
       active.count.textContent=n?count(n,"agent"):"";
-      if(!tick)tick=setInterval(updateElapsed,1000);
-      updateElapsed();
-    }else if(tick){clearInterval(tick);tick=null}
-    const attention=agents.some(a=>a.need || a.hung || a.state==="waiting_permission");
-    const visible=!!(attention || ((busy||n) && (mode==="quiet" || !stick || !active || mode==="detailed")));
-    const changed=hud.hidden===visible;
+    }
+    showLive();
+  }
+  // The line above the message box. The page counts the seconds itself, the app only reports changes.
+  function showLive(){
+    updateElapsed();
+    const attention=(S.panel_agents||[]).some(a=>agentActive(a) && (a.need || a.hung || a.state==="waiting_permission"));
+    const line=liveLine(S,Date.now()/1000,active?progress(active.pending)+"…":"");
+    const visible=!!line || attention, changed=hud.hidden===visible;
     hud.hidden=!visible;
     if(visible){
-      const status=attention?"Agent needs attention":active?progress(active.pending)+"…":
-        busy?(S.status||"Working…"):"Agents working…";
+      const text=attention?"Agent needs attention":line.text, more=line?.more||"";
       hud.dataset.alert=String(attention);
-      if(hudText.textContent!==status)hudText.textContent=status;
-      const notes=[];
-      if(active)notes.push(count(active.rows.length,"tool call"));
-      if(n)notes.push(count(n,"agent"));
-      const text=notes.join(" · ");
-      if(hudCount.textContent!==text)hudCount.textContent=text;
+      hud.dataset.slow=String(!!line?.slow);
+      hudPulse.hidden=!!line?.still;
+      if(hudText.textContent!==text)hudText.textContent=text;
+      if(hudMore.textContent!==more)hudMore.textContent=more;
+    }
+    if(visible!==!!tick){
+      clearInterval(tick);
+      tick=visible?setInterval(showLive,1000):null;
     }
     if(changed && stick)tr.scrollTop=tr.scrollHeight;
   }
@@ -4489,12 +4693,23 @@ function renderTools() {
   };
   function paint(focus){
     if(owner!==S.current)clear();
+    const prior=new Map(groups.map(g=>[g.key,g]));
     groups=[];records.clear();active=null;
     collect();
-    for(const group of groups){
-      makeGroup(group);
+    for(let i=0;i<groups.length;i++){
+      let group=groups[i];
+      const old=prior.get(group.key);
+      if(old?.element.isConnected && old.sources.length===group.sources.length &&
+         old.sources.every((h,j)=>h===group.sources[j]) &&
+         old.rows.length===group.rows.length &&
+         old.rows.every((r,j)=>r.state===group.rows[j].state && r.key===group.rows[j].key)){
+        groups[i]=group=old;
+        for(const row of group.rows)records.set(row.key,row);
+        prior.delete(group.key);
+      }else makeGroup(group);
       if(group.pending)active=group;
     }
+    for(const old of prior.values())old.element.remove();
     refresh();
     for(const {box} of details.values()){
       for(const pre of box.querySelectorAll("pre[data-y]"))if(pre.offsetHeight){
@@ -4515,7 +4730,6 @@ function renderTools() {
     quietReveals.clear();
     const follow=stick;
     for(const group of groups)syncDisclosure(group);
-    refresh();
     if(follow)tr.scrollTop=tr.scrollHeight;
   }
   function openRecord(key){
@@ -4530,7 +4744,6 @@ function renderTools() {
     row.element.scrollIntoView({block:"start",inline:"nearest"});
     return true;
   }
-  tr.addEventListener("scroll",refresh,{passive:true});
   Object.assign(window,{
     setActivityMode:setMode,refreshActivity:refresh,paintActivity:paint,beforeActivityPaint:beforePaint,
     getActivityHistory:()=>unchangedOwner()?Array.from(records.values(),({key,name,label,duration,state})=>
@@ -4584,11 +4797,13 @@ function pK(n) {
 function panelSignature() {
   const f = S.panel_files || [];
   const c = S.ctx_segments || {};
-  return [JSON.stringify(S.task_progress),JSON.stringify(S.dialog_watch), S.panel_open, panelTab(), S.panel_width, S.panel_revertable,
+  return [S.release_check, JSON.stringify(S.task_progress),JSON.stringify(S.dialog_watch), S.panel_open, panelTab(), S.panel_width, S.panel_revertable,
           S.ctx_used, S.ctx_pct, f.length,
           f.map(x => x.state + ":" + (x.now_bytes === null ? "-" : x.now_bytes)).join(","),
           /* The command log changes DURING a turn while none of the above moves, so it needs its
              own term or a new command would not repaint until something else did. */
+          JSON.stringify(S.panel_reads || []),
+          JSON.stringify(S.panel_commands || []),
           (S.panel_shell || []).length,
           (S.panel_shell || []).map(x => x.idx + ":" + x.state).join(","),
           /* Batch 10: a background command finishing changes nothing else in this signature.
@@ -4603,7 +4818,7 @@ function panelSignature() {
              BYTES, the only field that moves mid-run. (Exactly the mistake c134 was written about;
              c154 now proves it.) */
           (S.panel_live || []).length,
-          (S.panel_live || []).map(x => x.id + ":" + x.state + ":" + x.bytes).join(","),
+          (S.panel_live || []).map(x => x.id + ":" + x.state + ":" + x.bytes + ":" + (x.move || "")).join(","),
           c.at || 0, c.total || 0, c.tools || 0, c.mcp || 0, c.messages || 0,
           /* Batch 7: plan mode can flip, a plan can land and a step can be ticked while
              none of the above moves. Each needs its own term, or the tab shows a stale
@@ -4873,8 +5088,14 @@ function shellHtml() {
          existed have none, and show no duration rather than a 0s that never happened. */
   const rows = earlierActivity || S.panel_shell || [];
   const live = S.panel_bg || [];
+  const reads = (S.panel_reads || []).map(x =>
+    '<div class="p-card"><b>' + pEsc(x.state) + '</b> · ' + pEsc(x.label) +
+    (x.preview ? '<div class="scmd">' + pEsc(x.preview) + '</div>' : '') + '</div>').join('');
+  const commands = (S.panel_commands || []).map(x =>
+    '<div class="ssub"><span class="scmd">' + pEsc(x.label) + '</span><span>' +
+    pEsc(x.state) + '</span></div>').join("");
   const now = liveHtml();
-  if (!rows.length && !live.length && !now)
+  if (!commands && !reads && !rows.length && !live.length && !now)
     return '<div class="p-empty">Nothing yet. What the assistant does in this conversation appears '
          + 'here: what is running now at the top, with its output as it arrives, and finished steps '
          + 'below.</div>';
@@ -4884,7 +5105,8 @@ function shellHtml() {
      unreachable - the click appeared to do nothing.) */
   const bgHtml = (live.length || panelBgSel !== null) ? bgSectionHtml(live) : "";
   const busy = (S.panel_live || []).some(x => x.state === "running");
-  const top = (now ? '<div class="fdir">' + (busy ? "Running now" : "Just finished") + "</div>" + now : "") + bgHtml;
+  const top = (commands ? '<div class="p-card"><b>Command group</b>' + commands + '</div>' : '')
+    + (reads ? '<div class="fdir">Local reads</div>' + reads : '') + (now ? '<div class="fdir">' + (busy ? "Running now" : "Just finished") + "</div>" + now : "") + bgHtml;
   if (!rows.length) return top;
   const isBad = (x) => x.state === "error" || (x.rc !== null && x.rc !== undefined && x.rc !== 0);
   const failed = rows.filter(isBad).length;
@@ -4938,6 +5160,7 @@ function shellHtml() {
    and dur is measured app-side so this view and the `processes` tool cannot disagree. */
 function bgState(x) {
   if (x.running) return "running";
+  if (x.timed_out) return "timed out";
   if (x.killed) return "stopped";
   return (x.rc === null || x.rc === undefined) ? "gone" : "exit " + x.rc;
 }
@@ -5049,6 +5272,10 @@ var LIVE_POLL_MS = 400;       // ~2.5 rows/s of tail updates; the pump is 20 Hz,
    start as a list of collapsed rows you have to click before anything is live - and the backend
    cannot do this, because which card is open is page state. */
 function autoExpandLive() {
+  if ((S.panel_live || []).some(x => x.state === "background" && String(x.id) === panelLiveSel)) {
+    panelLiveSel = panelLiveAuto = null;
+    liveStop();
+  }
   /* Bail if ANY card is open, not just if the running one is. A first draft only skipped when the
      SAME id was open, so clicking a finished card while a command ran had auto-expand yank the
      selection back to the running one on the next push - the user could never read a finished
@@ -5073,6 +5300,7 @@ function autoExpandLive() {
 function liveState(x) {
   if (x.state === "running") return "running";
   if (x.state === "killed") return "stopped";
+  if (x.state === "background") return "moved";
   if (x.state === "gone") return "gone";
   return (x.rc === null || x.rc === undefined) ? "done" : "exit " + x.rc;
 }
@@ -5092,6 +5320,16 @@ function liveHtml() {
   return rows.map(liveCard).join("");
 }
 
+function moveCommand(x) {
+  if (x.state !== "running" || !x.move) return "";
+  if (x.move === "full" || x.move === "requested")
+    return '<div class="lv-idle">' + (x.move === "full"
+      ? "Waiting for a free background slot…" : "Moving to background…") + '</div>';
+  return '<div class="lv-bar"><button data-move-live="' + pEsc(x.id) + '">Move to background</button></div>'
+    + '<div class="lv-idle">' + (x.move === "always" ? 'Sending a message also moves long commands. ' : '')
+    + 'Keeps the original timeout. Use Stop All to cancel background work.</div>';
+}
+
 function liveCard(x) {
   const on = panelLiveSel !== null && String(panelLiveSel) === String(x.id);
   const bits = [shellDur(x.elapsed || 0)];
@@ -5101,7 +5339,7 @@ function liveCard(x) {
     + '<span class="lv-cmd">' + pEsc(x.summary || x.name) + "</span>"
     + '<span class="lv-pill ' + pEsc(x.state) + '">' + pEsc(liveState(x)) + "</span>"
     + '<span class="lv-pill">' + pEsc(bits.join(" \u00b7 ")) + "</span></div>"
-    + (on ? liveDetailHtml() : "") + "</div>";
+    + moveCommand(x) + (on ? liveDetailHtml() : "") + "</div>";
 }
 
 function liveDetailHtml() {
@@ -5515,10 +5753,10 @@ function agentActive(x) {
     || /^reviewing/.test(x.review || ''));
 }
 
-/* green only when every reviewer really reviewed it */
+/* green only when every reviewer checked everything and found nothing */
 function revCls(b) {
-  return /reviewing|failed|partial|cancelled|incomplete| of /i.test(b || '') ? ' run' :
-    (/finding/i.test(b || '') ? ' find' : ' clean');
+  b = b || '';                   /* "clean", "partial" and "1 of 2" are from chats before 1.3.0 */
+  return / \(| of |reviewing|failed|cancelled|partial|incomplete/.test(b) ? ' run' : (/^(no findings$|clean)/.test(b) ? ' clean' : ' find');
 }
 function agentReviewHtml(L) {
   const R = L && L.review;
@@ -5529,7 +5767,7 @@ function agentReviewHtml(L) {
     + pEsc(R.badge || '') + '</span></div>';
   h += (R.reviewers || []).map((v) => '<div class="arv' + (v.failed ? ' bad' : '') + '">'
     + '<b>' + pEsc(v.name) + '</b>' + (v.where ? ' <span class="achk">(' + pEsc(v.where) + ')</span>' : '')
-    + ' - ' + pEsc(R.state === 'reviewing' ? 'reading…' : (v.result || 'no answer'))
+    + ' - ' + pEsc(v.result || (R.state === 'reviewing' ? 'reading…' : 'no answer'))
     + (v.spend ? ' <span class="achk">· ' + pEsc(v.spend) + '</span>' : '') + '</div>').join('');
   if (R.note) h += '<div class="p-note">' + pEsc(R.note) + '</div>';
   if (R.state === 'reviewing') {
@@ -5753,9 +5991,9 @@ function reviewerCardHtml(x, where, secs) {
   const reving = x.state === 'reviewing', bad = x.state === 'error';
   /* v1.2.183: reviews of the main model's own edits also wait, and can be cut off by a close */
   const waiting = x.state === 'queued', gone = x.state === 'interrupted' || x.state === 'skipped';
-  const stTxt = x.state === 'partial' ? 'Partial' : x.state === 'cancelled' ? 'Cancelled' : reving ? 'Reviewing' : waiting ? 'Waiting' : x.state === 'interrupted' ? 'Interrupted'
+  const stTxt = x.state === 'cancelled' ? 'Cancelled' : reving ? 'Reviewing' : waiting ? 'Waiting' : x.state === 'interrupted' ? 'Interrupted'
     : x.state === 'skipped' ? 'Skipped' : (bad ? 'Failed' : 'Done');
-  const stCls = x.state === 'partial' ? 'wait' : x.state === 'cancelled' ? 'wait' : reving ? 'live' : waiting ? 'wait' : (bad || gone ? 'error' : 'ok');
+  const stCls = x.state === 'cancelled' ? 'wait' : reving ? 'live' : waiting ? 'wait' : (bad || gone ? 'error' : 'ok');
   const sum = x.summary || (reving ? 'Reading the changes\u2026' : '');
   const foot = [x.where ? where(x.where === "the consultant" ? 'consultant' : 'main') : '',
                 x.model || '', typeof x.dur === 'number' ? secs(x.dur) : '',
@@ -5974,7 +6212,7 @@ function renderPanelBody() {
   if (tab === "context") { body.innerHTML = renderContext(); return; }
   if (tab === "shell") {
     autoExpandLive();
-    keepScroll(body, ".sterm", panelShellSel ? panelShellSel.idx : "b" + panelBgSel, watchCard()+taskCard()+shellHtml());
+    keepScroll(body, ".sterm", panelShellSel ? panelShellSel.idx : "b" + panelBgSel, watchCard()+taskCard()+(S.release_check ? '<div class="p-note">'+pEsc(S.release_check)+'</div>' : '')+shellHtml());
     liveAttach();
     return;
   }
@@ -6087,6 +6325,19 @@ function initPanel() {
     }
   });
   $("panelBody").onclick = (e) => {
+    const move = e.target.closest?.("[data-move-live]");
+    if (move) {
+      const chat = S.current;
+      move.disabled = true;
+      call("panel_live_background", move.dataset.moveLive).then(r => {
+        if (chat !== S.current) return;
+        if (!r?.ok) {
+          move.disabled = false;
+          toast(r?.error || "Could not move this command.");
+        }
+      });
+      return;
+    }
     const page=e.target.closest?.("[data-activity-page]");
     if(page){
       const chat=S.current, ticket=++activityRequest;
@@ -6397,6 +6648,11 @@ function initPanelSash() {
     if (document.visibilityState === "hidden") flush();
   });
 }
+let noticeText = "", noticeEnds = 0;
+function showNotice() {
+  const text = S.busy && noticeText !== "Ready" && Date.now() < noticeEnds ? noticeText : "";
+  $("t-status").textContent = $("t-status").title = text || "";
+}
 function renderChrome() {
   $('flowBadge').textContent=S.workflow||'';
   window.productivityRefresh?.();
@@ -6441,15 +6697,14 @@ function renderChrome() {
     // (_set_served_by) and never displayed, which made that diagnosis impossible.
     (S.served_by ? "  \u2192  " + S.served_by : "");
   $("t-ver").textContent = "v" + (S.version || "");
-  // The activity line, verbatim from the app: "\U0001F916 Thinking\u2026 (step 3)",
-  // "\U0001F916 Subagent working...", "\u23F9 Stopping\u2026". The backend pushes it at 20 Hz via
-  // _chrome_state()['status']. Owner 2026-11-13: it shows ONLY while a turn is running - at rest
-  // the slot is empty (.pill:empty collapses it), because a lingering "MCP ..." read as stuck.
-  // _busy holds across every tool step (set at send, cleared only in _finish_turn_ui), so this
-  // cannot flicker blank mid-turn.
-  const stTxt = S.busy ? (S.status || "Working") : "";
-  $("t-status").textContent = stTxt;
-  $("t-status").title = stTxt;
+  // A short notice from the app, such as "MCP connected". Owner 2026-11-13: only while a turn is running, because a
+  // lingering one read as stuck. Who is working on what stands above the message box.
+  if (S.status !== noticeText) {
+    noticeText = S.status;
+    noticeEnds = Date.now() + 8000;
+    setTimeout(showNotice, 8000);
+  }
+  showNotice();
 
   $("thinking").value = S.thinking || "default";
   $("temp").value = S.temperature == null ? "" : String(S.temperature);
@@ -6565,13 +6820,27 @@ function renderChrome() {
   }
   $("stop").classList.toggle("hidden", !S.busy);
   const extraWork = !!S.workflow || (S.panel_bg || []).some(x=>x.running || x.state==="running")
-    || (S.panel_agents || []).some(agentActive) || (S.panel_agents || []).some(x=>/^reviewing/.test(x.review||""));
+    || (S.panel_agents || []).some(agentActive) || (S.panel_agents || []).some(x=>/^reviewing/.test(x.review||""))
+    || (S.live || []).some(r=>r.chat===S.current);                       // such as handoff notes, which no turn is running for
   $("stopAll").classList.toggle("hidden", !S.current || !(extraWork || (S.busy && (S.chats||[]).some(x=>x.id===S.current && x.running))));
   if(!S.busy)$("stop").textContent="Stop";
   $("stop").title="Stop this turn. Separate agents and background commands have their own Stop controls.";
-  $("send").classList.toggle("hidden", !!S.busy);
+  const activeShell = S.busy && (S.panel_live || []).find(x => x.state === "running" && x.move);
+  $("send").classList.toggle("hidden", !!S.busy && !activeShell);
+  $("send").closest(".composer-foot").style.flexWrap = activeShell ? "wrap" : "";
+  const box = $("text");
+  if (activeShell) {
+    if (!box.dataset.shellPlaceholder) box.dataset.shellPlaceholder = box.placeholder;
+    box.placeholder = activeShell.move === "always" ? "Send a message to keep chatting while the command runs…"
+      : activeShell.move === "ask" ? "Use Activity → Move to background to get a reply now…"
+      : activeShell.move === "full" ? "Waiting for a free background slot…" : "Moving to background…";
+  } else if (box.dataset.shellPlaceholder) {
+    box.placeholder = box.dataset.shellPlaceholder;
+    delete box.dataset.shellPlaceholder;
+  }
   renderChats();
   renderPanel();   // every chrome push repaints the inspector (SOW batch 3)
+  keepRecoveryCards(S.recovery);
   paintGroupBtn();
   deskStatus();paintTabs();
   window.refreshActivity?.();
@@ -6706,14 +6975,30 @@ for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => {
   clearTimeout(pressTimer); pressTimer = setTimeout(pressEnd, 20);      // after the click
 }, true);
 
+// Keep the wire snapshot independent of selection and pointer holds. Either
+// hold may defer a paint while subsequent updates depend on the prior frame.
+let wireFrame = 0, wireHtml = "";
 window.dpUpdate = function (p) {
   if (!p) return;
+  if (p.base) {
+    if (wireFrame !== p.base) return -1;
+    const at = wireHtml.lastIndexOf(p.split);
+    if (at < 0) return -1;
+    p.html = wireHtml.slice(0, at) + p.tail;
+  }
+  if (p.frame) {
+    wireFrame = p.frame;
+    wireHtml = p.html;
+  } else if (typeof p.html === "string") {
+    wireFrame = 0;
+    wireHtml = "";
+  }
   if (pressTimer) {
     const h = pressHeld = pressHeld || {};
     if (p.chrome) h.chrome = Object.assign(h.chrome || {}, p.chrome);
-    if (typeof p.html === "string") h.html = p.html;
+    if (typeof p.html === "string") { h.html = p.html; h.frame = p.frame; }
     if (p.toasts) h.toasts = (h.toasts || []).concat(p.toasts);
-    return;
+    return p.frame;
   }
   /* CHROME FIRST. It carries the chat identity, and setTranscript()'s selection-hold has
      to learn the chat changed BEFORE it decides whether to paint - otherwise a switch
@@ -6725,6 +7010,7 @@ window.dpUpdate = function (p) {
   if (p.chrome) { S = Object.assign({}, S, p.chrome); renderChrome(); }
   if (typeof p.html === "string") setTranscript(p.html);
   (p.toasts || []).forEach(t => showToast(t));
+  return p.frame;
 };
 
 window.dpEvent = function (e) {
@@ -7378,6 +7664,7 @@ function queueDraft(){
    if(d&&(d.text||d.quotes?.length))drafts[key||'']={text:d.text||'',quotes:d.quotes||[],edit:null}
   }
   for(const [key,d] of chatDrafts)add(key,d);
+  for(const [key,d] of pendingSends)add(key,d);
   add(S.current,readDraft());
   call('save_session',sessionClient,++sessionSeq,drafts)
  })
@@ -7400,6 +7687,11 @@ function resumeSession(r){
 function updateRecoveryBadge(){
  $('recoveryOpen').textContent='Recovery'+(recoveryCards.length?' ('+recoveryCards.length+')':'');
  $('recoveryOpen').classList.toggle('hasPending',!!recoveryCards.length)
+}
+/* What is settled in the meantime needs no reminder any more. */
+function keepRecoveryCards(ids){
+ const left=recoveryCards.filter(c=>!ids||ids.includes(c.id));
+ if(left.length!==recoveryCards.length){recoveryCards=left;updateRecoveryBadge()}
 }
 const historyDialog=$('historyDialog'),historyBox=$('historyBox');
 function historyPage(title){
@@ -7494,7 +7786,14 @@ function readDraft() {
 function draftHasContent(d) {
   return d && (d.text || d.quotes.length || d.edit);
 }
+const pendingSends = new Map();
+function showPendingSend() {
+  const el = $("sendingDraft"), d = pendingSends.get(S.current);
+  el.hidden = !d;
+  el.textContent = d ? "Sending… " + (d.text || d.quotes.join(" ") || "Attachment").slice(0,240) : "";
+}
 function putDraft(d) {
+  showPendingSend();
   ta.value = d ? d.text : "";
   quotes.length = 0;
   if (d) quotes.push(...d.quotes);
@@ -7518,11 +7817,14 @@ function doSend() {
   if (!msg.trim() && !(S.attachments || []).length && !(rep && rep.attachments.length)) return;
   if (sendingChats.has(owner)) { toast("Waiting for the previous send"); return; }
   sendingChats.add(owner);
+  pendingSends.set(owner,draft);
   putDraft(null); stick = true;
   // Keep a structured copy until the bridge explicitly acknowledges delivery.
   // A late response must never replace a newer draft or move it to a different chat.
   call("send", msg, rep ? rep.index : null, rep ? rep.attachments : null, owner || "").then(r => {
     sendingChats.delete(owner);
+    pendingSends.delete(owner);
+    showPendingSend();
     queueDraft();
     if (r && r.sent === true) { rememberSent(draft.text); return; }
     const here = S.current === owner;
@@ -7704,6 +8006,7 @@ $("studioMode").onchange = e => call("set_studio_mode", e.target.value);
 $("planBox").onchange = () => call("toggle_plan");
 $("promptBox").onchange = () => call("toggle_prompt");
 $("toolsOffBox").onchange = (e) => call("toggle_tools_off", e.target.checked);
+$("reviewsOffBox").onchange = (e) => call("toggle_reviews_off", e.target.checked);
 $("toolsOnBtn").onclick = () => call("toggle_tools_off", false);
 $("toast").onclick = () => $("toast").classList.remove("show");
 $("attach").onclick = () => call("attach", S.current || "");
@@ -8756,8 +9059,13 @@ const workspaceDesk=(()=>{
   q.focus()
  }
  async function queue(args={}){
+  const previous=S.productivity?.waiting;
   const r=await apiDo('queue',args);if(!r)return;
-  if(S.productivity){S.productivity.waiting=r.rows.length;nav()}
+  if(cid!==S.current || (previous!==S.productivity?.waiting && r.rows.length!==S.productivity?.waiting)){
+   notice.textContent='Queue changed. Reopen to see current messages.';
+   return;
+  }
+  if(S.productivity)S.productivity.waiting=r.rows.length;
   title('Message queue','Pending follow-ups are delivered at the next step. Save each edit before reordering.');
   page.append(btn('Refresh',()=>queue()));
   if(!r.rows.length)block(page,'','p','No pending messages in this chat.');
@@ -8770,6 +9078,7 @@ const workspaceDesk=(()=>{
    if(index+1<r.rows.length)bar.append(btn('Move down',()=>op('down')));
    bar.append(btn('Remove',()=>op('remove')))
   })
+  window.productivityRefresh()
  }
  function events(){
   title('Notifications');
@@ -9007,7 +9316,7 @@ btn.onclick=()=>{
     if(s.tools>mixSum*.15)tips.push("Tool definitions repeat on each step. Disable unused tool groups or MCP servers for this task.");
   }
   const reviews=data.roles.filter(r=>r.source==="ChatGPT plan"&&r.role.endsWith("review")).reduce((a,r)=>a+total(r),0);
-  if(reviews)tips.push(fmt(reviews)+" reported ChatGPT tokens went to reviews. In Settings → Agents → Reviews, enable Skip duplicate ChatGPT reviews to use Consultant 1 alone when both would review.");
+  if(reviews)tips.push(fmt(reviews)+" reported ChatGPT tokens went to reviews. In Settings → Agents → Reviews, choose reviewers that are not on ChatGPT to spend fewer.");
   if(s.auto)tips.push(fmt(s.wakes||0)+" recorded auto-wake starts. "+fmt(s.auto)+" responses on automatic turns ("+fmt(s.auto_tokens)+" reported tokens)."+(s.legacy_auto?" "+fmt(s.legacy_auto)+" older responses lack turn markers.":""));
   if(s.mid_updates)tips.push(fmt(s.mid_updates)+" responses received team updates during an existing turn. These updates did not start another turn.");
   if(data.roles.some(r=>r.role==="Chat title"&&r.source==="ChatGPT plan"))tips.push("Enable Skip ChatGPT title requests in Agents → Reviews to use the opening message as the title.");

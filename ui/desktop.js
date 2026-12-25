@@ -506,19 +506,29 @@ function paintTimings(){
  $("t-tps").textContent=isMinimal()?(rate.split(/\s*·\s*/).find(s=>/tok\/s/i.test(s))||""):rate;
  $("t-ttft").textContent=S.ttft?"TTFT "+S.ttft+"s":split[1]?"TTFT "+split[1]:"";
 }
-let shownPlanLimit=0;
+let shownPlanLimit=0, shownPlanPause=0;
+function planBar(kind,text,label,go){
+ $('planNotice')?.remove();
+ const bar=document.createElement('div');
+ bar.id='planNotice';
+ bar.dataset.kind=kind;
+ bar.setAttribute('role','alert');
+ bar.style.cssText='display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px 10px;margin-bottom:6px;border:1px solid var(--warning);border-radius:8px;font-size:13px';
+ bar.innerHTML='<span style="flex:1 1 190px">'+pEsc(text)+'</span><button class="p-btn" id="planReview">'+label+'</button><button class="p-btn" id="planDismiss">Dismiss</button>';
+ $('text').closest('.composer').before(bar);
+ $('planReview').onclick=go;
+ $('planDismiss').onclick=()=>bar.remove();
+}
 function deskStatus(){
  if(S.plan_limit_notice && shownPlanLimit!==S.plan_limit_notice){
    shownPlanLimit=S.plan_limit_notice;
-   $('planNotice')?.remove();
-   const bar=document.createElement('div');
-   bar.id='planNotice';
-   bar.setAttribute('role','alert');
-   bar.style.cssText='display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px 10px;margin-bottom:6px;border:1px solid var(--warning);border-radius:8px;font-size:13px';
-   bar.innerHTML='<span style="flex:1 1 190px">ChatGPT reported an app or plan limit. Plan requests paused. Resume in Settings &gt; Connections.</span><button class="p-btn" id="planReview">Manage usage</button><button class="p-btn" id="planDismiss">Dismiss</button>';
-   $('text').closest('.composer').before(bar);
-   $('planReview').onclick=()=>call('open_url','https://chatgpt.com/settings/usage');
-   $('planDismiss').onclick=()=>bar.remove();
+   planBar('limit','ChatGPT reported an app or plan limit. Plan requests paused. Resume in Settings > Models after checking usage.','Manage usage',()=>call('open_url','https://chatgpt.com/settings/usage'));
+ }
+ const paused=S.plan_paused||{};
+ if((paused.at||0)!==shownPlanPause){
+   shownPlanPause=paused.at||0;
+   if(paused.text)planBar('paused','Your message was not sent. '+paused.text,'Open Settings',()=>call('open_settings'));
+   else if($('planNotice')?.dataset.kind==='paused')$('planNotice').remove();
  }
  const status=S.server?(S.endpoint_status||'Unknown'):'No server';
  const conn=$('connection');conn.classList.toggle('good',status==='Connected');
@@ -535,7 +545,7 @@ function deskStatus(){
  $('ctxPercent').textContent=S.ctx_window?Math.round(S.ctx_pct||0)+'%':'';
  const jobs=[...(S.panel_bg||[]),...(S.panel_live||[])].filter(x=>x.running||x.state==='running').length,
        agents=(S.panel_agents||[]).filter(agentActive).length, count=jobs+agents;
- $('jobLabel').textContent=count?count+' background task'+(count===1?'':'s'):(S.busy?(/^Generating tool/.test(S.status||'')?'Generating tool request':'Working'):'Idle');
+ $('jobLabel').textContent=count?count+' background task'+(count===1?'':'s'):(S.busy?'Working':S.stopped?'Stopped':'Idle');
  $('jobs').title=jobs+' active commands, '+agents+' active agents or reviews';
  $('jobs').classList.toggle('active',count>0||!!S.busy);
  $('jobs').onclick=()=>revealPanel(jobs||!agents?'shell':'agents');

@@ -22,6 +22,7 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS calls(
  instructions INTEGER, current INTEGER, memory INTEGER, tool_results INTEGER,
  retry INTEGER, auto INTEGER)"""
 _last_error = ""
+INCLUDED = ("ChatGPT plan", "Claude plan", "Local")     # sources without a price for each request
 
 def _db(root):
     return sqlite3.connect(str(Path(root)/"deskpilot_usage.sqlite3"), timeout=2)
@@ -53,7 +54,7 @@ def record(root,cid,project,source,model,role,actor,u,rate=None,parts=None,retry
     if o is not None and reasoning is not None and reasoning>o: reasoning=None
     cost=None
     estimated=0
-    if source not in ("ChatGPT plan","Local"):
+    if source not in INCLUDED:
         try:
             cost=float(u["cost"])
             if not math.isfinite(cost) or cost<0: cost=None
@@ -116,7 +117,7 @@ _TOTALS="""count(*) n, sum(inp) inp, sum(output) output, sum(cached) cached,
  count(CASE WHEN inp IS NOT NULL THEN cached END) cache_paired_n,
  sum(CASE WHEN cached IS NOT NULL THEN inp END) cache_input,
  sum(reasoning) reasoning, sum(usd) usd,sum(estimated) estimated,
- sum(usd IS NULL AND source NOT IN ('ChatGPT plan','Local')) unpriced,
+ sum(usd IS NULL AND source NOT IN """+str(INCLUDED)+""") unpriced,
  sum(inp IS NULL OR output IS NULL) missing, count(cached) cache_n, count(reasoning) reason_n,
  sum(history) history,sum(tools) tools,sum(instructions) instructions,sum(current) current,
  sum(memory) memory,sum(tool_results) tool_results,sum(retry) retry,sum(auto) auto,

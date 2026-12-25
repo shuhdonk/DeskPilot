@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 
-PARTS = ("shell.html", "desktop.js", "projects.js", "memory.js", "transcript.js", "activity.js", "inspector.js",
+PARTS = ("shell.html", "desktop.js", "projects.js", "memory.js", "transcript.js", "live.js", "activity.js", "inspector.js",
          "bridge.js", "composer.js", "model_lab.js", "workflows.js", "workspace.js",
          "productivity.js", "about.js", "usage.js", "cache_test.js", "boot.js", "edit_menu.js", "end.html")
 

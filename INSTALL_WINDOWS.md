@@ -9,7 +9,7 @@ Windows 10 or 11.
 ## Step 1 · Download the installer
 
 Get the latest **`DeskPilot-Setup-{version}.exe`** from the
-[releases page](https://github.com/shuhdonk/DeskPilot/releases) — about **175 MB**.
+[releases page](https://github.com/shuhdonk/DeskPilot/releases) — about **185 MB**.
 
 ## Step 2 · Run it
 

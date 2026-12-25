@@ -297,14 +297,18 @@ class Workbench(EditClipboard):
                 pass
         return edits
 
+    def _endpoint(self,review):
+        """The main model, or for a review the last reviewer that answers over a connection."""
+        rows=[r for r in app.review_endpoints(self._w.settings)[0] if r["url"]] if review else []
+        return rows[-1] if rows else app.resolve_agent_endpoint(self._w.settings,"")
+
     def _complete(self,prompt,review=False):
         self._linked()
-        endpoints,_=app.main_review_endpoints(self._w.settings)
-        ep=endpoints[-1 if review else 0]
+        ep=self._endpoint(review)
         if not ep["model"]:
             raise ValueError("Configure a model in Settings.")
         self._confirm("Send to "+ep["model"]+"?",prompt[:1400]+("\n… (%d characters total)"%len(prompt) if len(prompt)>1400 else ""))
-        client=self._w._client_for(ep["url"],ep["key"])
+        client=self._w._helper_client(dict(ep,name=ep["pick"])) if ep.get("pick","main")!="main" else self._w._client_for(ep["url"],ep["key"])
         if not client:
             raise ValueError("Model not available.")
         res=client.with_options(timeout=120,max_retries=0).chat.completions.create(
@@ -370,8 +374,7 @@ class Workbench(EditClipboard):
         if a.startswith("game_"):
             return game_studio.dispatch(self,a[5:],d)
         if a=="init":
-            endpoints,_=app.main_review_endpoints(w.settings)
-            return dict(name=self._project,folder=str(root),path=self._rel,reviewer=endpoints[-1]["model"],
+            return dict(name=self._project,folder=str(root),path=self._rel,reviewer=self._endpoint(True)["model"],
                         commands={k:p[k] for k in hub.COMMANDS},docs=list(DOCS))
         if a=="tree":
             return hub.files(root,d.get("path",""))

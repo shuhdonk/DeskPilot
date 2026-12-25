@@ -113,7 +113,7 @@ class WebApp(app.DeskpilotApp):
         # ── the transcript: the app's real renderer, writing into a buffer ──
         self.chat_text = TranscriptBuffer(app=self)
         self._configure_text_tags()          # the app's own tag table
-        self._html = HtmlRenderer(self.chat_text.tag_map())
+        self._html = HtmlRenderer(self.chat_text.tag_map(), stream_boundaries=True)
 
         # ── widget equivalents ────────────────────────────────────────────
         # input_text is a second buffer, not a stub: send_message() reads it with
@@ -261,12 +261,15 @@ class WebApp(app.DeskpilotApp):
                 traceback.print_exc()
             now = time.monotonic()
             if now >= next_push:
-                next_push = now + PUSH_INTERVAL
                 try:
                     self._push_view()
                 except Exception as exc:
                     runtime.event("desktop.render_failed",exc)
                     traceback.print_exc()
+                # A synchronous webview paint can exceed the entire frame interval.
+                # Give queued input a chance to drain before rendering again.
+                finished = time.monotonic()
+                next_push = max(now + PUSH_INTERVAL, finished + min(.10, finished - now))
             time.sleep(0.005)
         # Drain whatever is left so a Stop-then-close does not lose the final render.
         try:
@@ -310,6 +313,18 @@ class WebApp(app.DeskpilotApp):
             if kind == "toast":
                 self._queue_toasts([payload])
 
+    @staticmethod
+    def _queued_html(pending):
+        # This tail is transient. Keep it out of Markdown, history and model input.
+        from html import escape
+        bubbles = []
+        for text, files in pending:
+            label = "\n".join([text] + ["📎 " + name for name in files]).strip() or "Attachment"
+            bubbles.append('<div class="turn user pending-turn"><div class="user_hdr">You'
+                           '<span class="queue-label">Queued</span></div>'
+                           '<div class="body">' + escape(label) + '</div></div>')
+        return "".join(bubbles)
+
     def _push_view(self) -> None:
         if self._win is None:
             return
@@ -323,7 +338,8 @@ class WebApp(app.DeskpilotApp):
         # in place). An idle chat no longer re-renders the whole transcript 20 times a second.
         buf = self.chat_text
         ver = getattr(buf, "version", None)
-        key = (id(buf), ver)
+        pending = self._productivity.pending_bubbles() if getattr(self, "_steer_queue", None) else ()
+        key = (id(buf), ver, pending)
         resend = self._push_resend
         if (ver is not None and key == getattr(self, "_last_ver", None)
                 and now - getattr(self, "_last_full", 0.0) < 1.0
@@ -334,10 +350,13 @@ class WebApp(app.DeskpilotApp):
         else:
             self._last_ver, self._last_full = key, now
             body = self._html.render(buf)
+            if pending:
+                body += self._queued_html(pending)
         if not self._chrome_dirty and body == getattr(self, "_last_body", None) \
                 and not self._toasts and not resend:
             return
-        changed = resend or body != getattr(self, "_last_body", None)
+        previous = getattr(self, "_last_body", None)
+        changed = resend or body != previous
         self._last_body = body
         chrome = self._chrome_state() if self._chrome_dirty else None
         if self._chrome_dirty:
@@ -346,6 +365,21 @@ class WebApp(app.DeskpilotApp):
         payload: Dict[str, Any] = {}
         if changed:
             payload["html"] = body
+            owner = getattr(self, "current_chat_id", None)
+            if len(body) >= 16384 and owner:
+                # Refer to the last acknowledged renderer output, never DOM
+                # text. Sending the separator itself avoids UTF-16 offsets.
+                seq = self._stream_seq = getattr(self, "_stream_seq", 0) + 1
+                payload["frame"] = seq
+                if not resend and getattr(self, "_stream_ack", None) == (owner, seq - 1) and previous:
+                    for sep in sorted(("\n<!--dp-turn-->", "\n<!--dp-block-->"),
+                                      key=previous.rfind, reverse=True):
+                        at = previous.rfind(sep)
+                        if at >= 8192 and body.startswith(previous[:at + len(sep)]):
+                            del payload["html"]
+                            payload.update(base=seq - 1, split=sep, tail=body[at:])
+                            break
+            self._stream_ack = None
         if chrome is not None:
             payload["chrome"] = chrome
         if toasts:
@@ -363,7 +397,14 @@ class WebApp(app.DeskpilotApp):
             if blob == self._last_payload and not toasts:
                 self._push_resend = False
                 return
-            self._win.evaluate_js("window.dpUpdate(%s)" % blob)
+            ack = self._win.evaluate_js("window.dpUpdate(%s)" % blob)
+            if "frame" in payload:
+                if "base" in payload and ack != payload["frame"]:
+                    # A reloaded page has no base. It rejected the entire
+                    # packet before applying chrome or taking any toasts.
+                    raise RuntimeError("Transcript base unavailable")
+                if ack == payload["frame"]:
+                    self._stream_ack = (owner, ack)
         except Exception:
             # v1.2.163: nothing reached the page, so nothing may count as sent - put it all back.
             # v1.2.164: the transcript is RESENT from the body already rendered, not re-rendered:
@@ -492,6 +533,7 @@ class WebApp(app.DeskpilotApp):
             "task_progress":chat.get("task_progress") or {},
             "turn_memory":getattr(self,"_turn_memory",{}).get(cur) if not busy else None,
             "plan_limit_notice": app.plan.last_limit_notice,
+            "plan_paused": getattr(self, "_plan_paused", {}),
             "endpoint_status": getattr(self, "_endpoint_status", "Unknown"),
             "permission_sections": self._permission_sections(),
             "busy": bool(self._busy),
@@ -528,6 +570,9 @@ class WebApp(app.DeskpilotApp):
                       if busy and cur and cur == running and not getattr(self, "_compacting", None)
                       else app.saved_speed_readout(chat, self.settings)),
             "status": str(self.status_label.opts.get("text", "")),
+            "stopped": self._chat_stopped(self.current_chat_id or ""),
+            "recovery": [c.get("id") for c in self._recovery.cards] if hasattr(self, "_recovery") else [],
+            "live": [dict(r.now) for r in list(self.__dict__.get("_at_work", ()))],
             "perm": self.settings.get("tool_permissions", "ask"),
             "version": getattr(app, "VERSION_DISPLAY", app.VERSION),
             "ui_font_size": _font_int(self.settings, "ui_font_size", 12),
@@ -552,6 +597,7 @@ class WebApp(app.DeskpilotApp):
             # v1.2.173: the SAME reading the restore uses, so the box can never say "off"
             # while the tools are on (a non-dict snapshot used to read as checked)
             "tools_off": bool(self._tools_off_snapshot()),
+            "reviews_off": app.reviews_off(self.settings),
             # v1.2.145: the strip folded down to its "Tools" heading (persisted)
             "tools_collapsed": bool(self.settings.get("tools_strip_collapsed")),
             # Sidebar visibility, from the app's own flag - see _set_sidebar_visible.
@@ -572,6 +618,9 @@ class WebApp(app.DeskpilotApp):
         # C14: the command log. Previews only, capped, no output bodies - this dict is rebuilt
         # whenever chrome is dirty, including mid-stream.
         "panel_shell": self._panel_shell(chat),
+        "release_check": self._release_activity(),
+        "panel_reads": self._visible_reads(),
+        "panel_commands": self._visible_commands(),
         # Batch 10 (A4): the LIVE background commands for this conversation, kept apart from
         # panel_shell on purpose. That one is a historical log rebuilt from stored messages;
         # this is a registry of OS processes whose state changes on its own. Merging them
@@ -1232,8 +1281,6 @@ class WebApp(app.DeskpilotApp):
         if pump is not None and pump is not threading.current_thread() and pump.is_alive():
             pump.join(timeout=3.0)
         try:
-            if hasattr(self, "_recovery"):
-                self._recovery.close()
             super().on_close()
         except Exception:
             traceback.print_exc()
@@ -1448,7 +1495,7 @@ class Api:
         if hasattr(w, "_flows"):
             w._flows.call = self._call
 
-    def _call(self, fn, *a, timeout: float = 300.0) -> Any:
+    def _call(self, fn, *a, timeout: float = 300.0, cancel_queued=False) -> Any:
         """Run fn on the UI thread and wait for its result.
 
         Blocking is correct here only because the caller is pywebview's bridge thread.
@@ -1459,8 +1506,13 @@ class Api:
             return fn(*a)
         box: Dict[str, Any] = {}
         ev = threading.Event()
+        if cancel_queued:
+            from concurrent.futures import Future
+            claim = Future()
 
         def run():
+            if cancel_queued and not claim.set_running_or_notify_cancel():
+                return
             try:
                 box["v"] = fn(*a)
             except Exception as e:
@@ -1471,7 +1523,13 @@ class Api:
 
         self.w._ui_queue.put(run)
         if not ev.wait(timeout=timeout):
-            return {"ok": False, "error": "UI thread did not answer in %ss" % timeout}
+            if not cancel_queued:
+                return {"ok": False, "error": "UI thread did not answer in %ss" % timeout}
+            if claim.cancel():
+                return {"sent": False, "error": "Send timed out before delivery. Draft kept."}
+            # The pump already owns this send (possibly in a confirmation dialog).
+            # Only its actual result can release the composer's duplicate-send guard.
+            ev.wait()
         if "e" in box:
             return {"ok": False, "error": box["e"], "trace": box.get("tb", "")}
         return box.get("v")
@@ -1821,13 +1879,13 @@ class Api:
                     self.w._attachments = staged
                 self.w._composer_nonempty = bool(text) and not accepted
                 self.w._chrome_dirty = True
-        r = self._call(go)
-        if isinstance(r, dict) and r.get("error"):
-            return r
-        st = self._state()
-        if isinstance(r, dict) and "sent" in r:
-            st["sent"] = bool(r["sent"])
-        return st
+        # Chrome is already dirty. A second synchronous state request would put
+        # the acknowledgement behind a potentially expensive transcript paint.
+        result = self._call(go, timeout=30.0, cancel_queued=True)
+        if chat_id is None and isinstance(result, dict) and "sent" in result and not result.get("error"):
+            # Legacy callers without a chat identity expect the full chrome response.
+            return {**self._state(), **result}
+        return result
 
     def edit_last_message(self) -> dict:
         """C10: what the last user message says, and what resending would discard.
@@ -2163,6 +2221,11 @@ class Api:
         return r if isinstance(r, dict) else {"ok": False, "output": "", "next": 0,
                                               "state": "gone",
                                               "note": "the app did not answer"}
+
+    def panel_live_background(self, rid: str) -> dict:
+        """Ask the command owner to transfer this one live lead shell."""
+        r = self._call(lambda: self.w._request_move(rid))
+        return r if isinstance(r, dict) else {"ok": False, "error": "The app did not answer."}
 
     def panel_live_clear(self) -> dict:
         """Drop the finished Live rows for this chat. Running ones stay - clearing a live command
@@ -2558,6 +2621,11 @@ class Api:
             else:
                 self.w._restore_tools_snapshot()
         r = self._call(go)
+        return self._state_or(r)
+
+    def toggle_reviews_off(self, checked: bool = True) -> dict:
+        """The 'Reviews off' checkbox."""
+        r = self._call(lambda: self.w._set_reviews_off(bool(checked)))
         return self._state_or(r)
 
     def set_perm(self, mode: str) -> dict:
@@ -3072,7 +3140,7 @@ function render(r) {
       + esc(R.badge || "") + '</span></div>'
       + (R.reviewers || []).map((v) => '<div class="rv' + (v.failed ? " bad" : "") + '"><b>'
         + esc(v.name) + '</b>' + (v.where ? " (" + esc(v.where) + ")" : "") + " - "
-        + esc(R.state === "reviewing" ? "reading its changes…" : (v.result || "no answer"))
+        + esc(v.result || (R.state === "reviewing" ? "reading its changes…" : "no answer"))
         + (v.spend ? " · " + esc(v.spend) : "") + '</div>').join("")
       + (R.note ? '<div class="lab">' + esc(R.note) + '</div>' : "")
       + (R.text ? '<div class="pre">' + esc(R.text) + '</div>' : "");

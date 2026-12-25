@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 APP = HERE.parent / "app"
 if not APP.is_dir():
     APP = HERE.parent
-FILES = ("cache_probe.py", "usage_meter.py", "deskpilot.py", "chatgpt_plan.py", "conversation_store.py", "desktop_runtime.py", "main_geometry.py", "workspace.py", "productivity.py", "window_layout.py", "game_studio.py", "workflows.py", "workflow_ai.py", "model_lab.py", "project_hub.py", "memory_hub.py", "dialog_watch.py", "linux_dialog.py", "check_linux_dialog.py", "recovery.py", "development.py", "development.html", "web_main.py", "web_shim.py", "web_dialogs.py", "web_ui.html", "ui/edit_menu.js",
+FILES = ("model_call.py", "reviewer.py", "claude_code.py", "command_schedule.py", "lead_acceptance.py", "adversarial.py", "release_gate.py", "cache_probe.py", "usage_meter.py", "deskpilot.py", "chatgpt_plan.py", "conversation_store.py", "desktop_runtime.py", "main_geometry.py", "workspace.py", "productivity.py", "window_layout.py", "game_studio.py", "workflows.py", "workflow_ai.py", "model_lab.py", "project_hub.py", "memory_hub.py", "dialog_watch.py", "linux_dialog.py", "check_linux_dialog.py", "recovery.py", "development.py", "development.html", "web_main.py", "web_shim.py", "web_dialogs.py", "web_ui.html", "ui/edit_menu.js",
          "transcript_html.py", "transcript_buffer.py", "requirements.txt",
          "next/settings_schema.py", "next/settings_window.py", "next/settings_ui.html")
 INSTALL = """#!/bin/sh

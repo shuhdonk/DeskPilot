@@ -190,18 +190,81 @@ function readingSelected() {
   return !!(a && f && tr.contains(a) && tr.contains(f));
 }
 
+// Compare renderer output, never decorated DOM. The markers stand only between complete siblings. What is before the
+// first sibling that changed stays as it is. If that one is an answer, what is before its first changed block stays too.
+// Blank lines are siblings of their own, and how many of them follow the answer changes all the time while it grows.
+function patchStream(html) {
+  if (!trHtml) return false;
+  const open = '<div class="turn asst">', close = "</div>";
+  // The first sibling that changed: its text before and now, the marker in front of it and the siblings after it
+  function change(parent, name, before, after) {
+    const sep = "\n<!--" + name + "-->", a = before.split(sep), b = after.split(sep);
+    let i = 0;
+    while (i < Math.min(a.length,b.length)-1 && a[i] === b[i]) i++;
+    let mark = null;
+    for (let n = parent.firstChild, left = i; left && n; n = n.nextSibling)
+      if (n.nodeType === 8 && n.data === name && !--left) mark = n;
+    return i && !mark ? null : {was:a[i], now:b[i], mark, more:b.slice(i+1).map(x => sep + x).join("")};
+  }
+  function replace(parent, after, tail) {
+    const fragment = document.createElement("template");
+    fragment.innerHTML = tail;
+    while (parent.lastChild !== after) parent.lastChild.remove();
+    parent.append(fragment.content);
+  }
+  const top = change(tr, "dp-turn", trHtml, html);
+  if (!top) return false;
+  const turn = top.mark ? top.mark.nextSibling : tr.firstChild;
+  if (turn?.nodeType === 1 && turn.matches(".turn.asst") &&
+      [top.was,top.now].every(s => s.startsWith(open) && s.endsWith(close) && !s.includes('<div class="turn ',open.length))) {
+    const inner = change(turn, "dp-block", ...[top.was,top.now].map(s => s.slice(open.length,-close.length)));
+    if (inner?.mark) {
+      replace(turn, inner.mark, inner.now + inner.more);
+      replace(tr, turn, top.more);
+      return true;
+    }
+  }
+  if (!top.mark) return false;
+  replace(tr, top.mark, top.now + top.more);
+  return true;
+}
+// Most reasoning frames just extend a text node. Keep that node, its
+// ancestors and all decorated history intact. Any markup change falls back
+// to the regular block renderer, including escaping and link handling.
+function appendStreamText(html) {
+  if (!trHtml || html.length <= trHtml.length) return false;
+  const turn = tr.lastElementChild;
+  if (!turn?.matches(".turn.asst")) return false;
+  const line = turn.lastElementChild;
+  if (!line?.matches("div.dim,div.asst_body") || line.hasAttribute("data-tool")) return false;
+  let leaf = line.lastChild, end = "</div></div>";
+  if (leaf?.nodeName === "SPAN") { end = "</span>" + end; leaf = leaf.lastChild; }
+  if (leaf?.nodeType !== Node.TEXT_NODE || !trHtml.endsWith(end) || !html.endsWith(end)) return false;
+  const at = trHtml.length - end.length;
+  const extra = html.slice(at, -end.length);
+  if (/[<&\r\0]/.test(extra) || !html.startsWith(trHtml.slice(0,at))) return false;
+  leaf.appendData(extra);
+  return true;
+}
 function setTranscript(html) {
+  if (html === trHtml && trOwner === S.current) pendingHtml = null;
   if (html === trHtml && trOwner === S.current) return;   // nothing changed in this chat
   if (readingSelected()) { pendingHtml = html; return; }   // hold it; paint on release
   pendingHtml = null;
+  if (trOwner === S.current && appendStreamText(html)) {
+    trHtml = html;
+    if (stick) tr.scrollTop = tr.scrollHeight;
+    return;
+  }
   const restoreActivity = window.beforeActivityPaint?.();
   // Keep a user's expanded report open through streaming repaints in this chat.
   const sameChat=trOwner===S.current;
   const openReviews=new Set(sameChat?[...tr.querySelectorAll("details.review-report[open]")].map(e=>e.dataset.report):[]);
   const focused=sameChat&&document.activeElement?.closest?.("details.review-report > summary")?.parentElement.dataset.report;
+  const patched = sameChat && patchStream(html);
   trHtml = html;
   trOwner = S.current;
-  tr.innerHTML = html;
+  if (!patched) tr.innerHTML = html;
   hideQPop();   // the block the popover was anchored to no longer exists
   decorate();
   foldReviews(openReviews,focused);
@@ -219,30 +282,15 @@ document.addEventListener("selectionchange", () => {
 // A report can share a wake-up with team questions. Only headers marked by
 // the renderer for actual automated reviews get a disclosure. User text,
 // including a pasted report, never opts itself in.
+function reviewTitle(line){
+  const m=/^Round (\d+), (.+?), of the \d+ file\(s\)/.exec(line);
+  /* DeskPilot's own words, also in older chats. Anything but a plain count needs a look. */
+  return m?["Review \u00b7 Round "+m[1]+" \u00b7 "+m[2],!/^(no findings|\d+ finding(s|\(s\))?)$/.test(m[2])]:["Automated review",false];
+}
 function foldReviews(open,focused){
   tr.querySelectorAll(".turn.user > .user_hdr[data-review-id]").forEach(h=>{
     const turn=h.parentElement, id=h.dataset.reviewId;
-    const line=JSON.parse(h.dataset.prompt).split("\n",2)[1]||"";
-    const match=/^Round (\d+), (.+?), of the \d+ file\(s\)/i.exec(line);
-    let title="Automated review", issue=false;
-    if(match){
-      const status=match[2];
-      const n=/^(\d+) finding\(s\)/i.exec(status);
-      const coverage=/only (\d+) of (\d+) reviewers reviewed it/i.exec(status);
-      const partial=/(\d+) complete, (\d+) partial, (\d+) failed/i.exec(status);
-      const parts=["Review", "Round "+match[1]];
-      if(n)parts.push(n[1]+(+n[1]===1?" finding":" findings"));
-      if(coverage)parts.push(coverage[1]+" of "+coverage[2]+" reviewers");
-      if(partial){
-        if(+partial[2])parts.push(partial[2]+" partial");
-        if(+partial[3])parts.push(partial[3]+" failed");
-      }
-      if(/^review failed/i.test(status))parts.push("Review failed");
-      else if(/^no findings/i.test(status))parts.splice(2,0,"No findings");
-      else if(!n)parts.push("Incomplete");
-      issue=!!(coverage||partial||(!n&&!/^no findings/i.test(status)));
-      title=parts.join(" · ");
-    }
+    const [title,issue]=reviewTitle(JSON.parse(h.dataset.prompt).split("\n",2)[1]||"");
     const box=document.createElement("details"), summary=document.createElement("summary");
     box.className="review-report";box.dataset.report=id;
     box.open=open.has(id);
@@ -723,6 +771,8 @@ function renderTools() {
   // "Tools off" checkbox reflects the app's stored snapshot state.
   $("toolsOffBox").checked = !!S.tools_off;
   $("toolsOffWrap").classList.toggle("on", !!S.tools_off);
+  $("reviewsOffBox").checked = !!S.reviews_off;
+  $("reviewsOffWrap").classList.toggle("on", !!S.reviews_off);
   $("toolsOffBar").classList.toggle("hidden", !S.tools_off);
   permissionBar();
 }
