@@ -99,8 +99,12 @@ _qt_hop: Any = None
 _qt_lock = threading.Lock()
 
 
-def _qt_clipboard(job: Callable[[Any], Any], wait: float = 3.0) -> Any:
-    """job(clipboard) run on Qt's thread. None without Qt, on an error or after `wait` seconds."""
+def _qt_clipboard(job: Callable[[Any], Any]) -> Any:
+    return on_qt_thread(lambda qapp: job(qapp.clipboard()))
+
+
+def on_qt_thread(job: Callable[[Any], Any], wait: float = 3.0) -> Any:
+    """job(application) run on Qt's thread. None without Qt, on an error or after `wait` seconds."""
     global _qt_hop
     try:
         from qtpy.QtCore import QObject, Qt, QThread, Signal, Slot
@@ -109,7 +113,7 @@ def _qt_clipboard(job: Callable[[Any], Any], wait: float = 3.0) -> Any:
         if qapp is None:
             return None
         if QThread.currentThread() == qapp.thread():
-            return job(qapp.clipboard())
+            return job(qapp)
         with _qt_lock:
             if _qt_hop is None:
                 class Hop(QObject):
@@ -127,16 +131,16 @@ def _qt_clipboard(job: Callable[[Any], Any], wait: float = 3.0) -> Any:
 
         def fn():
             try:
-                box["r"] = job(QApplication.instance().clipboard())
+                box["r"] = job(QApplication.instance())
             except Exception as e:
-                _warn("clipboard: %s" % e)
+                _warn("window: %s" % e)
             finally:
                 done.set()
         _qt_hop.go.emit(fn)
         done.wait(wait)
         return box.get("r")
     except Exception as e:
-        _warn("clipboard: %s: %s" % (type(e).__name__, e))
+        _warn("window: %s: %s" % (type(e).__name__, e))
         return None
 
 
@@ -496,7 +500,7 @@ class DialogRouter:
         # meant retyping its whole title, and a caller reading "empty = unchanged" got a
         # reset instead of a no-op. Sent as `prefill`, NOT as `default` - default is the
         # answer returned when nobody answers at all.
-        return self._ask("string", title, message, prefill=initialvalue)
+        return self._ask("string", title, message, prefill=initialvalue, cancel=k.pop("_cancel", None))
 
     def askinteger(self, title: str = "", message: str = "",
                    initialvalue: Any = None, **k: Any):

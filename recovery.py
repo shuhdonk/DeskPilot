@@ -463,7 +463,7 @@ def restore(w,p,sid,paths,expected,cid):
     if not paths or not isinstance(paths,list):
         raise ValueError("Select files to restore.")
     with LOCK:
-        if w._busy:
+        if w._turns.any():
             raise ValueError("Finish the current AI turn before restoring.")
         dest=document(store,sid)
         desired=dest['files']
@@ -616,7 +616,7 @@ def snapshots(w,action,d):
             doc=document(store,d['id'])
             return dict(rules=doc.get('rules'),excluded=doc.get('excluded',{}))
         if action=="snapshot_save":
-            if w._busy:
+            if w._turns.any():
                 raise ValueError("Finish the current turn before taking a named snapshot.")
             return capture(w,p,d["title"],"named",cid)
         if action=="snapshot_mark":
@@ -838,7 +838,7 @@ class Session:
 
     def start_turn(self,cid,tid):
         try:
-            self.seen.clear()
+            self.seen={key for key in self.seen if key[0]!=cid}
             messages=self.w.chats["chats"].get(cid,{}).get("messages",[])
             prompt=next((text_of(m) for m in reversed(messages) if m.get("role")=="user"),"")
             self.track("turn:"+str(cid),cid,"AI turn interrupted",prompt)

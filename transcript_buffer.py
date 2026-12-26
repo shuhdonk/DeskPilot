@@ -82,6 +82,7 @@ class TranscriptBuffer:
         self._cursor = ""
         self._state = {"stick_bottom": True}
         self._seen_end = False
+        self._end = None
 
     # ── S-space helpers ───────────────────────────────────────────────────
     def _text(self) -> str:
@@ -91,6 +92,43 @@ class TranscriptBuffer:
         """Tk's internal string: content plus the phantom trailing newline."""
         s = self._text()
         return s if s.endswith("\n") else s + "\n"
+
+    def _tail(self) -> list:
+        """Where the page ends: [the runs this is about, length of S, last line, where that line starts].
+
+        Nearly everything is written at the end, and a chat is thousands of writes. So this is kept, and `_append` moves it
+        along. Everything else makes new runs, and then it is counted again."""
+        if self._end is None or self._end[0] is not self._runs:
+            s = self._s()
+            last = len(s) - 1
+            self._end = [self._runs, len(s), s.count("\n", 0, last) + 1, s.rfind("\n", 0, last) + 1]
+        return self._end
+
+    def _append(self, text: str, tags: Tuple[str, ...]) -> bool:
+        """Put text at the end, before the phantom newline, without going over the page. The runs come out as `insert` and
+        `_norm_runs` would leave them."""
+        end, runs = self._tail(), self._runs
+        if not runs[-1][0].endswith("\n"):
+            return False
+        after = [runs.pop()]
+        if after[0][0] == "\n":
+            while runs and not runs[-1][0]:             # an embed can leave an empty run, and text goes before it
+                after.insert(0, runs.pop())
+        else:
+            before, tag = after[0]
+            after = [["\n", tag]]
+            runs.append([before[:-1], tag])
+        for r in [[text, tags]] + after:
+            if runs and runs[-1][1] == r[1] and "\x00" not in runs[-1][0] and "\x00" not in r[0]:
+                runs[-1][0] += r[0]
+            else:
+                runs.append(r)
+        lines = text.count("\n")
+        if lines:
+            end[2] += lines
+            end[3] = end[1] + text.rfind("\n")
+        end[1] += len(text)
+        return True
 
     def _norm_runs(self) -> None:
         """Guarantee the runs tile S, i.e. S always ends in exactly one newline."""
@@ -145,6 +183,11 @@ class TranscriptBuffer:
         """Resolve a Tk index spec to an offset in S."""
         if isinstance(spec, int):
             return max(0, min(int(spec), len(self._s())))
+        _, size, line, start = self._tail()
+        if spec == "end":
+            return size
+        if spec in ("end-1c", "%d.%d" % (line, size - 1 - start)):
+            return size - 1
         s = self._s()
         toks = [m for m in self._IDX_TOK.finditer(str(spec).strip())]
         if not toks:
@@ -211,6 +254,8 @@ class TranscriptBuffer:
         if isinstance(tags, str):
             tags = (tags,)
         tg = tuple(tags or ())
+        if text and self._off(index) >= self._tail()[1] - 1 and self._append(text, tg):
+            return self.index("end-1c")
         s = self._s()
         # insert() clamps to the TRUE end, never into the phantom line (measured).
         pos = min(self._off(index), len(s) - 1 if s.endswith("\n") else len(s))
@@ -285,6 +330,9 @@ class TranscriptBuffer:
 
     # ── queries ───────────────────────────────────────────────────────────
     def index(self, spec: Any) -> str:
+        if spec == "end-1c":
+            _, size, line, start = self._tail()
+            return "%d.%d" % (line, size - 1 - start)
         s = self._s()
         return self._linecol(self._off(spec), s)
 

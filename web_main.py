@@ -25,6 +25,7 @@ WHAT IS NOT PORTED YET, AND SAYS SO
 Anything that opens a real Tk window (the ⇌ prompt editor, the skills manager, the file
 workspace browser) is reported through the toast rather than silently doing nothing.
 """
+from contextlib import contextmanager
 import json
 import desktop_runtime as runtime
 import os
@@ -43,7 +44,9 @@ sys.path.insert(0, str(HERE))
 
 import deskpilot as app                      # noqa: E402
 import cache_probe
+import one_window
 import temp_files
+import turns
 from transcript_buffer import TranscriptBuffer   # noqa: E402
 from transcript_html import HtmlRenderer     # noqa: E402
 from web_dialogs import (EditClipboard, with_edit_menu, DialogRouter, FileDialogRouter, SimpleDialogRouter,  # noqa: E402
@@ -88,6 +91,7 @@ _CHECKS = ("prompt_check", "studio_check")
 class WebApp(app.DeskpilotApp):
     """DeskpilotApp with the web shell swapped in."""
     _web_composer = True
+    _question_lock = threading.Lock()           # the page shows one question at a time
 
     # Agent-team Batch D: this shell shows an agent's permission request as a card in the Agents
     # tab (the user answers it there), so a background agent never opens a modal here.
@@ -480,19 +484,8 @@ class WebApp(app.DeskpilotApp):
         visible = list(getattr(self, "_chat_visible", []) or [])
         if not visible:
             visible = list(self.chats.get("order", []))
-        # _run_chat_id is the chat the worker is generating for. Surfacing it here lets the
-        # sidebar show activity on a chat you have switched away from. Read on the main
-        # thread, which is where _chrome_state already runs.
-        running = str(getattr(self, "_run_chat_id", "") or "")
-        # C12: 'running' must mean RUNNING, not "this chat ran last". _run_chat_id is never reset when
-        # a turn ends, so comparing the id alone left the green pulse lit on the last-run chat for the
-        # rest of the session (measured headlessly before this change: _busy False, running still True).
-        # _busy is the app's own turn flag and is main-thread-owned, which is where this runs.
-        busy = bool(getattr(self, "_busy", False))
-        # A parked worker parks for the chat that is running, never for another one, so 'pending' is
-        # scoped to the same id rather than being app-global on the row.
-        awaiting = bool(getattr(self, "_awaiting_user", lambda: False)())
-        done_unseen = str(getattr(self, "_turn_done_unseen", "") or "")
+        # `busy` is the chat on screen. The sidebar shows for every chat whether it works or waits for the user.
+        busy = bool(self._busy)
         activity = self._productivity.status() if hasattr(self, "_productivity") else {}
         unread_chats = {x["cid"] for x in activity.get("replies", [])}
         for cid in visible:
@@ -506,9 +499,9 @@ class WebApp(app.DeskpilotApp):
                 "msgs": sum(1 for m in (c.get("messages") or [])
                             if isinstance(m, dict) and m.get("role") in ("user", "assistant")
                             and (m.get("content") or "") != ""),
-                "running": bool(busy and cid == running),
-                "pending": bool(awaiting and cid == running),
-                "finished": bool(cid == done_unseen), "unread_reply": cid in unread_chats,
+                "running": self._turns.working(cid),
+                "pending": self._turns.working(cid) and self._turns.of(cid)._await_user > 0,
+                "finished": cid in self._turns_unseen, "unread_reply": cid in unread_chats,
             })
         cur = self.current_chat_id
         chat = self.chats["chats"].get(cur) if cur else None
@@ -523,7 +516,7 @@ class WebApp(app.DeskpilotApp):
         if not used and chat.get("messages"):
             try:
                 used = int(app._outgoing_prompt_tokens(chat["messages"],
-                                                       self.settings) or 0)
+                                                       self.settings, window=total) or 0)
             except Exception:
                 pass
         pct = round(100.0 * used / total, 1) if total else 0
@@ -570,7 +563,7 @@ class WebApp(app.DeskpilotApp):
             # The streaming label belongs to the running chat. Switching tabs
             # must never carry its measurements into another conversation.
             "speed": (str(self.speed_label.opts.get("text", ""))
-                      if busy and cur and cur == running and not getattr(self, "_compacting", None)
+                      if busy and cur and not getattr(self, "_compacting", None)
                       else app.saved_speed_readout(chat, self.settings)),
             "status": str(self.status_label.opts.get("text", "")),
             "stopped": self._chat_stopped(self.current_chat_id or ""),
@@ -973,9 +966,9 @@ class WebApp(app.DeskpilotApp):
         # getattr: a host without the Batch B helpers (test doubles) keeps the old rule.
         _pcf = getattr(self, "_perm_cancel_fn", None)
         _cancelled = _pcf() if callable(_pcf) else (
-            lambda: bool(self._closed or self._stop_event.is_set()))
+            lambda stop=self._stop_event: bool(self._closed or stop.is_set()))
         _ptp = getattr(self, "_perm_title_prefix", None)
-        _who = (_ptp() if callable(_ptp) else "") or "Deskpilot"
+        _who = (_ptp() if callable(_ptp) else "") or self._asking_chat() or "Deskpilot"
         if _cancelled():
             return False
         if self._dialogs is None or self._win is None:
@@ -986,9 +979,10 @@ class WebApp(app.DeskpilotApp):
         # trusted.
         self._await_user_begin()      # C12: THIS is the override the web build actually calls
         try:
-            v = self._dialogs.askpermission(
-                "%s wants to run the tool: %s" % (_who, name), preview,
-                _cancel=_cancelled)
+            with self._one_question(_cancelled) as mine:
+                v = mine and self._dialogs.askpermission(
+                    "%s wants to run the tool: %s" % (_who, name), preview,
+                    _cancel=_cancelled)
         finally:
             self._await_user_end()
         choice = str(v or "").strip().lower()
@@ -1005,6 +999,24 @@ class WebApp(app.DeskpilotApp):
                 pass
         return choice in ("always", "allow", "yes", "true")
 
+    def _asking_chat(self, always=False) -> str:
+        """The chat that a question comes from, unless it is the one on screen."""
+        if not always and self._viewing_run_chat():
+            return ""
+        return "The chat \u201c%s\u201d" % ((self.chats["chats"].get(self._run_chat_id) or {}).get("title") or "Untitled")
+
+    @contextmanager
+    def _one_question(self, cancelled):
+        """Several chats can have a question. The page shows one at a time, so the others wait. False: stopped meanwhile."""
+        while not self._question_lock.acquire(timeout=.1):
+            if cancelled():
+                yield False
+                return
+        try:
+            yield not cancelled()
+        finally:
+            self._question_lock.release()
+
     def _ask_user_question_dialog(self, question: str, options):
         """Ask the user a question in the page (A9). Blocks the worker, never the pump.
 
@@ -1015,17 +1027,23 @@ class WebApp(app.DeskpilotApp):
             return None
         if self._dialogs is None or self._win is None:
             return None          # nothing to ask in: report no answer, never invent one
+        stopped = lambda stop=self._stop_event: bool(self._closed or stop.is_set())     # polled from another thread
         self._await_user_begin()      # C12: the web path, not the Tk one
         try:
-            v = self._dialogs.askquestion(
-                str(question or ""), list(options or []),
-                _cancel=lambda: bool(self._closed or self._stop_event.is_set()))
+            who = self._asking_chat()
+            with self._one_question(stopped) as mine:
+                v = mine and self._dialogs.askquestion(
+                    (who + " asks:\n" if who else "") + str(question or ""), list(options or []), _cancel=stopped)
         finally:
             self._await_user_end()
         s = str(v).strip() if v else ""
         return s or None
-    def _elicit_dialog(self, server_name: str, params: dict) -> dict:
-        """MCP elicitation, asked in the page.
+    def _mcp_elicit(self, server_name: str, params: dict, waiting) -> dict:
+        """The page asks, so the window does not wait for the answer."""
+        return self._elicit_dialog(server_name, params, waiting)
+
+    def _elicit_dialog(self, server_name: str, params: dict, waiting=lambda: [None]) -> dict:
+        """MCP elicitation, asked in the page. `waiting`: see MCPClient._waiting.
 
         Same subset the Tk form supports: a flat object of string/number/integer/
         boolean, enums shown as the allowed values. Anything deeper is declined rather
@@ -1060,13 +1078,19 @@ class WebApp(app.DeskpilotApp):
             lines.append("%s (%s)%s%s" % (k, kind, hint, desc))
         if self._dialogs is None or self._win is None:
             return {"action": "decline"}
-        self._await_user_begin()      # C12: an elicitation is a question, asked by a server
+        stopped = lambda: bool(self._closed or not waiting())
+        for_ = [t or self._turn for t in waiting()]      # of no call: the chat on screen now, also when the user moves on
+        chats = [turns.within(t, self._asking_chat, len(for_) > 1) for t in for_]
+        for i, t in enumerate(for_):
+            turns.within(t, self._await_user_begin, i == 0)      # C12: an elicitation is a question, asked by a server
         try:
-            text = self._dialogs.askstring(
-                "MCP server %s is asking:" % server_name,
-                "\n".join(lines) + "\n\nAnswer as: key=value, key=value")
+            with self._one_question(stopped) as mine:
+                text = mine and self._dialogs.askstring(
+                    "MCP server %s is asking%s:" % (server_name, "".join((" or " if i else " for ") + c[0].lower() + c[1:] for i, c in enumerate(chats) if c)),
+                    "\n".join(lines) + "\n\nAnswer as: key=value, key=value", _cancel=stopped)
         finally:
-            self._await_user_end()
+            for t in for_:
+                turns.within(t, self._await_user_end)
         if not text:
             # Empty input or Cancel. Decline, not accept-with-nothing.
             return {"action": "decline"}
@@ -1577,7 +1601,7 @@ class Api:
         def snap():
             return {"chrome": self.w._chrome_state(),
                     "recovery": self.w._recovery.boot() if hasattr(self.w, "_recovery") else {},
-                    "notes": list(getattr(app._active_store(), "notes", ())),
+                    "notes": [*getattr(app._active_store(), "notes", ()), *app.START_NOTES],
                     "appearance": self.w.settings.get("desktop_appearance", {}),
                     "css": self.w._html.stylesheet(),
                     "html": self.w._html.render(self.w.chat_text)}
@@ -2961,6 +2985,7 @@ def _settings_window_child(argv: List[str]) -> int:
     app.SETTINGS_FILE = prof / "deskpilot_settings.json"
     app.CHATS_FILE = prof / "deskpilot_chats.json"
     app.GEN_DIR = prof / "generated_images"
+    app.use_project_folder(prof, copy=False)
     return app._run_settings_window_child(prof)
 
 
@@ -3238,6 +3263,17 @@ def clear_drops(drafts: dict) -> None:
         pass
 
 
+def linux_start() -> dict:
+    """The name and picture that the desktop uses for the window. The name belongs to deskpilot.desktop in the menu."""
+    if not sys.platform.startswith("linux"):
+        return {}
+    from qtpy.QtCore import QCoreApplication
+    from qtpy.QtGui import QGuiApplication
+    QCoreApplication.setApplicationName("DeskPilot")
+    QGuiApplication.setDesktopFileName("deskpilot")
+    return {"icon": str(_resource_dir() / "deskpilot.png")}
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--settings-window" in argv:
@@ -3300,17 +3336,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     # through. Without it, two web windows on one profile can both save the chat store -
     # and that is precisely how the 2026-10-30 loss happened, so it is not optional.
     try:
-        if not app._acquire_instance_lock(Path(app.CHATS_FILE).parent):
-            print("[web] another DeskPilot already uses this data profile - "
-                  "refusing to start (pass --live to run on the real store, or "
-                  "close the other window)", file=sys.stderr)
-            return 3
+        mine = app._acquire_instance_lock(Path(app.CHATS_FILE).parent)
     except Exception as e:
         print("[web] instance lock unavailable (%s) - continuing" % e)
+        mine = True
+    if not mine:
+        folder = Path(app.CHATS_FILE).parent
+        try:
+            pid = int((folder / app.LOCK_FILE_NAME).read_text("utf-8"))
+        except (OSError, ValueError):
+            pid = -1                           # any program may take the front
+        text = one_window.words(one_window.ask(folder, pid))
+        if text:
+            one_window.tell(text)
+        return 3
 
     from conversation_store import Store
     runtime.configure(Path(app.CHATS_FILE).parent)
     runtime.event("desktop.start")
+    app.use_project_folder(Path(app.CHATS_FILE).parent)
     app._store = Store(app.CHATS_FILE, app._atomic_write)
     try:
         w = WebApp()
@@ -3364,16 +3408,26 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("Project drop unavailable, use Browse:", exc)
     win.events.loaded += project_listener
 
-    drift = [0, 0]
+    drift, seen = [0, 0], set()                # pywebview skips a handler when the one before it removes itself
 
     def on_loaded(*_a):
+        if "loaded" in seen:
+            return
+        seen.add("loaded")
         # Qt reports the position WITHOUT the title bar but places the window WITH it, so each launch
         # would move it down by one title bar. Off Windows: what it reports now minus what was asked.
         try:
             drift[:] = [int(win.x) - int(left / scale), int(win.y) - int(top / scale)]
         except Exception:
             drift[:] = [0, 0]
-        win.events.loaded -= on_loaded
+
+    def on_first_shown(*_a):
+        if "shown" in seen:
+            return
+        seen.add("shown")
+        threading.Thread(target=one_window.listen, daemon=True, name="dp-second-start", args=(
+            Path(app.CHATS_FILE).parent, lambda token: one_window.bring_forward(win, token), w._pump_stop)).start()
+    win.events.shown += on_first_shown
 
     if os.name != "nt":
         try:
@@ -3420,7 +3474,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         threading.Thread(target=app._openai_class, daemon=True, name="dp-sdk-warmup").start()
     win.events.shown += warm_client_library
     clear_drops(w._recovery.files if hasattr(w, "_recovery") else {})
-    webview.start(debug="--debug" in argv, storage_path=str(temp_files.folder()/"window"))
+    webview.start(debug="--debug" in argv, storage_path=str(temp_files.folder()/"window"), **linux_start())
     return 0
 
 

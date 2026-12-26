@@ -322,7 +322,8 @@ class Desk:
     def queue(self,d,cid):
         w=self.w
         with w._steer_lock:
-            q=w._steer_queue if cid and cid==getattr(w,"_run_chat_id",None) else []
+            turn=w._turns.of(cid) if cid else None
+            q=turn._steer_queue if turn else []
             def token():
                 return fingerprint(str([(id(x),recovery.text_of(dict(content=x))) for x in q]))
             if d.get("op"):

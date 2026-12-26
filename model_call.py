@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import uuid
 
 import chatgpt_plan as plan
+import loops
 import desktop_runtime as runtime
 
 RETRY_WAIT_S = 2.0           # before asking again after a dropped connection or a temporary server error
@@ -27,18 +28,25 @@ CONNECT_S = 15               # for reaching the server at all
 PLAN_IDLE_SECONDS = 180      # ChatGPT without progress. Its keepalives do not count
 
 NO_TEXT = "(A tool request was started here.)"
+NO_WORDS = "(This reply was stopped.)"
 NOT_RUN = ("[Your tool request could not be used: %s. Nothing was run. If you still need the tool, send the request "
            "again, complete and as a real tool call. Keep it short: write a long file in several steps.]")
 DANGLING_INTENT_NUDGE = (
     "[Your message ended by announcing an action, but you did not emit the tool "
     "call for it. Do not restate the announcement or explain what you were about "
     "to do - emit the tool call now.]")
+CIRCLES = ("[Your reply went round in circles: the same words came again and again, so it was stopped. What you found out before "
+           "that still holds. Decide now what the next step is and do only that: one tool call, or your answer.]")
 EMPTY = "the model sent an empty reply, twice"
 
 
 def own_note(text) -> bool:
     """Is this one of the notes that `call` writes in the user's place? They stay in the conversation, but nobody typed them."""
-    return str(text or "").strip().startswith((NOT_RUN.partition("%s")[0], DANGLING_INTENT_NUDGE))
+    return str(text or "").strip().startswith((NOT_RUN.partition("%s")[0], DANGLING_INTENT_NUDGE, CIRCLES))
+
+
+class Unreadable(TimeoutError):
+    """The server goes on, but nothing of it can be read: no text, no thinking, no more of a tool request."""
 
 
 class Reply:
@@ -64,7 +72,7 @@ class Reply:
 
 def said_before(reply):
     """What the model wrote in this call before it was asked again. `Reply.text` holds only its last words."""
-    return [m["content"] for m in reply.added if m["role"] == "assistant" and m["content"] != NO_TEXT]
+    return [m["content"] for m in reply.added if m["role"] == "assistant" and m["content"] not in (NO_TEXT, NO_WORDS)]
 
 
 class Watch:
@@ -198,6 +206,8 @@ def retry_in(error):
 def _why(error, quiet, key):
     """The reason for a failure, in the server's own words where it gave some. Some servers repeat the `key` in it."""
     kinds = " ".join(type(e).__name__ for e in (error, error.__cause__) if e is not None)
+    if isinstance(error, Unreadable):
+        return "the server went on for %d minutes, but nothing readable came" % max(1, quiet // 60)
     if "ConnectTimeout" in kinds:
         return "the server could not be reached"
     if "Timeout" in kinds:
@@ -297,6 +307,41 @@ def _reasoning_text_of(obj: Any) -> str:
 THOUGHTS = ("reasoning_details", "reasoning_content", "reasoning", "thinking")      # if a server fills several, the first has it all
 
 
+class Thoughts:
+    """What a model thought in one chat, for its next requests. Only in memory: it is never saved. `who` is the server and
+    the model, and nobody else gets it. The server's own template decides what of it the model sees."""
+
+    def __init__(self):
+        self.who, self.kept = None, {}
+
+    def __len__(self):
+        return len(self.kept)
+
+    @staticmethod
+    def _name(m):
+        return m.get("ts"), m.get("content") or "", tuple(c.get("id") for c in m.get("tool_calls") or ())
+
+    def keep(self, who, message, thoughts):
+        if who != self.who:
+            self.who, self.kept = who, {}
+        if thoughts:
+            self.kept[self._name(message)] = thoughts
+
+    def give(self, who, messages):
+        """The messages of the whole chat, each with its thinking. What is no longer in the chat is forgotten."""
+        if who != self.who or not self.kept:
+            return messages
+        out, left = [], {}
+        for m in messages:
+            name = self._name(m) if isinstance(m, dict) and m.get("role") == "assistant" and not isinstance(m.get("content"), list) else None
+            if name in self.kept:
+                left[name] = self.kept[name]
+                m = dict(m, **left[name])
+            out.append(m)
+        self.kept = left
+        return out
+
+
 def _keep_thoughts(kept, piece):
     """Add a piece of the model's thinking to what has arrived, in the server's own field, so that it can go back as it was."""
     extra = getattr(piece, "model_extra", None) or {}
@@ -360,25 +405,6 @@ def _usage_dict(u: Any) -> Optional[dict]:
     return out or None
 
 
-def _repeating_arguments(raw, added):
-    """Does this tool request go round in circles? Looks at its end after every 512 characters, and only an exact
-    cycle that has gone on for thousands of characters counts."""
-    if len(raw) < 8192 or len(raw) // 512 == (len(raw) - added) // 512:
-        return False
-    tail = raw[-16384:]
-    period = (tail + tail).find(tail, 1)
-    if period * 8 <= len(tail):
-        return True
-    # The last cycle is incomplete, or something else came before the first.
-    end = len(tail)
-    anchor = tail[-128:]
-    pos = tail.rfind(anchor, 0, end - 1)
-    if pos < 0:
-        return False
-    size = end - 128 - pos
-    return size * 8 <= 8192 and tail[-8192:-size] == tail[-8192 + size:]
-
-
 def _announces_pending_action(text: str) -> bool:
     """Does the reply end with a promise, "Let me check the tests:", and nothing after it? A long text that ends with
     a colon is something else."""
@@ -401,10 +427,12 @@ _CUT = ("length", "max_tokens", "max_output_tokens")
 
 class _Part:
     """What one request brought."""
+    circling = False                            # its text or its thinking goes round in circles
 
     def __init__(self):
         self.text = self.thinking = self.finish = self.model = self.provider = self.loop = ""
         self.slots, self.drafts, self.thoughts, self.chars = {}, {}, {}, 0
+        self.pieces, self.silent, self.read, self.unknown, self.circles = 0, 0.0, None, set(), loops.Circles()
         self.usage = self.prefill = self.first = self.last = None
 
     def calls(self):
@@ -571,16 +599,26 @@ class _Stream:
             threading.Thread(target=self._close, name="DeskPilot-close-response", daemon=True).start()
 
 
-def _receive(stream, part, watch):
+_KNOWN = {"role", "content", "tool_calls", "refusal", "function_call", "audio", "annotations", "token_ids", *THOUGHTS}
+
+
+def _receive(stream, part, watch, quiet=0):
+    """Reads the reply into `part`. After its first sign it must not go on for more than `quiet` seconds with nothing that can
+    be read. Before that, the server may still be reading the request."""
     doing = "waiting"
 
     def mark(kind, chars):
         nonlocal doing
         doing = kind
         part.chars += chars
+        if chars or part.read is None:
+            part.read = time.monotonic()
         part.last = time.time()
         part.first = part.first or part.last
     for chunk in stream:
+        part.pieces += 1
+        if part.read is not None:
+            part.silent = max(part.silent, time.monotonic() - part.read)
         timing = getattr(chunk, "timings", None)
         timing = timing if isinstance(timing, dict) else getattr(timing, "__dict__", {})
         part.prefill = timing.get("prompt_per_second") or part.prefill
@@ -597,13 +635,16 @@ def _receive(stream, part, watch):
             mark("tool " + sign.name if sign.name else "thinking", len(sign.text))
             if sign.name:
                 part.drafts[sign.index] = part.drafts.get(sign.index, "") + sign.text
-                if _repeating_arguments(part.drafts[sign.index], len(sign.text)):
+                if part.circles.more("tool", sign.text, sign.index):
                     part.loop = sign.name
         choice = next(iter(getattr(chunk, "choices", None) or ()), None)
         part.finish = str(getattr(choice, "finish_reason", None) or part.finish).lower()
         delta = getattr(choice, "delta", None) or getattr(choice, "message", None)
         thinking, text = _reasoning_text_of(delta), getattr(delta, "content", None) or ""
         _keep_thoughts(part.thoughts, delta)
+        part.unknown |= {k for k, v in (getattr(delta, "model_extra", None) or {}).items() if v and k not in _KNOWN}
+        if thinking and part.circles.more("thinking", thinking) or text and part.circles.more("text", text):
+            part.circling = True
         if thinking:
             part.thinking += thinking
             mark("thinking", len(thinking))
@@ -620,11 +661,13 @@ def _receive(stream, part, watch):
             slot["name"] += name if name != slot["name"] else ""
             slot["arguments"] += added
             mark("tool " + slot["name"], 0 if part.drafts else len(added))
-            if _repeating_arguments(slot["arguments"], len(added)):
+            if part.circles.more("tool", added, index):
                 part.loop = slot["name"]
         watch.alive(doing, part.chars)
-        if part.loop:
+        if part.loop or part.circling:
             break
+        if quiet and part.read is not None and time.monotonic() - part.read > quiet:
+            raise Unreadable("nothing readable")
 
 
 # ── Asking ───────────────────────────────────────────────────────────────────
@@ -727,7 +770,9 @@ def call(client, request, *, who, stop, watch=None, quiet=600, refused=None, fix
         return reply
 
     def log(ending, error=None):
-        runtime.request(who, request.get("model"), reply.tries, time.monotonic() - begun, part.chars, ending, error)
+        runtime.request(who, request.get("model"), reply.tries, time.monotonic() - begun, part.chars, ending, error, dict(
+            pieces=part.pieces, text=len(part.text), thinking=len(part.thinking),
+            tool=sum(len(s["arguments"]) for s in part.slots.values()) or sum(map(len, part.drafts.values())), silent=part.silent, unknown=part.unknown))
 
     def again(kind, words, error=None):
         log(kind, error)
@@ -756,7 +801,7 @@ def call(client, request, *, who, stop, watch=None, quiet=600, refused=None, fix
         watch.alive("waiting", 0)
         stream = _Stream(asker, sent, stop)
         try:
-            _receive(stream, part, watch)
+            _receive(stream, part, watch, quiet)
         except Exception as exc:
             error = exc
         finally:
@@ -816,6 +861,14 @@ def call(client, request, *, who, stop, watch=None, quiet=600, refused=None, fix
         if part.finish in ("content_filter", "error"):
             log("failed")
             return over("failed", "the provider stopped the reply (%s)" % part.finish)
+        if part.circling:
+            if "circles" in used:
+                log("failed")
+                return done("failed", "the model went round in circles, twice")
+            reply.added += [dict(role="assistant", content=NO_WORDS), dict(role="user", content=CIRCLES)]
+            kept = half = ""
+            again("circles", "The model went round in circles. Asking once more.")
+            continue
         problem = part.unusable(offered)
         if part.slots or without_thoughts(part.text):
             half = ""

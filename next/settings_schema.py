@@ -316,7 +316,7 @@ SECTIONS = [
                       more="Each team member (Julie, Shawn, Sydney, ...) gets its own subfolder "
                            "here and copies the files it works on into it. Pick a folder in your "
                            "working directory, e.g. ...\\DeskPilot_Working_Directory\\Agents. "
-                           "Blank = a folder inside the app, which a reinstall wipes."),
+                           "Blank = an Agents folder in the DeskPilot folder in your Documents."),
                  dict(key="deskpilot_source_dir", label="DeskPilot source folder", type="path",
                       default="", check="agent_folders",
                       help="Where DeskPilot's own source files are.",
@@ -365,8 +365,16 @@ SECTIONS = [
                       help="Messages drawn per chat. 0 = all (slow on long chats)."),
                  dict(key="tool_keep_verbatim", label="Tool results in full", type="int",
                       default=12, min=0,
-                      help="Newest tool results sent in full. 0 = off.",
-                      more="Older results are replaced by a short stub."),
+                      help="Newest tool results that always stay in full. 0 = keep all.",
+                      more="Older ones are shortened only when the chat gets long."),
+                 dict(key="loop_pause", label="Pause on repeats", type="int",
+                      default=6, min=0, unit="times",
+                      help="When the model repeats the same step this often. 0 = never.",
+                      more="Only the same call with the same result counts, and commands get twice as many. Your next message goes on from there."),
+                 dict(key="reply_silence_min", label="End a silent reply", type="int",
+                      default=10, min=0, unit="minutes",
+                      help="When nothing readable arrives for this long. 0 = never.",
+                      more="Includes the time a server needs to read a long chat, so do not set this too low."),
                  dict(key="tool_nudge_every", label="Tool nudge interval", type="int",
                       default=20, min=0, unit="steps",
                       help="How often to remind the model to be efficient. 0 = off.",
@@ -403,7 +411,9 @@ SECTIONS = [
         "groups": [
             {"id": "workspace", "title": "", "fields": [
                  dict(key="file_workspace", label="File workspace", type="path", default="",
-                      help="Keeps file tools inside this folder. Blank = unrestricted."),
+                      help="Keeps file tools inside this folder. Blank = unrestricted.",
+                      more="Your projects are kept here too. Blank = they go to a DeskPilot folder in "
+                           "your Documents, or in your home folder if OneDrive uploads your Documents."),
                  dict(key="allow_local_network", label="Allow LAN addresses", type="bool",
                       default=False,
                       help="Lets fetch_url open addresses on this PC and network.",

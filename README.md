@@ -22,6 +22,12 @@
 - **Live status** — One line shows which model is working, on what and for how long. After Stop, no model or reviewer starts until you send a message.
 - **Manual reviews** — Rerun the latest captured edits in the current chat session, even after the automatic limit.
 
+## Several chats at once
+
+- **Side by side** — Start a long task in one chat and keep working in another. Each chat has its own Stop, and one that hangs does not block the others.
+- **Going in circles** — If a model repeats the same words or the same step over and over, DeskPilot tells it once, then pauses the chat and says why. Long tasks have no step limit.
+- **Silent replies** — If nothing readable arrives for 10 minutes, DeskPilot tries once more and then tells you. You can change the time.
+
 ## Workflows
 
 | Built-in workflow | Steps |
@@ -54,7 +60,7 @@
 - **Dialog recovery** - Open **Inspector → Activity → Configure** on Windows or Linux. Monitor reports dialogs. Automatic can acknowledge recognized single-OK errors. AI Adaptive lets the model decline an acknowledgement.
 - **Linux desktops** - Wayland and X11 use AT-SPI. Choose **Check accessibility** to test the connection. Some applications do not expose their dialogs.
 - **Blocked commands** - In Automatic or AI Adaptive, a command waiting for a decision can move to Activity while the assistant continues other work.
-- **Stop All** - Cancel work in the current chat, including its running commands and agents.
+- **Stop All** - Cancel all work in the chat you are looking at, including its running commands and agents.
 - **Output checks** - Check whether requested files were created or updated and flag missing evidence before completion.
 
 ## Models and context
@@ -124,7 +130,15 @@ Set individual tool permissions to **Allow**, **Ask** or **Off**. Available tool
 
 **Manual** - Everything explained in plain words, from the first chat to agents and reviews. Open [DeskPilot-Manual.html](DeskPilot-Manual.html), choose **Download raw file** at the top right and open the downloaded file in your browser. It works offline.
 
-Download the Windows installer or Linux ZIP. In **Settings → Models**, enter your API base URL and key if required, test the connection and select a model. Choose a tool-capable model for agent work.
+**Windows** - Download and run the installer from the [latest release](https://github.com/shuhdonk/DeskPilot/releases/latest).
+
+**Linux** - Run this line in a terminal, without `sudo` in front. It installs or updates DeskPilot with everything it needs and adds it to your start menu:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shuhdonk/DeskPilot/main/installer/install-linux.sh | sh
+```
+
+In **Settings → Models**, enter your API base URL and key if required, test the connection and select a model. Choose a tool-capable model for agent work.
 
 [Download DeskPilot](https://github.com/shuhdonk/DeskPilot/releases/latest) · [Manual](DeskPilot-Manual.html) · [Windows Installation Instructions](INSTALL_WINDOWS.md) · [Linux Installation Instructions](INSTALL_LINUX.md)
 

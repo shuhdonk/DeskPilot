@@ -400,7 +400,7 @@ historyDialog.addEventListener('keydown',e=>e.stopPropagation());
 /* What happened to the stored chats while DeskPilot was not running. Stays until it is closed. */
 function historyNotes(notes){
  if(!notes?.length)return;
- historyPage('About your chat history');
+ historyPage('Good to know');
  for(const text of notes){const p=document.createElement('p');p.textContent=text;historyBox.append(p)}
 }
 function historyButton(text,fn){

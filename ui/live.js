@@ -40,7 +40,7 @@ function liveLine(s, now, running) {
   const age = now - r.since, silent = now - r.heard, slow = !r.doing.startsWith("run ") && (silent >= LIVE_SILENT || age >= LIVE_LONG);
   return line(s.stopped && main ? "Stopping\u2026" : liveDoing(r, running), [
     r.about, liveTime(age), r.chars ? r.chars.toLocaleString("en-US") + " characters" : "", r.note,
-    slow && "Unusually long." + (silent >= LIVE_SILENT ? " Nothing new for " + liveTime(silent) + "." : "")
+    slow && "Unusually long." + (silent >= LIVE_SILENT ? " Nothing readable for " + liveTime(silent) + "." : "")
       + (main ? " Press Stop if it looks stuck" : ""),
     rows.length > 1 ? rows.length - 1 + " more at work" : ""], slow);
 }

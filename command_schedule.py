@@ -12,6 +12,8 @@ import stat
 import threading
 import time
 
+import turns
+
 
 MAX_GROUP = 12
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}")
@@ -177,7 +179,7 @@ def submit(handler, call, succeeded):
         result.seconds = round(time.monotonic() - start, 1)
         future.set_result(result)
 
-    threading.Thread(target=run, daemon=True, name="lead-command").start()
+    threading.Thread(target=turns.carry(run), daemon=True, name="lead-command").start()
     return future
 
 

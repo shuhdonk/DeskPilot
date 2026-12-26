@@ -49,7 +49,7 @@ def _new(root):
     held = None
     try:
         held = open(own/LOCK, "a+b")
-        _hold(held)
+        hold(held)
     except OSError:
         if held:
             held.close()
@@ -100,7 +100,7 @@ def remove(path) -> None:
     shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": again})
 
 
-def _hold(file) -> None:
+def hold(file) -> None:
     if os.name == "nt":
         import msvcrt
         file.seek(0)
@@ -113,7 +113,7 @@ def _hold(file) -> None:
 def _in_use(path) -> bool:
     try:
         with open(path/LOCK, "r+b") as file:
-            _hold(file)
+            hold(file)
     except FileNotFoundError:
         return False
     except OSError:

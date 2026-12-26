@@ -60,17 +60,17 @@ btn.onclick=()=>{
 #usageBox :is(header,.ufilters,.utabs,.urow){display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 #usageBox header strong{font-size:21px;flex:1}
 #usageBox :is(button,select){font:inherit;padding:7px 10px;border-radius:7px;cursor:pointer;max-width:100%;border:1px solid var(--border);color:inherit;background:var(--surface2)}
-#usageBox .utabs button{border-color:transparent;background:none;color:var(--muted)}
+#usageBox .utabs button{border-color:transparent;background:none;color:var(--dim)}
 #usageBox .utabs button[aria-pressed=true],#usageBox button:hover{color:var(--accent);border-color:var(--accent)}
 #usageBox #uScope{flex:1;min-width:140px}
 #usageBox .ucards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px}
 #usageBox .ucard,#usageBox .uinfo{padding:12px;border-radius:9px;border:1px solid var(--border);background:var(--surface)}
 #usageBox .ucard b{display:block;font:600 19px var(--mono);margin:6px 0;overflow-wrap:anywhere}
-#usageBox small,#usageBox .unote{font-size:12px;line-height:1.55;color:var(--muted)}
+#usageBox small,#usageBox .unote{font-size:12px;line-height:1.55;color:var(--dim)}
 #usageBox .utable{max-height:36vh;overflow:auto;border:1px solid var(--border);border-radius:8px}
 #usageBox table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
 #usageBox th,#usageBox td{padding:9px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--border)}
-#usageBox th{position:sticky;top:0;background:var(--surface2);color:var(--muted);font-weight:500}
+#usageBox th{position:sticky;top:0;background:var(--surface2);color:var(--dim);font-weight:500}
 #usageBox :is(th,td):first-child{text-align:left;white-space:normal;min-width:135px;overflow-wrap:anywhere}
 #usageBox td small{display:block;max-width:330px}
 #usageBox .ubar{height:4px;background:var(--accent);margin-top:5px;border-radius:3px}

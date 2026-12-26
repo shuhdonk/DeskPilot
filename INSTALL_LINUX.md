@@ -1,341 +1,114 @@
-# DeskPilot — Linux install
+# DeskPilot on Linux
 
-Source install. About five minutes.
+## Install
 
-Verified on CachyOS with Python 3.14.10.
-
----
-
-# Debian / Ubuntu
-
-## Step 1 · Install the packages
+Open a terminal and run this one line. Do not put `sudo` in front of it.
 
 ```bash
-sudo apt install -y git python3 python3-venv python3-tk
+curl -fsSL https://raw.githubusercontent.com/shuhdonk/DeskPilot/main/installer/install-linux.sh | sh
 ```
 
-## Step 2 · Get the files
+It works on:
 
-Download the archive and unzip it:
+- **CachyOS, Arch** and others that use `pacman`
+- **Fedora** and others that use `dnf`
+- **Ubuntu, Debian, Mint** and others that use `apt`
+
+It asks for your password once if a system package is missing. Then it downloads DeskPilot, checks the download, brings
+the right Python and everything else DeskPilot needs, and adds DeskPilot with its icon to your start menu. It needs about
+5 GB of free space and downloads about 1 GB the first time.
+
+**Already downloaded the zip?** Unpack it, open a terminal in that folder and run `sh install.sh`. You can delete the
+folder afterwards.
+
+**No curl?** Install it with your package manager first, for example `sudo apt install curl`.
+
+## First start
+
+Open DeskPilot from the start menu. Then go to **Settings > Models**, enter your server's address and pick a model.
+A server on this computer usually has an address like `http://localhost:8080/v1`. For one on another computer, use that
+computer's address, such as `http://192.168.1.30:8083/v1`. You can sign in with ChatGPT there as well.
+
+## Update
+
+Close DeskPilot and run the same line again, or this one:
 
 ```bash
-cd ~
-curl -L -o deskpilot.zip https://github.com/shuhdonk/DeskPilot/archive/refs/heads/main.zip
-unzip deskpilot.zip
-mv DeskPilot-main deskpilot
-cd deskpilot
+sh ~/.local/opt/deskpilot/install.sh
 ```
 
-Prefer git? `git clone https://github.com/shuhdonk/DeskPilot.git ~/deskpilot && cd ~/deskpilot`
-does the same thing.
+Your chats, settings and projects stay as they are. If an update fails, the version you had still works.
 
-## Step 3 · Create the virtual environment
+The old version's folder is removed, unless there are files of yours in it. Then it stays, and the installer names them.
+
+## Uninstall
+
+```bash
+sh ~/.local/opt/deskpilot/install.sh --uninstall
+```
+
+This removes the program only. Your chats, settings and projects stay.
+
+## Where things are
+
+| What | Where |
+|---|---|
+| Chats and settings | `~/.local/share/DeskpilotWeb` (older installs: `~/DeskpilotWeb`) |
+| Projects | the folder in **Settings > Files and safety > File workspace**, or `DeskPilot` in your Documents folder if that is blank |
+| ChatGPT sign-in | `~/.local/share/DeskPilot-SignIn` |
+| The program | `~/.local/opt/deskpilot` |
+
+To back up, close DeskPilot and copy the first two. The settings can contain keys, so keep the copy private.
+
+### You used DeskPilot from an unpacked folder before
+
+Chats and settings are found by themselves. If File workspace is blank, your projects were inside that old folder: the
+installer copies them to the new place, leaves the old ones where they are, and tells you what it did. If two old folders
+have a project with the same name, both are kept: the one you used last keeps its name, and the other gets the old folder's
+name added. Look at the new ones before you delete an old folder.
+
+## If something goes wrong
+
+| Problem | What to do |
+|---|---|
+| The installer stops | Read the last lines. They name the step and what is missing. Fix it and run the same line again. |
+| "a file was not found" on Arch or CachyOS | Update the system first: `sudo pacman -Syu` |
+| The icon does nothing | Run `sh ~/.local/opt/deskpilot/deskpilot.sh` in a terminal. It shows why. |
+| DeskPilot is not in the menu | Log out and back in. |
+| "DeskPilot is already open" | Look for its window in the taskbar. Only one can be open at a time. |
+| No models found | The address has to end in `/v1`, and the server has to be running. |
+
+## Good to know
+
+- **Spoken replies** need two voice files of about 115 MB, which DeskPilot looks for in the `kokoro_models` folder beside your
+  chats:
+
+  ```bash
+  mkdir -p ~/.local/share/DeskpilotWeb/kokoro_models && cd ~/.local/share/DeskpilotWeb/kokoro_models
+  curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx
+  curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+  ```
+
+- **Dictation** uses your NVIDIA card if there is one, and the processor otherwise. The installer takes care of both.
+- **Node.js** is only needed for MCP servers that start with `npx`.
+
+## Another Linux, or by hand
+
+You need Python 3.12 to 3.14 with Tk and venv, a C compiler, PortAudio with its header files, NSS, `secret-tool` and
+the xcb-util libraries. In the unpacked folder:
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate
+.venv/bin/python -m pip install -r requirements.txt
+sh run.sh
 ```
 
-Your prompt now starts with `(.venv)`.
-
-## Step 4 · Install dependencies
-
-```bash
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-```
-
-A few hundred MB, including the Qt browser engine. Takes a minute or two.
-
-## Step 5 · Start it
-
-```bash
-python3 web_main.py
-```
-
-## Step 6 · Connect a model
-
-Click **Settings → Connection**.
-
-| Field | Value |
-|---|---|
-| Server URL | `http://localhost:8080/v1` |
-| API key | blank for a local server |
-
-Click **Test Connection**, pick a **Model**, then **Save**.
-
-Model on another machine? Use its address, e.g. `http://192.168.1.30:8083/v1`.
-
-## Step 7 · Done
-
-Type a message and press Enter.
-
----
-
-# Fedora
-
-## Step 1 · Install the packages
-
-```bash
-sudo dnf install -y git python3 python3-tkinter
-```
-
-## Step 2 · Get the files
-
-Download the archive and unzip it:
-
-```bash
-cd ~
-curl -L -o deskpilot.zip https://github.com/shuhdonk/DeskPilot/archive/refs/heads/main.zip
-unzip deskpilot.zip
-mv DeskPilot-main deskpilot
-cd deskpilot
-```
-
-Prefer git? `git clone https://github.com/shuhdonk/DeskPilot.git ~/deskpilot && cd ~/deskpilot`
-does the same thing.
-
-## Step 3 · Create the virtual environment
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-## Step 4 · Install dependencies
-
-```bash
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-```
-
-## Step 5 · Start it
-
-```bash
-python3 web_main.py
-```
-
-## Step 6 · Connect a model
-
-Click **Settings → Connection**. Enter your server URL, click **Test Connection**, pick a
-**Model**, then **Save**.
-
-## Step 7 · Done
-
-Type a message and press Enter.
-
----
-
-# Arch / CachyOS
-
-Two differences from the distros above: the venv is **required** (Arch blocks system-wide
-`pip install`), and fish users need a different activation line.
-
-## Step 1 · Install the packages
-
-```bash
-sudo pacman -S --needed git python tk
-```
-
-## Step 2 · Get the files
-
-Download the archive and unzip it:
-
-```bash
-cd ~
-curl -L -o deskpilot.zip https://github.com/shuhdonk/DeskPilot/archive/refs/heads/main.zip
-unzip deskpilot.zip
-mv DeskPilot-main deskpilot
-cd deskpilot
-```
-
-Prefer git? `git clone https://github.com/shuhdonk/DeskPilot.git ~/deskpilot && cd ~/deskpilot`
-does the same thing.
-
-## Step 3 · Create the virtual environment
-
-```bash
-python3 -m venv .venv
-```
-
-## Step 4 · Activate it — pick your shell
-
-**bash / zsh:**
-
-```bash
-source .venv/bin/activate
-```
-
-**fish:**
-
-```fish
-source .venv/bin/activate.fish
-```
-
-Your prompt now starts with `(.venv)`. Run this line again in every new terminal.
-
-## Step 5 · Install dependencies
-
-```bash
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-```
-
-## Step 6 · Start it
-
-```bash
-python3 web_main.py
-```
-
-## Step 7 · Connect a model
-
-Click **Settings → Connection**.
-
-| Field | Value |
-|---|---|
-| Server URL | `http://localhost:8080/v1` |
-| API key | blank for a local server |
-
-Click **Test Connection**, pick a **Model**, then **Save**.
-
-## Step 8 · Done
-
-Type a message and press Enter.
-
-### App menu shortcut
-
-```bash
-mkdir -p ~/.local/share/applications
-```
-
-```bash
-printf '[Desktop Entry]\nType=Application\nName=DeskPilot\nExec=sh -c "cd $HOME/deskpilot && . .venv/bin/activate && exec python3 web_main.py"\nTerminal=false\nCategories=Utility;Development;\n' > ~/.local/share/applications/deskpilot.desktop
-```
-
-Log out and back in. DeskPilot appears in your application menu.
-
----
-
-# Starting it again later
-
-```bash
-cd ~/deskpilot
-source .venv/bin/activate
-python3 web_main.py
-```
-
-Fish: swap `activate` for `activate.fish`.
-
----
-
-# Where your data lives
-
-DeskPilot normally stores your profile in `$XDG_DATA_HOME/DeskpilotWeb` or `~/.local/share/DeskpilotWeb`. Older profiles may use `~/DeskpilotWeb`.
-
-| File | Contents |
-|---|---|
-| `deskpilot_chats.sqlite3` | conversations |
-| `deskpilot_chats.json` | chat history mirror |
-| `deskpilot_settings.json` | settings, including API keys |
-| `SYSTEMPROMPT.md` | instructions sent with every request |
-| `generated_images/` | images the app created |
-| `backups/` | automatic backups of the two JSON files |
-
-Close DeskPilot and back up the entire profile before removing any data. Removing the application folder leaves the separate profile in place.
-
----
-
-# Optional extras
-
-Not needed. Each unlocks one feature.
-
-## Voice output
-
-About 115 MB of models:
-
-```bash
-mkdir -p ~/deskpilot/kokoro_models
-curl -L -o ~/deskpilot/kokoro_models/kokoro-v1.0.int8.onnx https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx
-curl -L -o ~/deskpilot/kokoro_models/voices-v1.0.bin https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
-```
-
-You want files of 88M and 27M. Check with `ls -lh ~/deskpilot/kokoro_models`.
-
-## Voice input on an NVIDIA GPU
-
-CPU dictation works out of the box. A GPU is faster and more accurate:
-
-```bash
-pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
-```
-
-Both packages, not just the first. Without cuDNN the app falls back to an online service and
-your speech leaves the machine.
-
-Verify it loaded:
-
-```bash
-python -c "import ctypes,glob,os; p=glob.glob(os.path.expanduser('~/deskpilot/.venv/lib/python3.*/site-packages/nvidia/cudnn/lib/libcudnn.so.9')); print('found' if p else 'MISSING'); p and ctypes.CDLL(p[0])"
-```
-
-## Node.js
-
-Only needed for MCP servers launched with `npx`.
-
-```bash
-sudo pacman -S nodejs        # Arch
-sudo apt install nodejs      # Debian / Ubuntu
-sudo dnf install nodejs      # Fedora
-```
-
-## Subagents
-
-**Settings → Subagents** adds a second model endpoint. **Settings → Team** saves reusable
-agent roles. Read-and-report agents work on Linux. Agents that edit code are still
-Windows-only and will report `READ-ONLY`.
-
----
-
-# Troubleshooting
-
-| Problem | Fix |
-|---|---|
-| `No module named 'tkinter'` | `sudo pacman -S tk` / `sudo apt install python3-tk` / `sudo dnf install python3-tkinter` |
-| `No module named 'webview'` | `pip install "pywebview[qt]"` |
-| `ModuleNotFoundError` on anything | venv not active — `source .venv/bin/activate` |
-| `externally-managed-environment` | You skipped the venv. See your distro's venv step. |
-| `No such file: requirements.txt` | Run the commands from inside `~/deskpilot` |
-| `No models found` | URL must end in `/v1`, and the server must be running |
-| `Cannot connect to server` | `curl http://<ip>:<port>/v1/models` to test it directly |
-| `pip` cannot find a PyQt6 wheel | Your Python is too new. Install 3.12 and rebuild the venv. |
-| Replies cut off | Raise **Max tokens** in Settings |
-| Slow first response | Normal — the model re-reads the whole chat each turn |
-
----
-
-# Developers
-
-The classic Tk interface is still there and shares the same engine:
-
-```bash
-python3 deskpilot.py
-```
-
-Useful for working out whether a problem is in the app or in the web shell.
-
-Building the Windows installer requires Windows, Python 3.12 and Inno Setup 6:
-
-```bash
-cd installer
-py -3.12 build_installer.py --web
-```
+After a big system update that changes Python, delete `.venv` and do this again. The installer avoids that by
+bringing its own Python.
 
 ## Dialog recovery on KDE Plasma and other Linux desktops
 
-Run `sh install.sh` in the extracted release folder to add dbus-next to the
-virtual environment. For a source checkout, update the virtual environment
-with `python -m pip install -r requirements.txt`. Start DeskPilot from the
-desktop session. Open **Inspector > Activity > Dialog recovery > Configure**
+Start DeskPilot from the desktop session. Open **Inspector > Activity > Dialog recovery > Configure**
 and select **Check accessibility**. The check reads the AT-SPI registry.
 It does not interact with an application or send data to the model.
 
@@ -353,17 +126,16 @@ Activity so other work can proceed. A window opened in a separate session,
 a terminal prompt or a custom dialog may be invisible to the monitor.
 Linux recovery does not capture the desktop or provide image previews.
 
-For a live test, run `.venv/bin/python check_linux_dialog.py` from the
-extracted folder in your desktop terminal. Leave the test dialogs alone.
+For a live test, run `.venv/bin/python check_linux_dialog.py` in your desktop
+terminal, in the `app-` folder inside `~/.local/opt/deskpilot`. Leave the test dialogs alone.
 The test checks a harmless error and an overwrite question that affects no
 files. It reports both results and closes only its own test processes.
 
 
 ## Optional ChatGPT plan connection
 
-Install the system secret-tool utility and unlock a Secret Service wallet for
-your desktop session. On CachyOS or Arch install libsecret. On Debian or
-Ubuntu install libsecret-tools. Run sh install.sh again after updating.
+The sign-in is kept in your desktop's wallet (KWallet or GNOME Keyring), so the
+wallet has to be unlocked. The installer adds the `secret-tool` that this needs.
 DeskPilot keeps ChatGPT credentials separate from exported settings.
 If secure storage is unavailable, sign-in stays off.
 

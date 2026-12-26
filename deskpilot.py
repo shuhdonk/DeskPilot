@@ -69,6 +69,7 @@
 
 from __future__ import annotations
 
+import errno
 import atexit
 import desktop_runtime as runtime
 import base64
@@ -1155,9 +1156,8 @@ class MCPClient:
 
     A dedicated reader thread parses stdout into a pending-response queue;
     call_tool() sends a request and blocks (with timeout) until the matching
-    response arrives. Notifications from the server are ignored. NOT safe for
-    concurrent call_tool() from multiple threads - Deskpilot executes tool
-    calls sequentially in one worker thread, which is all this client needs."""
+    response arrives. Several chats and agents can call it at the same time: each
+    request has its own number, and one line is written at a time."""
 
     def __init__(self, name: str, command: str, args: Optional[List[str]] = None,
                  env: Optional[Dict[str, str]] = None):
@@ -1172,7 +1172,8 @@ class MCPClient:
         self.server_caps: Dict[str, Any] = {}  # capabilities reported by initialize
         self.on_notification = None          # optional fn(method: str, params: dict)
         self.on_progress = None              # optional fn(progress, total, message)
-        self.on_elicitation = None           # optional fn(server, params) -> ElicitResult
+        self.on_elicitation = None           # optional fn(server, params, waiting) -> ElicitResult
+        self._calls: Dict[int, Any] = {}     # progressToken of each open tools/call -> the turn that waits for it
         self._pending: Dict[int, "queue.Queue"] = {}
         self._next_id = 0
         self._progress_seq = 0               # progressTokens we issued
@@ -1207,7 +1208,7 @@ class MCPClient:
             self.proc = subprocess.Popen(
                 [resolved] + self.args,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                env=full_env, bufsize=1, text=True, encoding="utf-8", errors="replace",
+                env=full_env, bufsize=1, text=True, encoding="utf-8", errors="replace", cwd=start_folder(),
                 start_new_session=SPAWN_OWN_GROUP,      # v1.2.167: its own group, see _kill_process
                 creationflags=(0x08000000 if os.name == "nt" else 0))  # CREATE_NO_WINDOW
         except Exception as e:
@@ -1381,7 +1382,9 @@ class MCPClient:
 
         # A REQUEST: we owe the server a response, always - silence deadlocks it.
         if method == "elicitation/create":
-            result = self._handle_elicitation(params)
+            # On a thread of its own: the answers to other chats still have to be read meanwhile.
+            threading.Thread(target=lambda waiting=self._waiting(): self._respond(mid, self._handle_elicitation(params, waiting)), daemon=True).start()
+            return
         elif method == "ping":
             result = {}
         elif method == "sampling/createMessage":
@@ -1407,7 +1410,22 @@ class MCPClient:
         except Exception:
             pass
 
-    def _handle_elicitation(self, params: dict) -> dict:
+    def _waiting(self):
+        """For a question of the server, which does not say what call it is about. The result is a function: the turns of the
+        calls that are open now, as long as they wait. The question is over when there are none. One that comes without any
+        call belongs to the chat on screen, and has five minutes."""
+        with self._lock:
+            calls = dict(self._calls)
+        end = time.monotonic() + 300
+
+        def waiting():
+            if not calls:
+                return [None] if time.monotonic() < end else []
+            turns_ = [t for tok, t in calls.items() if tok in self._calls and not (t and t._stop_event.is_set())]
+            return [t for i, t in enumerate(turns_) if not any(t is x for x in turns_[:i])]
+        return waiting
+
+    def _handle_elicitation(self, params: dict, waiting) -> dict:
         """Answer a server's elicitation/create by asking the user.
 
         Returns the ElicitResult: {"action": "accept", "content": {...}} or
@@ -1417,7 +1435,7 @@ class MCPClient:
         if self.on_elicitation is None:
             return {"action": "decline"}
         try:
-            res = self.on_elicitation(self.name, params)
+            res = self.on_elicitation(self.name, params, waiting)
         except Exception:
             return {"action": "decline"}
         if not isinstance(res, dict):
@@ -1521,10 +1539,12 @@ class MCPClient:
                   "_meta": {"progressToken": tok}}
         with self._lock:
             self._progress_msgs[tok] = []
+            self._calls[tok] = turns.NOW.get()
         try:
             result = self._request("tools/call", params, timeout, abort=abort)
         finally:
             with self._lock:
+                self._calls.pop(tok, None)
                 got = self._progress_msgs.pop(tok, [])
         text, images = mcp_split_content(result)
         if isinstance(result, dict) and result.get("isError"):
@@ -1628,11 +1648,14 @@ import lead_acceptance as leadqa
 
 import command_schedule as schedule
 
-VERSION    = "1.4.2"
+VERSION    = "1.6.1"
 import chatgpt_plan as plan
 import claude_code
+import project_folder
 import temp_files
+import loops
 import model_call
+import turns
 from model_call import (
     THINK_LABEL, _REVIEW_WINDOW_ERROR, _reasoning_text_of, _usage_dict, clamp_thinking_body, is_anthropic_url,
     is_context_overflow_error, is_router_url, known_reasoning_tiers)
@@ -1709,7 +1732,8 @@ JS_STDOUT_CAP    = 48_000   # chars of run_javascript stdout returned to the mod
 # v1.2.49 (SOW batch 1, ported behaviour from Quecto Harness):
 TOOL_SPILL_KEEP  = 40       # spilled tool-output files kept before the oldest are pruned
 TOOL_SPILL_SLACK = 1200     # chars of TOOL_OUTPUT_LIMIT reserved for the spill marker
-REPEAT_NUDGES_MAX = 2       # identical-call notes spent per TURN (bounded like the others)
+LOOP_PAUSE_DEFAULT = 6      # the same step with the same result this often in a row pauses the turn (0 = never)
+REPLY_SILENCE_DEFAULT = 10  # minutes without anything readable after which a reply of the main model ends (0 = never)
 
 # ── Tool-result eviction at request time (v1.1.75) ───────────────────────────
 # The agentic loop appends one tool result per step and never removes any, so a
@@ -1721,8 +1745,9 @@ REPEAT_NUDGES_MAX = 2       # identical-call notes spent per TURN (bounded like 
 #   REQUEST-TIME ONLY - the saved chat keeps every full result, so the user's
 #     transcript, the archive and scrollback are untouched. Nothing is lost;
 #     re-reading the file is always possible.
-#   BOUNDED BY COUNT, not tokens - simple to reason about, and it cannot be
-#     gamed by one huge result.
+#   ONLY WHEN ROOM RUNS OUT (1.6.0), if the window's size is known. Before, only the
+#     newest 12 results were ever sent, also in an empty window, and a model that
+#     cannot see what it read reads it again. Without a known size it is still 12.
 #   CHUNKED - see _evict_old_tool_results(). The boundary advances in groups of
 #     TOOL_EVICTION_CHUNK instead of one per step, so the outgoing prefix stays
 #     byte-identical between breaks and the engine's KV prefix cache survives
@@ -1730,6 +1755,7 @@ REPEAT_NUDGES_MAX = 2       # identical-call notes spent per TURN (bounded like 
 TOOL_KEEP_VERBATIM_DEFAULT = 12   # newest tool results sent in full; older ones become stubs (0 = off)
 TOOL_KEEP_VERBATIM_MAX     = 500  # upper bound for that setting
 TOOL_EVICTION_CHUNK        = 8    # eviction boundary advances in chunks, for KV-cache prefix reuse
+TOOL_ROOM_FULL, TOOL_ROOM_AFTER = .45, .25   # of a known window: above the first, old results are shortened down to the second
 TOOL_STUB_HEAD             = 60   # chars of the original result kept inside a stub (v1.2.167: 160)
 TOOL_NUDGE_EVERY_DEFAULT   = 20   # advisory tool-economy note every N tool steps (0 = off)
 TOOL_NUDGE_EVERY_MAX       = 500  # upper bound for that setting
@@ -3916,6 +3942,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "compaction_threshold": COMPACTION_THRESHOLD_DEFAULT,   # auto-compact context at this % usage (0 = off); C1
     "compaction_keep_recent": COMPACTION_KEEP_RECENT_DEFAULT,  # most-recent message entries kept verbatim; C1
     "tool_keep_verbatim": TOOL_KEEP_VERBATIM_DEFAULT,  # newest tool results sent in full; older ones stubbed (0 = off)
+    "loop_pause": LOOP_PAUSE_DEFAULT, "reply_silence_min": REPLY_SILENCE_DEFAULT,
     "tool_nudge_every": TOOL_NUDGE_EVERY_DEFAULT,      # advisory efficiency note every N tool steps (0 = off; never ends a turn)
     "chat_render_window": CHAT_RENDER_WINDOW_DEFAULT,  # message entries rendered per chat view (0 = all); v1.1.36
     "project_memory_chars": PROJECT_MEMORY_DEFAULT,  # chars of the workspace MEMORY.md index injected each request (0 = off); v1.1.66
@@ -4939,6 +4966,17 @@ def _tool_keep_verbatim(settings: dict) -> int:
     return max(0, min(TOOL_KEEP_VERBATIM_MAX, v))
 
 
+def _whole_setting(settings, key, default, top=100000):
+    """A whole number of 0 or more. What cannot be read as one is the default."""
+    raw = _bool_word((settings or {}).get(key, default))
+    if isinstance(raw, bool):
+        return default if raw else 0
+    try:
+        return max(0, min(top, int(float(raw))))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def _tool_nudge_every(settings: dict) -> int:
     """Advisory nudge every N tool steps. 0, false or a negative number = nudge OFF. A missing,
     blank, non-numeric or non-finite value, or true, uses the default."""
@@ -4952,8 +4990,30 @@ def _tool_nudge_every(settings: dict) -> int:
     return max(0, min(TOOL_NUDGE_EVERY_MAX, v))
 
 
-def _outgoing_history(messages, keep, is_plan):
-    """Keep the local transcript intact. Compact only old, successful file writes."""
+def _results_over_room(messages, keep, window):
+    """How many of the oldest tool results have to be shortened for this window.
+
+    It walks through the chat as it grew, so the same beginning always gives the same answer: a request starts with the
+    same bytes as the one before until the room runs out again, and gauge, gates and request agree."""
+    total, sizes, cut = 0, [], 0
+    for m in messages:
+        size = estimate_prompt_tokens([m])
+        total += size
+        if isinstance(m, dict) and m.get("role") == "tool" and isinstance(m.get("content"), str):
+            sizes.append(size)
+        if total > window*TOOL_ROOM_FULL and len(sizes)-keep-cut >= TOOL_EVICTION_CHUNK:
+            while total > window*TOOL_ROOM_AFTER and cut < len(sizes)-keep:
+                total -= max(0, sizes[cut]-(TOOL_STUB_HEAD+110)//4)
+                cut += 1
+    return cut
+
+
+def _outgoing_history(messages, keep, is_plan, window=0):
+    """Keep the local transcript intact. Compact only old, successful file writes.
+
+    The ChatGPT plan stays with the count: its cache was measured with it (history/DeskPilot-Cache-Handoff.md)."""
+    if keep > 0 and window > 0 and not is_plan:
+        return _shorten_results(messages, _results_over_room(messages, keep, window))
     sent = _evict_old_tool_results(messages, keep)
     if not is_plan or keep <= 0:
         return sent
@@ -5027,9 +5087,15 @@ def _evict_old_tool_results(messages: List[dict], keep: int) -> List[dict]:
     # How many of the OLDEST to stub. Rounded down to a chunk so the boundary
     # moves rarely; `keep` newest always stay verbatim, so the effective window
     # ranges from keep to keep+chunk-1.
-    cut = ((n - keep) // TOOL_EVICTION_CHUNK) * TOOL_EVICTION_CHUNK
+    return _shorten_results(messages, ((n - keep) // TOOL_EVICTION_CHUNK) * TOOL_EVICTION_CHUNK)
+
+
+def _shorten_results(messages, cut):
+    """A copy in which the `cut` oldest tool results are one line each."""
     if cut <= 0:
         return messages
+    idx = [i for i, m in enumerate(messages)
+           if isinstance(m, dict) and m.get("role") == "tool" and isinstance(m.get("content"), str)]
     out = list(messages)
     for i in idx[:cut]:
         m = out[i]
@@ -5096,7 +5162,7 @@ def _tool_economy_nudge(step: int, every: int) -> Optional[dict]:
     return {"role": "user", "content": TOOL_NUDGE_TEXT}
 
 
-def _outgoing_prompt_tokens(messages: List[dict], settings: dict, *, server_url=None) -> int:
+def _outgoing_prompt_tokens(messages: List[dict], settings: dict, *, server_url=None, window=0) -> int:
     """Token estimate of the request that WOULD go out right now.
 
     The context gates must measure the same shape the loop actually sends - i.e.
@@ -5107,7 +5173,7 @@ def _outgoing_prompt_tokens(messages: List[dict], settings: dict, *, server_url=
     existing gates assume; they pair it with the server's own figure for that."""
     url = settings.get("server_url") if server_url is None else server_url
     return estimate_prompt_tokens(_outgoing_history(
-        _prepare_request_messages(list(messages)), _tool_keep_verbatim(settings), plan.is_plan(url)))
+        _prepare_request_messages(list(messages)), _tool_keep_verbatim(settings), plan.is_plan(url), int(window or 0)))
 
 
 # ── outgoing-request debug dump (v1.1.76) ──────────────────────────────────
@@ -5605,7 +5671,7 @@ def _hang_dump(app, stalled_s: float) -> Optional[Path]:
             "local time      : %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "ui queue depth  : %s" % getattr(app, "_ui_queue_depth", "?"),
             "last main action: %s" % getattr(app, "_main_activity", "?"),
-            "turn in flight  : %s" % ("YES" if getattr(app, "_busy", False) else "no"),
+            "turns in flight : %s" % (len(app._turns.all()) if hasattr(app, "_turns") else "?"),
             "threads         : %s" % ", ".join(sorted(t.name for t in threading.enumerate())),
             "verdict         : %s" % verdict,
             "",
@@ -9678,7 +9744,9 @@ class _LiveRow(model_call.Watch):
 
     def alive(self, doing, chars):
         new = doing != self.now["doing"]
-        self.now.update(doing=doing, heard=time.time(), chars=chars)
+        if new or chars != self.now["chars"]:       # a sign without anything in it is not progress
+            self.now["heard"] = time.time()
+        self.now.update(doing=doing, chars=chars)
         if new or time.monotonic() - self._shown >= LIVE_EVERY_S:
             self._shown = time.monotonic()
             self._changed()
@@ -9799,7 +9867,7 @@ class _ChatWatch(model_call.Watch):
     def _show_speed(self, usage):
         words = compute_speed_readout(usage, self.chars, self._started, self._first, self._last, self._total)
         if words:
-            self.app._post(lambda: self.app.speed_label.configure(text=words))
+            self.app._post(lambda: self.app._set_speed(words))
         return words or ""
 
     def served(self, model, provider):
@@ -11606,7 +11674,6 @@ AGENT_TIMEOUT_S = 1800.0
 # than AGENT_HUNG_FIRST_TOKEN_S - the hung flag (which kills nothing) must be what the user sees
 # first, not a network error that ends the task at the very moment it would have been flagged.
 AGENT_REQUEST_TIMEOUT_S = 1800.0
-CHAT_QUIET_S = 600                  # how long the main model's server may send nothing
 
 # ---- Agent-team SOW Batch A: limits derived from the endpoint ---------------------------
 # The child's reply cap used to be a flat AGENT_MAX_TOKENS = 2000. A reasoning model spends
@@ -11661,7 +11728,7 @@ AGENT_MIN_SOURCE_FILES = 3        # fewer than this and the copy cannot support 
 # 4 children at 14.9 MB is fine, 4 at 115 MB is 460 MB of churn per round.
 AGENT_COPY_MAX_MB = 60
 AGENT_WORKSPACES_KEEP = 4        # completed child workspaces retained for the parent to diff
-AGENT_WORKSPACE_DIR = "_agents"  # under BASE_DIR
+AGENT_WORKSPACE_DIR = "_agents"  # under BASE_DIR, see agent_workspace_root
 # Batch 3: the manifest is the copy-time record of what every file looked like. It is what
 # lets the parent diff a child's copy without keeping a second full copy on disk, and it is
 # what detects a STALE BASE: if a file no longer matches its copy or last Apply, the
@@ -11684,15 +11751,20 @@ def _file_sha(path: Path) -> str:
         return ""
 
 
+def _default_agents_dir() -> Path:
+    beside = BASE_DIR / AGENT_WORKSPACE_DIR
+    return _PROJECT_FOLDER / "Agents" if _PROJECT_FOLDER and not beside.is_dir() else beside
+
+
 def agent_workspace_root() -> Path:
     """Where per-child workspaces live. One directory per run, never the main tree.
 
     v1.2.146 (SOW H1): Settings -> "Agents folder" (`agents_dir`) moves it out of the app - the
-    installed app's own folder is wiped by a reinstall and hidden from the owner. Blank keeps
-    `<app>\\_agents`, so tests and fresh installs behave as before."""
+    installed app's own folder is wiped by a reinstall and hidden from the owner. Blank: "Agents" in
+    the project folder, but a `_agents` that exists beside the program stays, because chats name its paths."""
     if _AGENTS_DIR_OVERRIDE:
         return Path(_AGENTS_DIR_OVERRIDE)
-    return BASE_DIR / AGENT_WORKSPACE_DIR
+    return _default_agents_dir()
 
 
 # ---- SOW 2026-12-06 H1: a fixed team of names, one folder each -------------------------------
@@ -12123,9 +12195,9 @@ def agent_folder_report(values: Any) -> Dict[str, Dict[str, str]]:
                             else "the missing team folders (%d) are made on Save"
                             % (len(AGENT_NAMES) - len(have))))
                 else:
-                    out["agents_dir"]["ok"] = (
-                        "Blank: agents work in %s - inside the app, so a reinstall wipes it. "
-                        "Pick a folder in your working directory." % (BASE_DIR / AGENT_WORKSPACE_DIR))
+                    where = _default_agents_dir()
+                    out["agents_dir"]["ok"] = "Blank: agents work in %s%s." % (
+                        where, ", inside the app - a reinstall wipes it" if where.is_relative_to(BASE_DIR) else "")
             if not e2:
                 if src:
                     out["deskpilot_source_dir"]["ok"] = (
@@ -13324,13 +13396,32 @@ def _mr_automatic_changes(changes, snapshots, root, dest, checkpoints, mirror=No
     return [c for c in changes if not generated(c)]
 
 
+def _mr_path(path: Any) -> str:
+    """One spelling for each file."""
+    try:
+        path = Path(path).resolve()
+    except (OSError, RuntimeError):
+        pass
+    return os.path.normcase(str(path))
+
+
+def _mr_file(root: str, rel: str) -> str:
+    """The same spelling for a file in a folder that already has it, without asking the disk again."""
+    return os.path.join(root, os.path.normcase(rel))
+
+
+_MR_BESIDE = ("another chat worked in this folder at the same time, so some of these changes can be its own, and the copy for "
+              "commands can contain its unfinished work")
+
+
 class MainReviewMirror:
     """The text mirror of one project folder: the tree as it was before the current turn changed it.
 
     index: {rel: [size, mtime_ns, kind]} - kind "t" (text, copied into files/) or "b" (binary or too
-    big: tracked so a change is noticed, never copied). `pending` is the token of the turn that
-    synced last and has not been captured yet: a capture for any other token is refused, so a turn
-    can never be blamed for changes another turn made. All methods take `lock`; none raise."""
+    big: tracked so a change is noticed, never copied). `open` has the turns that synced and have not been
+    captured yet. When a later turn syncs, each of them keeps what that replaces, {rel: index entry or None, if it
+    was not there}, with the old text under kept/<token>. So every turn is compared with its own start, also while
+    several chats work in this folder. All methods take `lock`; none raise."""
 
     def __init__(self, root: Path, store: Path):
         self.root = Path(root)
@@ -13338,7 +13429,7 @@ class MainReviewMirror:
         self.lock = threading.Lock()
         self.index: Dict[str, list] = {}
         self.loaded = False
-        self.pending = ""
+        self.open: Dict[str, Dict[str, Optional[list]]] = {}
         self.error = ""
         self.failed_t = 0.0
 
@@ -13350,6 +13441,7 @@ class MainReviewMirror:
         if self.loaded:
             return
         self.loaded = True
+        shutil.rmtree(str(self.store / "kept"), ignore_errors=True)
         try:
             got = json.loads((self.store / "_index.json").read_text(encoding="utf-8"))
             if isinstance(got, dict) and str(got.get("root") or "") == str(self.root):
@@ -13362,6 +13454,28 @@ class MainReviewMirror:
                             self.index[str(rel)] = [int(v[0]), int(v[1]), v[2]]
         except Exception:
             self.index = {}
+
+    def _keep(self, rel: str) -> None:
+        """This entry is about to be replaced: the open turns need it as it was at their start."""
+        old = self.index.get(rel)
+        for token, kept in self.open.items():
+            if rel in kept:
+                continue
+            kept[rel] = list(old) if old else None
+            if old and old[2] == "t":
+                try:
+                    place = self.store / "kept" / token / rel
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(str(self._files_dir() / rel), str(place))
+                except OSError:
+                    kept[rel][2] = "b"
+
+    def _close(self, token: str) -> Optional[Dict[str, Optional[list]]]:
+        return self.open.pop(str(token or ""), None)
+
+    def _start(self, kept: Dict[str, Optional[list]]) -> Dict[str, list]:
+        """The index as it was at the start of the turn with this `kept`."""
+        return {rel: v for rel, v in {**self.index, **kept}.items() if v}
 
     def _save(self) -> None:
         try:
@@ -13423,7 +13537,6 @@ class MainReviewMirror:
             if self.error and time.time() - self.failed_t < MAIN_REVIEW_FAIL_RETRY_S:
                 return self.error
             self.error = ""
-            self.pending = ""
             try:
                 if not self.root.is_dir():
                     raise RuntimeError("the folder %s does not exist" % self.root)
@@ -13461,8 +13574,10 @@ class MainReviewMirror:
                     if fits and _mr_is_text(p, st.st_size):
                         text_total += st.st_size
                         copied += 1
+                        self._keep(rel)
                         copies.append((rel, os.fspath(p), st.st_size, st.st_mtime_ns))
                     else:
+                        self._keep(rel)
                         if old and old[2] == "t":
                             try:
                                 (fdir / rel).unlink(missing_ok=True)
@@ -13492,13 +13607,15 @@ class MainReviewMirror:
                             for i in range(0, len(copies), 256):
                                 self.index.update(pool.map(copy_one, copies[i:i+256]))
                 for rel in [r for r in self.index if r not in files]:
+                    self._keep(rel)
                     try:
                         (fdir / rel).unlink()
                     except OSError:
                         pass
                     del self.index[rel]
                 self._save()
-                self.pending = str(token or "")
+                if token:
+                    self.open[str(token)] = {}
                 return ""
             except Exception as e:                          # noqa: BLE001
                 self.error = str(e) or type(e).__name__
@@ -13508,18 +13625,35 @@ class MainReviewMirror:
     def discard(self, token: str) -> None:
         """The turn ended without wanting a review: forget that it synced."""
         with self.lock:
-            if self.pending == str(token or ""):
-                self.pending = ""
+            if self._close(token) is not None:
+                shutil.rmtree(str(self.store / "kept" / str(token)), ignore_errors=True)
 
-    def capture(self, token: str, dest: Path) -> Tuple[List[dict], str]:
+    def was(self, token: str, rel: str) -> Tuple[bool, Optional[list]]:
+        """For a turn that is still at work: (this file is different now, its size and time at the turn's start)."""
+        with self.lock:
+            kept = self.open.get(str(token or ""))
+            if kept is None:
+                return False, None
+            old = kept[rel] if rel in kept else self.index.get(rel)
+            try:
+                s = (self.root / rel).stat()
+                now = [s.st_size, s.st_mtime_ns]
+            except OSError:
+                now = None
+            old = old[:2] if old else None
+            return now != old, old
+
+    def capture(self, token: str, dest: Path, start: Optional[dict] = None) -> Tuple[List[dict], str]:
         """What changed since `token`'s sync, copied into dest/before and dest/after.
         ([{"rel", "status": changed|added|deleted, "binary"}], error). The mirror itself is NOT
-        updated (the next sync does that), and a token that is not the pending one captures
-        nothing - another turn synced in between, so the difference is not this turn's."""
+        updated (the next sync does that), and a token that did not sync captures nothing.
+        `start` is filled with {rel: size and time at the turn's start, or None} of these files."""
         with self.lock:
-            if not token or self.pending != str(token):
-                return [], "another turn started before this one's changes were collected"
-            self.pending = ""
+            kept = self._close(token)
+            if kept is None:
+                return [], "the start of this turn was not recorded, so its changes are unknown"
+            index = self._start(kept)
+            at = lambda rel: (self.store / "kept" / str(token) if rel in kept else fdir) / rel       # noqa: E731
             out: List[dict] = []
             try:
                 files = self._walk()
@@ -13538,7 +13672,7 @@ class MainReviewMirror:
                         st = p.stat()
                     except OSError:
                         continue
-                    old = self.index.get(rel)
+                    old = index.get(rel)
                     if old and old[0] == st.st_size and old[1] == st.st_mtime_ns:
                         continue
                     p = Path(p)
@@ -13550,30 +13684,34 @@ class MainReviewMirror:
                         continue
                     if old[2] == "t" and text:
                         try:
-                            if (fdir / rel).read_bytes() == p.read_bytes():
+                            if at(rel).read_bytes() == p.read_bytes():
                                 continue                # touched, not changed
                         except OSError:
                             pass
-                        put("before", rel, fdir / rel)
+                        put("before", rel, at(rel))
                         put("after", rel, p)
                         out.append({"rel": rel, "status": "changed", "binary": False})
                     else:
                         if old[2] == "t":
-                            put("before", rel, fdir / rel)
+                            put("before", rel, at(rel))
                         if text:
                             put("after", rel, p)
                         out.append({"rel": rel, "status": "changed",
                                     "binary": old[2] != "t" or not text,
                                     "metadata_only": old[2] == "m"})
-                for rel in sorted(r for r in self.index if r not in files):
-                    old = self.index[rel]
-                    if old[2] == "t" and (fdir / rel).is_file():
-                        put("before", rel, fdir / rel)
+                for rel in sorted(r for r in index if r not in files):
+                    old = index[rel]
+                    if old[2] == "t" and at(rel).is_file():
+                        put("before", rel, at(rel))
                     out.append({"rel": rel, "status": "deleted", "binary": old[2] != "t",
                                 "metadata_only": old[2] == "m"})
                 return out, ""
             except Exception as e:                          # noqa: BLE001
                 return out, "%s: %s" % (type(e).__name__, e)
+            finally:
+                if start is not None:
+                    start.update((c["rel"], (index.get(c["rel"]) or [])[:2] or None) for c in out)
+                shutil.rmtree(str(self.store / "kept" / str(token)), ignore_errors=True)
 
     def scratch(self, dest: Path, review_dir: Path, changes: List[dict], *, prefix: str = "") -> bool:
         """A throwaway copy of the project's text as the turn left it, for a reviewer's commands:
@@ -18110,10 +18248,25 @@ HANDOFF_TITLE_SLUG_MAX = 40          # chat title chars kept in the note filenam
 # could not read (it is jailed to file_workspace by _safe_path) and which vanishes on
 # quit: project memory silently never injected, for every user but the author.
 #
-# Blank file_workspace means "unrestricted", and the fallback chain below is the old
-# behaviour verbatim - so a test that leaves file_workspace blank and patches
-# USER_WORKSPACE_ROOT keeps passing untouched.
+# Blank file_workspace means "unrestricted"; projects then go to _PROJECT_FOLDER.
 _ACTIVE_FILE_WORKSPACE: str = ""
+_PROJECT_FOLDER: Optional[Path] = None     # Documents/DeskPilot (project_folder.py); only a real start of the app sets it
+
+
+START_NOTES: List[str] = []                # what the person has to know, shown once in the window after the start
+
+
+def use_project_folder(profile: Path, copy: bool = True) -> None:
+    global _PROJECT_FOLDER
+    _PROJECT_FOLDER, words = project_folder.prepare(BASE_DIR, profile, copy)
+    if words:
+        START_NOTES.append(words)
+
+
+def start_folder() -> Optional[str]:
+    """Where programs start that DeskPilot runs for the person: not in the program's own folder."""
+    folder = default_workspace_root() if _PROJECT_FOLDER else None
+    return str(folder) if folder and folder.is_dir() else None
 
 
 def _sync_active_file_workspace(settings) -> None:
@@ -18129,8 +18282,8 @@ def default_workspace_root() -> Path:
     """The workspace folder itself (NOT the notes subfolder, NOT the data store).
 
     Order: the user's File Workspace when it is set AND exists, else
-    USER_WORKSPACE_ROOT when that exists on this machine, else the script's own
-    folder. The first step is what makes projects/, project MEMORY.md files and
+    USER_WORKSPACE_ROOT when that exists on this machine, else Documents/DeskPilot,
+    else the script's own folder. The first step is what makes projects/, project MEMORY.md files and
     handoff notes land inside the folder the file tools are allowed to read; see
     _ACTIVE_FILE_WORKSPACE above for the failure it removes.
 
@@ -18150,6 +18303,12 @@ def default_workspace_root() -> Path:
             return USER_WORKSPACE_ROOT
     except Exception:
         pass
+    if _PROJECT_FOLDER:
+        try:
+            _PROJECT_FOLDER.mkdir(exist_ok=True)
+        except OSError:
+            pass                               # its drive is away; the old place would show old copies
+        return _PROJECT_FOLDER
     return BASE_DIR
 
 
@@ -19367,7 +19526,7 @@ def _call_until_stopped(client: Any, fn: Any, stopped: Any, poll_s: float = 0.2)
         finally:
             done.set()
             line.close()
-    threading.Thread(target=run, name="summary-request", daemon=True).start()
+    threading.Thread(target=turns.carry(run), name="summary-request", daemon=True).start()
     while not done.wait(poll_s):
         if stopped():
             left.set()
@@ -19574,6 +19733,7 @@ def estimate_prompt_tokens(messages: List[dict]) -> int:
                 chars += len(str(fn.get("arguments", "")))
             except Exception:
                 pass
+        chars += sum(len(m[f]) for f in model_call.THOUGHTS if isinstance(m.get(f), str))
     return max(0, chars // 4)
 
 
@@ -19982,7 +20142,7 @@ def _read_limit(settings):
         return 1
 
 
-class DeskpilotApp:
+class DeskpilotApp(turns.Works):
     def __init__(self) -> None:
         # Split into two halves so a non-Tk UI can reuse the whole backend.
         #
@@ -20027,31 +20187,24 @@ class DeskpilotApp:
         self.chats = load_chats()
         self.current_chat_id: Optional[str] = None
 
-        self._busy = False
         # v1.1.52 (#10 mid-run steering): the MAIN thread enqueues while a turn runs and
         # the WORKER drains it at a step boundary. Dedicated lock - this is the
         # MAIN->WORKER direction, the mirror image of _post() (worker->main), which must
         # NOT be used for it. Entries are the same content shapes a normal user message
         # uses (str, or a multimodal parts list).
-        self._steer_queue: List[Any] = []
         self._steer_lock = threading.Lock()
         self._closed = False
-        self._compacting: Optional[str] = None   # v1.2.179: chat id while "Compact now" runs
         self._polling = False        # re-entrancy guard for _poll_ui_queue (see its docstring)
         self._stick_bottom = True
-        self._run_chat_id: Optional[str] = None
         # ── C12: per-chat sidebar state for the web shell (running / pending / finished) ──
         # How many worker threads are parked on a modal that needs a HUMAN. Counted rather than a
         # bool: an MCP elicitation can arrive while a permission dialog is up, and a bool would let the
         # inner wait's exit clear the outer one's signal. Set only around the three human-facing waits
         # (permission, ask_user_question, elicitation) - NOT the MCP response queue or the clipboard
         # marshals, which wait on a server or on the pump, not on a person.
-        self._await_user = 0
         self._await_lock = threading.Lock()
-        # The chat whose last turn ended while the user was looking at a DIFFERENT chat. One slot is
-        # enough because at most one turn runs at a time. Cleared when that chat is opened.
-        self._turn_done_unseen: Optional[str] = None
-        self._run_project: str = ""   # v1.2.10: project of the chat RUNNING the turn, captured on the main thread
+        # The chats whose last turn ended while the user was looking at a DIFFERENT chat. Opening one takes it out.
+        self._turns_unseen: set = set()
         self._active_md: Optional[MarkdownStream] = None   # main thread only
         self._reasoning_sid: Optional[str] = None          # main thread only
         self._reasoning_sids: List[str] = []               # open reasoning drawers this turn (main thread)
@@ -20071,7 +20224,6 @@ class DeskpilotApp:
         self._handoff_lock = threading.Lock()      # guards the set above (worker + main thread)
         self._last_handoff: Dict[str, str] = {}    # chat_id -> last rendered handoff summary text
         self._last_handoff_file: Dict[str, str] = {}   # v1.1.10: chat_id -> note file that handoff wrote
-        self._ctx_used_run = 0          # gauge value as of the LAST model step (worker thread copy)
         self._ctx_est = 0             # v1.2.50 M2: estimate of the OUTGOING request, used
         self._ctx_segments: Dict[str, Any] = {}   # by the DISPLAY only. _ctx_used still
                                       # feeds the compaction and handoff gates, unchanged
@@ -20089,8 +20241,6 @@ class DeskpilotApp:
         self._mic_active = False
         self._mic_phrases = 0          # phrases transcribed this session (shown in the status line)
         self._mic_stop = threading.Event()   # set => stop continuous dictation
-        self._read_token = None
-        self._stop_event = threading.Event()  # set => user pressed Stop; abort the in-flight turn
         # v1.1.45 (#4b): chat_id -> id of the turn currently running, so all tool
         # calls of one user prompt share one checkpoint namespace. In-memory only:
         # a restart starts a fresh turn, and the manifest of the previous run keeps
@@ -20100,8 +20250,6 @@ class DeskpilotApp:
         self._turn_ids: Dict[str, str] = {}
         global CHATS_SAVE_LISTENER
         CHATS_SAVE_LISTENER = self._on_chats_saved
-        self._cp_done: set = set()          # (chat, turn, path) already snapshotted this turn
-        self._cp_shell = False              # this turn ran a command (see _end_turn_checkpoints)
         # v1.1.48: vision messages built by an MCP tool handler (e.g. read_mcp_resource
         # returning an image). WORKER THREAD ONLY - the tool loop drains this after each
         # tool call, so it never needs a lock and the main thread never touches it.
@@ -21333,7 +21481,7 @@ class DeskpilotApp:
     def _set_actual_model(self, model: str) -> None:
         """Topbar shows the model ID the server actually used (from stream chunks),
         not just the configured name - so it always matches reality."""
-        if self._closed or not model:
+        if self._closed or not model or not self._viewing_run_chat():
             return
         try:
             url = self.settings.get("server_url", "")
@@ -21351,7 +21499,7 @@ class DeskpilotApp:
         replaced rather than accumulated. Blank for a direct server, which has no
         routing layer and therefore nothing to report.
         """
-        if self._closed or not provider:
+        if self._closed or not provider or not self._viewing_run_chat():
             return
         self._served_by = str(provider)
         try:
@@ -21474,7 +21622,7 @@ class DeskpilotApp:
             segs = dict(segs or {})
         except Exception:
             return
-        if not segs:
+        if not segs or not self._viewing_run_chat():
             return
         self._ctx_segments = segs
         self._ctx_est = int(segs.get("total") or 0)
@@ -21499,6 +21647,8 @@ class DeskpilotApp:
             u = int(used) if used else 0
         except (TypeError, ValueError):
             u = 0
+        if not self._viewing_run_chat():
+            return
         self._ctx_used = u
         self._update_ctx_usage_label()
 
@@ -21531,7 +21681,7 @@ class DeskpilotApp:
         """After a completed turn: summarize if this chat crossed the configured
         context-usage threshold (re-arming as the gauge keeps growing). Inert when the
         server reports no context size."""
-        if self._closed or self._busy:
+        if self._closed or self._busy or not self._viewing_run_chat():
             return
         total = int(self._ctx_total or 0)
         used = int(self._ctx_used or 0)
@@ -21575,6 +21725,9 @@ class DeskpilotApp:
         PREVIOUS turn's real server figure - the accurate one, unlike estimate_prompt_tokens()
         which omits the system prompt and tool schemas."""
         try:
+            run = getattr(self, "_run_chat_id", None)
+            if run is not None and getattr(self, "current_chat_id", run) != run:
+                return int(self._ctx_used_run or 0)          # the window shows the figure of another chat
             return int(getattr(self, "_ctx_used", 0) or 0)
         except (TypeError, ValueError):
             return 0
@@ -21691,7 +21844,7 @@ class DeskpilotApp:
                            and str(m.get("content") or "").lstrip().startswith(COMPACTION_MARKER)]
         _prior_ids = {id(m) for m in prior_summaries}
         new_msgs = [m for m in old_msgs if id(m) not in _prior_ids]
-        if self.__dict__.get("_run_live"):
+        if self._run_live:
             self._run_live.run("compact")
         summary_text = self._generate_compaction_summary(new_msgs, chat)
         if self._stop_event.is_set() or self._closed:
@@ -21804,13 +21957,11 @@ class DeskpilotApp:
             self._set_status(msg)
             return {"ok": False, "msg": msg}
         try:
-            before = int(_outgoing_prompt_tokens(msgs, self.settings) or 0)
+            before = int(_outgoing_prompt_tokens(msgs, self.settings, window=self._ctx_window()) or 0)
         except Exception:
             before = 0
-        self._busy = True
-        self._compacting = cid
-        self._run_chat_id = cid        # this chat owns the run: deleting it stops the compaction
-        self._stop_event.clear()
+        turn = self._turns.begin(cid, self._project_of_chat(cid))     # so deleting the chat stops the compaction
+        turn._compacting = cid
         self._set_status("\U0001F4E6 Compacting this chat… (Stop cancels)")
         if hasattr(self, "_chrome_dirty"):
             self._chrome_dirty = True
@@ -21827,12 +21978,12 @@ class DeskpilotApp:
             finally:
                 self._run_live.end()
             try:
-                after = int(_outgoing_prompt_tokens(msgs, self.settings) or 0) if ok else before
+                after = int(_outgoing_prompt_tokens(msgs, self.settings, window=self._ctx_window()) or 0) if ok else before
             except Exception:
                 after = before
             self._post(lambda: self._compact_now_done(cid, ok, before, after, why))
         try:
-            threading.Thread(target=work, name="compact-now", daemon=True).start()
+            threading.Thread(target=turns.within, args=(turn, work), name="compact-now", daemon=True).start()
         except Exception as e:                                  # noqa: BLE001
             self._compact_now_done(cid, False, before, before,
                                    {"why": "%s: %s" % (type(e).__name__, e)})
@@ -21842,9 +21993,8 @@ class DeskpilotApp:
     def _compact_now_done(self, cid: str, ok: bool, before: int, after: int, why: dict) -> None:
         """MAIN THREAD. Release the app and say what happened (sizes are char/4 estimates of the
         chat's messages, the same figure the gauge shows before the next request measures it)."""
-        self._busy = False
         self._compacting = None
-        self._stop_event.clear()
+        self._turns.end(self._turn)
         try:
             self._flush_pending_client_invalidate()
         except Exception:
@@ -22124,8 +22274,7 @@ class DeskpilotApp:
         cid = info.get("chat_id")
         used = int(info.get("used") or 0)
         total = int(info.get("total") or 0)
-        self._ctx_used = used
-        self._update_ctx_usage_label()
+        self._set_ctx_used(used)
         pct = _handoff_threshold_pct(self.settings)
         msg = (f"\U0001F4CF Context {_handoff_gauge_text(used, total)} ({pct}% threshold) - " + str(info.get("why") or "") +
                (". Stopped, so no handoff notes are written." if self._chat_stopped(cid) else ". Stopping to write handoff notes\u2026"))
@@ -22160,8 +22309,8 @@ class DeskpilotApp:
             if chat_id in inflight:
                 return False
             inflight.add(chat_id)
-        threading.Thread(target=self._handoff_run,
-                         args=(chat_id, int(used_at or 0), int(total_at or 0)), daemon=True).start()
+        threading.Thread(target=turns.within, args=(turns.Turn(chat_id, self._project_of_chat(chat_id)), self._handoff_run,
+                                                    chat_id, int(used_at or 0), int(total_at or 0)), daemon=True).start()
         return True
 
     def _handoff_run(self, chat_id: str, used_at: int = 0, total_at: int = 0) -> None:
@@ -22427,7 +22576,7 @@ class DeskpilotApp:
             # estimate from the chat's own messages: 1.6 ms on the biggest one, so it
             # belongs on the main thread, unlike the 680 ms write it replaces.
             try:
-                used = _outgoing_prompt_tokens(chat.get("messages") or [], self.settings)
+                used = _outgoing_prompt_tokens(chat.get("messages") or [], self.settings, window=self._ctx_window())
             except Exception:
                 used = int(chat.get("handoff_used") or 0)
         total = int(self._ctx_total or 0) or int((chat or {}).get("handoff_total") or 0)
@@ -22678,22 +22827,7 @@ class DeskpilotApp:
             # Deliberately NOT send_message(): the input box is empty and that path would
             # append a second user message. Start the worker on the seeded history instead
             # - same button/busy bookkeeping as any turn, so _finish_turn_ui still owns it.
-            self._steer_clear()
-            self._busy = True
-            self._stop_event.clear()
-            self.send_btn.configure(text="\u23f9 Stop", bg=COL["danger"], activebackground=COL["stop_hover"],
-                                    command=self.stop_generation)
-            self.speed_label.configure(text="\u26a1 \u2026")
-            self._refresh_revert_button()   # v1.1.46: disable revert while the turn runs
-            cid = self.current_chat_id
-            self._run_chat_id = cid
-            self._run_project = self._project_of_chat(cid)
-            # Captured here, on the main thread, for the worker: a subagent must inherit the
-            # PARENT chat's temperature, and reading chat state from the worker would break
-            # invariant #4 (and follow a chat the user switched away from).
-            self._run_temperature = chat_temperature(self.chats["chats"].get(cid))
-            threading.Thread(target=self._chat_worker,
-                             args=(cid, list(fresh["messages"])), daemon=True).start()
+            self._turn_run(self._turn_start(self.current_chat_id, fresh), fresh["messages"])
 
     def _endpoint_readout(self, conn, state):
         """Only show results for the connection that actually made the request."""
@@ -22963,9 +23097,10 @@ class DeskpilotApp:
         # silently dropped by the deleted-chat guard, so nothing is saved).
         # stop_generation() only checks _busy, which can belong to a DIFFERENT
         # chat - so set the event directly here.
-        stopping_run = bool(self._busy) and self._run_chat_id == cid
+        turn = self._turns.of(cid)
+        stopping_run = turn is not None
         if stopping_run:
-            self._stop_event.set()
+            turn._stop_event.set()
             self._set_status("\u23f9 Stopping deleted chat\u2026")
         # ── Reclaim this chat's image files (backlog #4) ─────────────────────
         # Screenshots and attachments live in GEN_DIR as orphan-proof "image_ref"
@@ -23005,6 +23140,7 @@ class DeskpilotApp:
         agent_team_notes_delete_chat(cid)    # Batch G: its project-less team notes too
         getattr(self, "_chat_drafts", {}).pop(cid, None)
         self.chats["chats"].pop(cid, None)
+        self.__dict__.get("_thoughts", {}).pop(cid, None)
         _review_notes_delete(cid)                # after that, no turn that ends now leaves a new one
         if cid in self.chats["order"]:
             self.chats["order"].remove(cid)
@@ -23186,8 +23322,8 @@ class DeskpilotApp:
             self._productivity.opened(cid)
         # C12: opening a chat IS how the user acknowledges its finished turn, so the marker clears
         # here and nowhere else. Guarded on equality so viewing chat B never wipes A's marker.
-        if self._turn_done_unseen == cid:
-            self._turn_done_unseen = None
+        if cid in self._turns_unseen:
+            self._turns_unseen.discard(cid)
             self._on_chat_state_change()
         # clear display + embedded widgets
         try:
@@ -23222,6 +23358,7 @@ class DeskpilotApp:
         self._links.clear()
         self._accordions.clear()
         self._active_md = None
+        self._step_render_mark = self._tool_phase_render_mark = None        # places in the page that is gone
         self._reasoning_sid = None
         self._pending_tool_output = None
         self._reasoning_sids.clear()
@@ -23291,7 +23428,7 @@ class DeskpilotApp:
         """True while a turn is streaming into the chat on screen. A full
         re-render would clobber the partial reply, so view-widening actions are
         refused until the turn ends."""
-        return bool(self._busy) and self._run_chat_id == self.current_chat_id
+        return self._turns.working(self.current_chat_id)
 
     def _chat_render_window(self, cid: str, total: int) -> int:
         """Trailing message entries to render for this view (0 = render all).
@@ -23353,8 +23490,6 @@ class DeskpilotApp:
                 tcs = m.get("tool_calls") or []
                 if content:
                     self.render_markdown_full(content, m.get("ts"), m)
-                if m.get("dp_checks"):
-                    self.render_note(str(m["dp_checks"]))
                 for tc in tcs:
                     try:
                         a = json.loads(tc["function"].get("arguments", "{}") or "{}")
@@ -23364,6 +23499,8 @@ class DeskpilotApp:
             elif role == "tool":
                 self._ui_tool_output_accordion(m.get("name", "tool"), m.get("content", ""),
                                                m.get("tool_call_id"), m.get("dur"))
+            if m.get("dp_checks"):              # a turn can also end with a step, or with the picture that came from it
+                self.render_note(str(m["dp_checks"]))
         self._msg_marks[cid] = marks
 
     def _widen_view_for(self, cid: str, total: int, idx: int) -> None:
@@ -23964,11 +24101,13 @@ class DeskpilotApp:
             return
         if hasattr(self, "_productivity"):
             self._productivity.notify("Error", getattr(self, "_run_chat_id", None) or self.current_chat_id, text)
+        if not self._viewing_run_chat():
+            return
         self.chat_text.insert("end", "\n⚠ " + text.replace("\n", " ")[:600] + "\n", ["error"])
         self._autoscroll()
 
     def render_note(self, text: str) -> None:
-        if self._closed:
+        if self._closed or not self._viewing_run_chat():
             return
         self.chat_text.insert("end", "\n" + text + "\n", ["dim"])
         self._autoscroll()
@@ -24865,12 +25004,14 @@ class DeskpilotApp:
         payload: message appends, turn-end callbacks, tool results, toasts. Those
         must all run, in order, exactly once - a key would silently drop them.
         """
+        fn, turn = turns.carry(fn), turns.NOW.get()
         if key is None:
             try:
                 self._ui_queue.put(fn)
             except Exception:
                 pass
             return
+        key = key if turn is None else (key, id(turn))      # one chat's newest value does not replace another's
         # Keyed path. The wrapper checks, ON THE MAIN THREAD, whether a newer call
         # has already replaced it; if so it is a no-op. Only the newest one runs.
         slot: Dict[str, Any] = {"fn": fn, "gen": 0}
@@ -25051,8 +25192,12 @@ class DeskpilotApp:
             time.sleep(HANG_WATCH_INTERVAL_S)
 
     def _set_status(self, text: str) -> None:
-        if not self._closed:
+        if not self._closed and self._viewing_run_chat():
             self.status_label.configure(text=text)
+
+    def _set_speed(self, text: str) -> None:
+        if self._viewing_run_chat():
+            self.speed_label.configure(text=text)
 
     # ── main-thread callbacks driven by the worker thread ───────────────────
 
@@ -25105,7 +25250,7 @@ class DeskpilotApp:
         The index is captured as a LINE.COLUMN string, not a live Text mark: a mark
         would survive load_chat's delete("1.0","end") and could then point past the
         end of a shorter re-rendered chat."""
-        if self._closed:
+        if self._closed or not self._viewing_run_chat():
             return
         try:
             self._step_render_mark = (
@@ -25126,9 +25271,10 @@ class DeskpilotApp:
         back to it removes the accordions and keeps the prose - which is exactly the
         split the history rollback makes."""
         # The model stream is complete. Never charge a tool or approval wait to reasoning.
-        if self._viewing_run_chat():
-            self._collapse_reasoning_sections()
-            self._reasoning_sid = None
+        if not self._viewing_run_chat():
+            return
+        self._collapse_reasoning_sections()
+        self._reasoning_sid = None
         self._ui_mark_step_render()
         self._tool_phase_render_mark = self._step_render_mark
 
@@ -25251,6 +25397,8 @@ class DeskpilotApp:
         self.load_chat(cid, force=True)
 
     def _ui_reset_turn_state(self) -> None:
+        if not self._viewing_run_chat():
+            return
         # A new model step begins: any earlier thinking phase is finished, so
         # collapse its drawer(s) now (LM Studio shows each "Thought for Xs"
         # block collapsed as soon as that phase ends).
@@ -25283,7 +25431,7 @@ class DeskpilotApp:
         render_markdown_full puts it on replay. Absent meta means no line, which is what older
         messages and no-usage servers get.
         """
-        if self._active_md is None:
+        if self._active_md is None or not self._viewing_run_chat():      # it is the line of the chat on screen
             return
         try:
             self._active_md.finish()
@@ -25392,12 +25540,10 @@ class DeskpilotApp:
         # the previous checkpoint namespace closed. Keep the original run's ownership.
         if not self._stop_event.is_set() and self._keep_late_messages():
             cid = self._run_chat_id
-            self.speed_label.configure(text="")
+            self._set_speed("")
             self._set_status("Following up on queued messages")
             try:
-                threading.Thread(target=self._chat_worker,
-                                 args=(cid, list(self.chats["chats"][cid]["messages"])),
-                                 daemon=True).start()
+                self._turn_run(self._turn, self.chats["chats"][cid]["messages"])
             except Exception:
                 self._finish_turn_ui(status="Follow-up saved but could not start")
                 raise
@@ -25406,7 +25552,7 @@ class DeskpilotApp:
             self._productivity.notify("Reply", self._run_chat_id, full_content or "Reply finished")
         self._finish_turn_ui()
         self._maybe_trigger_handoff()   # auto-summary once context usage crosses the threshold
-        if self.settings.get("tts_enabled"):
+        if self.settings.get("tts_enabled") and self._viewing_run_chat():
             self.speak(full_content)
 
     def _ui_turn_stopped(self) -> None:
@@ -25426,7 +25572,7 @@ class DeskpilotApp:
         in flight. Called on the release path (turn end / Stop). Safe to call always:
         it no-ops unless _busy is False AND the pending flag is set, and clears the flag
         first so an invalidate arriving after this flush defers again rather than racing."""
-        if self._busy or not self._pending_client_invalidate.is_set():
+        if self._turns.any() or not self._pending_client_invalidate.is_set():
             return
         self._pending_client_invalidate.clear()
         with self._clients_lock:
@@ -25444,13 +25590,13 @@ class DeskpilotApp:
             self._chats_unsaved = True
             if not self._save_warned:
                 self._save_warned = True
-                self._post(lambda: self.render_error(
+                turns.within(None, self._post, lambda: self.render_error(
                     f"Chat history could not be saved ({why[:200]}). Unsaved messages are lost if "
                     f"DeskPilot closes. Check free disk space and access to {CHATS_FILE.parent}. "
                     "DeskPilot tries again at every save."))
         elif self._chats_unsaved:
             self._chats_unsaved = self._save_warned = False
-            self._post(lambda: self.render_note("Chat history is being saved again."))
+            turns.within(None, self._post, lambda: self.render_note("Chat history is being saved again."))
 
     def _finish_turn_ui(self, status: Optional[str] = None) -> None:
         """End a turn: persist history, release _busy, restore the Send button.
@@ -25483,22 +25629,23 @@ class DeskpilotApp:
         self._last_chats_save = time.monotonic()
         if self._stop_event.is_set():
             self._pause_lead_wake()
-        self._busy = False
+        here = self._viewing_run_chat()
+        self._turns.end(self._turn)
         # C12 'finished': a turn that ended on a chat the user is NOT looking at needs their attention
         # the next time they glance at the sidebar. Recorded here rather than in the worker because
         # this is the one place every turn's teardown passes through (normal end, Stop and the
         # exception paths all land here), and it runs on the main thread, where current_chat_id is
         # authoritative. Read BEFORE anything below can clear _run_chat_id.
         _seen = self._run_chat_id
-        if _seen and _seen != self.current_chat_id:
-            self._turn_done_unseen = _seen
+        if _seen in self.chats["chats"] and _seen != self.current_chat_id:
+            self._turns_unseen.add(_seen)
             self._on_chat_state_change()
         # v1.1.94: release the turn first, then flush any Save that deferred its client
         # invalidation while this turn ran - now safe, the worker no longer holds it.
         self._flush_pending_client_invalidate()
-        # A late tool or SDK reader must retain its cancelled token across turns.
         self._read_token = None
-        self._stop_event = threading.Event()
+        if not here:                            # the window shows another chat
+            return
         try:
             self.send_btn.configure(text="➤ Send", bg=COL["accent"], activebackground=COL["accent_hover"],
                                     command=self.send_message)
@@ -25566,8 +25713,9 @@ class DeskpilotApp:
         except Exception:
             pass
 
-    def _await_user_begin(self) -> None:
-        """WORKER THREAD. A human-facing modal is open and this thread is parked on it."""
+    def _await_user_begin(self, chime: bool = True) -> None:
+        """WORKER THREAD. A human-facing modal is open and this thread is parked on it. `chime`: a question for several chats
+        is still one question, and one sound."""
         with self._await_lock:
             self._await_user += 1
         self._on_chat_state_change()
@@ -25576,7 +25724,8 @@ class DeskpilotApp:
         # to answer. Nothing about a beep is worth stranding that, so the funnel does not trust the
         # callee to be defensive - it enforces it here.
         try:
-            self._notify_chime()
+            if chime:
+                self._notify_chime()
         except Exception:
             pass
 
@@ -25649,7 +25798,7 @@ class DeskpilotApp:
             except Exception:
                 # The first-line title remains usable even if the provider is offline.
                 pass
-        threading.Thread(target=name_chat, daemon=True, name="DeskPilot-chat-title").start()
+        threading.Thread(target=turns.carry(name_chat), daemon=True, name="DeskPilot-chat-title").start()
 
     def _generate_chat_title(self, client: Any, model: str, chat_id: str,
                              req_msgs: List[dict], tools: Optional[List[dict]],
@@ -25765,6 +25914,21 @@ class DeskpilotApp:
             self._steer_queue = []
             self._chrome_dirty = True
 
+    def _turn_start(self, cid, chat):
+        """MAIN THREAD. From now on this chat works, until `_finish_turn_ui`. Send, a message of the team and a continued
+        session begin here."""
+        turn = self._turns.begin(cid, self._project_of_chat(cid))
+        turn._run_temperature = chat_temperature(chat)         # its agents work with it too
+        # The Send button is the Stop button meanwhile, so it stays enabled.
+        self.send_btn.configure(text="⏹ Stop", bg=COL["danger"], activebackground=COL["stop_hover"],
+                                command=self.stop_generation)
+        self.speed_label.configure(text="⚡ …")
+        self._refresh_revert_button()
+        return turn
+
+    def _turn_run(self, turn, messages):
+        threading.Thread(target=turns.within, args=(turn, self._chat_worker, turn._run_chat_id, list(messages)), daemon=True).start()
+
     def send_message(self) -> bool:
         """True only when a turn or steering queue accepted the message."""
         # If dictation is running, stop it and wait briefly for the last captured
@@ -25807,8 +25971,7 @@ class DeskpilotApp:
         # reset the step budget or the wall-clock deadline.
         # ⚠️ Only the chat that OWNS the running turn can be steered. If the user is
         # looking at a different chat, queueing there would inject into a conversation
-        # they are not watching (and the worker only ever drains for its own chat), so
-        # the old refuse-to-send behaviour is kept for that case.
+        # they are not watching: another chat has its own turn.
         if getattr(self, "_compacting", None):
             # v1.2.179 (Julie's review): "Compact now" holds _busy with no worker to drain the
             # steering queue, so the message used to be queued, the box cleared, and the next
@@ -25816,7 +25979,7 @@ class DeskpilotApp:
             self._set_status("\U0001F4E6 Compacting this chat - send again when it finishes "
                              "(or press Stop)")
             return False
-        if self._busy and self._viewing_run_chat():
+        if self._busy:
             n = self._steer_enqueue(content)
             if n < 0:
                 self._set_status(f"⚙ Steering queue is full ({MAX_STEER_QUEUE}) - "
@@ -25827,11 +25990,6 @@ class DeskpilotApp:
             self._attachments.clear()
             self._render_chips()
             return True
-        if self._busy:
-            self._set_status("⚙ A turn is already running in another chat - "
-                             "open that chat to steer it, or press Stop")
-            return False
-
         # A paused ChatGPT plan refuses every request. Say so now, and the message stays in the box.
         paused = plan.blocked(self.settings.get("server_url"))
         self._plan_paused = dict(text=paused, at=time.perf_counter_ns() // 1000) if paused else {}   # `at`: said once per try
@@ -25869,22 +26027,14 @@ class DeskpilotApp:
         self.render_user_message(content, _ts)
 
         self._chat_goes_on(self.current_chat_id)
-        self._stop_event.clear()
-        self._busy = True
-        self._steer_clear()      # never carry a stale steering message into a new turn
-        # The Send button becomes the Stop button for the duration of the turn:
-        # it must stay ENABLED so the user can click it to abort.
-        self.send_btn.configure(text="⏹ Stop", bg=COL["danger"], activebackground=COL["stop_hover"],
-                                command=self.stop_generation)
-        self.speed_label.configure(text="⚡ …")
-        self._refresh_revert_button()   # v1.1.46: disable revert while the turn runs
-        cid = self.current_chat_id
-        self._run_chat_id = cid
-        self._run_project = self._project_of_chat(cid)
-        self._run_temperature = chat_temperature(chat)   # see the note at the other capture site
-        messages = list(chat["messages"])
+        turn = self._turn_start(self.current_chat_id, chat)
+        same = [t for t in self._turns.all() if t is not turn and turn._run_project
+                and project_key(t._run_project) == project_key(turn._run_project)]
+        if same:
+            self.render_note("The chat \u201c%s\u201d also works in %s right now. Both can change the same files, so give them different parts."
+                             % ((self.chats["chats"].get(same[0]._run_chat_id) or {}).get("title") or "Untitled", turn._run_project))
         self._refresh_ctx_topbar()   # pick up server-side context changes (e.g. after a model restart)
-        threading.Thread(target=self._chat_worker, args=(cid, messages), daemon=True).start()
+        self._turn_run(turn, chat["messages"])
         return True
 
     def _stop_all_chat(self, cid):
@@ -26053,7 +26203,7 @@ class DeskpilotApp:
         here would kill that turn's stream (the reported bug). While _busy is set we
         DEFER - mark the pending flag and return; the release path flushes it once the
         worker has finished using the client. When idle we invalidate immediately."""
-        if self._busy:
+        if self._turns.any():
             self._pending_client_invalidate.set()
             return
         # v1.2.179: the old clients are dropped from the cache, NOT closed. _busy only covers the
@@ -26070,8 +26220,7 @@ class DeskpilotApp:
         """The one directory the consultant may read from.
 
         file_workspace when it is set (that IS the user's working directory);
-        otherwise USER_WORKSPACE_ROOT if it exists on this machine, else BASE_DIR
-        - the same resolution order the handoff-notes path uses, so a copy of
+        otherwise default_workspace_root(), like the handoff notes, so a copy of
         this script on any other machine gets a real, sensible root instead of a
         hardcoded path that does not exist (which would refuse every file and
         print someone else's username in the error).
@@ -26084,10 +26233,8 @@ class DeskpilotApp:
         ws_raw = str((self.settings or {}).get("file_workspace") or "").strip()
         if ws_raw:
             base = Path(os.path.expanduser(ws_raw))
-        elif USER_WORKSPACE_ROOT.is_dir():
-            base = USER_WORKSPACE_ROOT
         else:
-            base = BASE_DIR
+            base = default_workspace_root()
         return Path(base).resolve()
 
     def _expert_safe_path(self, raw_path: str) -> Path:
@@ -26480,8 +26627,9 @@ class DeskpilotApp:
         task_progress = _TaskProgress(messages)
         checks = _TurnChecks()
         failures = _FailureGuard()
-        repeat_seen: Dict[str, int] = {}   # v1.2.49 A6: (tool|args|result) -> times seen
-        repeat_nudges = 0        #   notes spent this TURN, bounded separately
+        steps, _circling = loops.Steps(), None      # does the model do the same thing over and over?
+        _pause_at = _whole_setting(self.settings, "loop_pause", LOOP_PAUSE_DEFAULT)
+        _quiet = _whole_setting(self.settings, "reply_silence_min", REPLY_SILENCE_DEFAULT)*60 or 7*86400
         orphan_noted = False     #   v1.2.49 A7: repair note rendered once per turn, not per step
         self._ctx_used_run = 0   # gauge as of the last completed step of THIS prompt (worker-side copy;
                                  # _ctx_used is main-thread state and must not be written from here)
@@ -26539,6 +26687,7 @@ class DeskpilotApp:
         # is what keeps the outgoing prefix byte-identical from step to step so the
         # engine's KV prefix cache keeps covering it.
         _keep_results = _tool_keep_verbatim(self.settings)
+        thoughts = self.__dict__.setdefault("_thoughts", {}).setdefault(chat_id, model_call.Thoughts())
         _nudge_every = _tool_nudge_every(self.settings)
 
         while (MAX_TOOL_STEPS == 0 or step < MAX_TOOL_STEPS) and not self._closed \
@@ -26605,7 +26754,7 @@ class DeskpilotApp:
             # already handled by the end-of-iteration gate, so this must not double-fire within a turn.
             if step == 0 and not (route and (route.cfg.get("trim") or route.i != route.active)):
                 self._maybe_compact_context(
-                    chat_id, max(_outgoing_prompt_tokens(messages, self.settings, server_url=_conn.get("server_url")), self._ctx_used_last()),
+                    chat_id, max(_outgoing_prompt_tokens(messages, self.settings, server_url=_conn.get("server_url"), window=_win()), self._ctx_used_last()),
                     _win(), messages)
             # ── build request (only tools whose permission ≠ Off) ─────────
             # Studio mode (v1.1.77) withholds tool schemas for this chat; the global
@@ -26737,8 +26886,8 @@ class DeskpilotApp:
             _req_msgs = _stamp_last_user(
                 ([_sysmsg] if _sysmsg is not None else [])
               + _outgoing_history(_prepare_request_messages(
-                    list(messages), stamp=(_studio not in CONTEXT_FREE_MODES)),
-                    _keep_results, plan.is_plan(_conn.get("server_url"))),
+                    thoughts.give((_conn.get("server_url"), model), list(messages)), stamp=(_studio not in CONTEXT_FREE_MODES)),
+                    _keep_results, plan.is_plan(_conn.get("server_url")), _win()),
                 _note)
             if _studio == "off" and _memory_query and _keep("search_memory"):
                 _key = (self._run_project, self._memory_url, model)
@@ -26851,7 +27000,8 @@ class DeskpilotApp:
                     return
                 _msg = ("\u23f1 Turn stopped after the " + str(turn_limit) +
                         " s time limit (" + str(step) + " tool steps).")
-                self._post(lambda m=_msg: self.render_note(m))
+                closing(_msg)
+                self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
                 self._post(lambda m=_msg: self._finish_turn_ui(status=m))
                 return
 
@@ -26864,7 +27014,7 @@ class DeskpilotApp:
                        if step == 0 and not title_attempted else None)
             reply = model_call.call(client.for_chat(chat_id, model) if isinstance(client, plan.Client) else client, kwargs,
                                     who="chat", stop=lambda: self._closed or self._stop_event.is_set(), watch=watch,
-                                    quiet=CHAT_QUIET_S, refused=refused)
+                                    quiet=_quiet, refused=refused)
             if "_browser_activation" in refused:
                 self.__dict__.setdefault("_browser_use_namespace", set()).add(_browser_key)
             if route and watch.broken:
@@ -26937,6 +27087,7 @@ class DeskpilotApp:
                     continue
                 watch.close()
                 messages.append(said)
+                thoughts.keep((_conn.get("server_url"), model), said, reply.thoughts)
                 why = failure_words(reply.why, configured_keys(getattr(self, "settings", None)))
                 closing(why[:1].upper() + why[1:])
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
@@ -26953,6 +27104,7 @@ class DeskpilotApp:
             tool_calls = [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
                           for c in reply.calls]
             messages.append(dict(said, content=reply.text or None, tool_calls=tool_calls))
+            thoughts.keep((_conn.get("server_url"), model), messages[-1], reply.thoughts)
 
             _vision_after: List[dict] = []    # v1.2.165: images go after the whole batch
             _reads = {}
@@ -27071,6 +27223,7 @@ class DeskpilotApp:
                 # the user - stated in the panel rather than hidden, because a 5-minute "run time"
                 # that was really four minutes of waiting would be misleading.
                 _t_tool = time.time()
+                _raw = None
                 live.run(name)
                 key = failures.key(name, args)
                 if not _grouped and key and failures.count.get(key, 0) >= 2:
@@ -27098,6 +27251,7 @@ class DeskpilotApp:
                             result = _spill_tool_output(self.settings, name, result)
                     else:
                         result = self._execute_tool(name, tool_args, images_out=_mcp_imgs)   # may block on permission modal
+                    _raw = result
                     if name == "run_shell" and self._live_call:
                         _moved = self._live_call.get("moved", "")
                         if _moved:
@@ -27142,19 +27296,12 @@ class DeskpilotApp:
                                or (name == "run_shell" and _tool_nonzero_exit(result)) else 100)
                 _tool_dur = _read[1] if _read else round(time.time() - _t_tool, 1)
                 self._live_call = None      # gate off the moment the tool returns
-                # v1.2.49 (A6): detect the spin BEFORE the result is stored, and hash the RAW
-                # output - the note appended below becomes part of the stored message, so a
-                # signature taken after it would differ every time and never fire again.
-                try:
-                    _rep_sig = "%s|%s|%s" % (
-                        name, args_raw_dispatch,
-                        hashlib.sha1(result.encode("utf-8", "replace")).hexdigest())
-                    repeat_seen[_rep_sig] = repeat_seen.get(_rep_sig, 0) + 1
-                    if (repeat_seen[_rep_sig] >= 2 and repeat_nudges < REPEAT_NUDGES_MAX):
-                        repeat_nudges += 1
-                        result = _append_tool_note(name, result, _repeat_call_note(repeat_seen[_rep_sig], name))
-                except Exception:
-                    pass                       # a nudge must never break a tool call
+                # The raw result counts, without the advice that DeskPilot adds to it.
+                _again = steps.done(name, args, result if _raw is None else _raw, _tool_dur, _mcp_imgs)
+                if _again >= 2:
+                    result = _append_tool_note(name, result, _repeat_call_note(_again, name))
+                if steps.stuck(_pause_at):
+                    _circling = steps.stuck(_pause_at), name
                 messages.append({"role": "tool", "tool_call_id": tc["id"],
                                  "name": name, "content": result,
                                  "dur": _tool_dur,
@@ -27200,6 +27347,16 @@ class DeskpilotApp:
                 self._post(self._ui_turn_stopped)
                 return
 
+            if _circling and self._steer_queue:             # the user has already written: the model gets that instead
+                steps, _circling = loops.Steps(), None
+            if _circling:
+                # Every call has its answer, so the next message goes on from here. Until then nothing starts by itself.
+                closing("Paused: the model did the same step %d times and got the same result (%s). Send a message to go on, "
+                        "best with a hint about what to do instead." % _circling)
+                self.__dict__.setdefault("_paused_leads", {}).setdefault(chat_id, time.time())
+                self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
+                self._post(lambda: self._finish_turn_ui(status="Paused: the model was repeating itself"))
+                return
             self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
 
             # ── mid-turn context gate ────────────────────────────────────────
@@ -27215,7 +27372,7 @@ class DeskpilotApp:
             # step late is exactly the failure this feature exists to prevent. The estimate is
             # only ever a lower bound here, and _begin_midturn_handoff() still refuses to act
             # when the server reports no context size (no guessing).
-            _gate_used = max(int(tot or 0), _outgoing_prompt_tokens(messages, self.settings, server_url=_conn.get("server_url")))
+            _gate_used = max(int(tot or 0), _outgoing_prompt_tokens(messages, self.settings, server_url=_conn.get("server_url"), window=_win()))
             # ── context compaction (C5): try to free space IN PLACE before forking ──
             # If the gauge crossed the compaction threshold and there is enough old history,
             # summarize it in place and CONTINUE the turn - no fork, no button, no user
@@ -27386,7 +27543,7 @@ class DeskpilotApp:
         # own cancel event, not the lead's Stop. Polled below from the Tk main thread.
         _pcf = getattr(self, "_perm_cancel_fn", None)   # absent on test doubles: old rule
         _pc = _pcf() if callable(_pcf) else (
-            lambda: bool(self._closed or self._stop_event.is_set()))
+            lambda stop=self._stop_event: bool(self._closed or stop.is_set()))
         ans: Dict[str, bool] = {"ok": False}
         ev = threading.Event()
 
@@ -27627,9 +27784,8 @@ class DeskpilotApp:
         c = self._agent_ctx()
         if c is not None:
             return lambda: bool(getattr(self, "_closed", False) or c.cancel.is_set())
-        return lambda: bool(getattr(self, "_closed", False) or
-                            (getattr(self, "_stop_event", None) is not None
-                             and self._stop_event.is_set()))
+        stop = getattr(self, "_stop_event", None)
+        return lambda: bool(getattr(self, "_closed", False) or (stop is not None and stop.is_set()))
 
     def _perm_title_prefix(self) -> str:
         """'Agent ag3 "review-x" wants' on an agent thread, '' for the lead."""
@@ -28080,9 +28236,9 @@ class DeskpilotApp:
 
     def _read_threads(self):
         # Only the lead dispatcher registers threads. Keep abandoned slots charged
-        # across barriers and turns until the actual handler exits.
-        live = [t for t in getattr(self, '_lead_reads', ()) if t.is_alive()]
-        self._lead_reads = live
+        # across barriers and turns until the actual handler exits. Each chat has its own.
+        reads = self.__dict__.setdefault('_lead_reads', {})
+        live = reads[self._run_chat_id] = [t for t in reads.get(self._run_chat_id, ()) if t.is_alive()]
         return live
 
     def _read_group(self, calls, first, chat, studio_off, cid):
@@ -28122,7 +28278,7 @@ class DeskpilotApp:
             out = []
             seconds = tool_time_limit(name, False)
             start = time.monotonic()
-            th = threading.Thread(target=probe, args=(calls[i], out), daemon=True, name='read-scope')
+            th = threading.Thread(target=turns.carry(probe), args=(calls[i], out), daemon=True, name='read-scope')
             try:
                 th.start()
             except RuntimeError:
@@ -28241,7 +28397,7 @@ class DeskpilotApp:
                 seconds = tool_time_limit(name, False)
                 box = []
                 budget = max(.001, seconds - costs[i]) if seconds else 0
-                thread = threading.Thread(target=worker, args=(i, box, budget), daemon=True, name='read-'+name)
+                thread = threading.Thread(target=turns.carry(worker), args=(i, box, budget), daemon=True, name='read-'+name)
                 active[i] = thread, time.monotonic()-costs[i], seconds, box
                 try:
                     thread.start()
@@ -28658,13 +28814,13 @@ class DeskpilotApp:
                 done.set()
 
         t0 = time.time()
-        th = threading.Thread(target=run, name="tool-%s" % name, daemon=True)
+        th = threading.Thread(target=turns.carry(run), name="tool-%s" % name, daemon=True)
         tracked = not agent and not getattr(st, 'reviewing', False) and name in _LOCAL_READS
         if tracked and len(self._read_threads()) >= _read_limit(self.settings):
             return 'ERROR: read capacity occupied by unfinished tools; not run.'
         th.start()
         if tracked:
-            self._lead_reads.append(th)
+            self._read_threads().append(th)
         while not done.wait(0.25):
             if can_abort and self._abort_requested():
                 return "ERROR: %s was stopped (cancelled) before it finished." % name
@@ -28920,7 +29076,7 @@ class DeskpilotApp:
 
         threads = []
         for i, spec in enumerate(tasks):
-            t = threading.Thread(target=one, args=(i, spec), daemon=True,
+            t = threading.Thread(target=turns.carry(one), args=(i, spec), daemon=True,
                                  name="subagent-%d" % i)
             t.start()
             threads.append(t)
@@ -29788,7 +29944,7 @@ class DeskpilotApp:
                     running += 1
                     start.append(j)
         for j in start:
-            t = threading.Thread(target=self._agent_thread, args=(j,), daemon=True,
+            t = threading.Thread(target=turns.within, args=(turns.Turn(j.chat_id, j.ctx.project), self._agent_thread, j), daemon=True,
                                  name="agent-" + j.id)
             j.thread = t
             try:
@@ -30055,7 +30211,7 @@ class DeskpilotApp:
 
     def _agent_review_launch(self, job, diff: dict, plan: dict) -> None:
         """Start the reviews on their own thread (they never hold an agent slot)."""
-        t = threading.Thread(target=self._agent_review_run, args=(job, diff, plan),
+        t = threading.Thread(target=turns.within, args=(turns.Turn(job.chat_id, job.ctx.project), self._agent_review_run, job, diff, plan),
                              name="review-%s" % job.id, daemon=True)
         t.start()
 
@@ -30566,7 +30722,7 @@ class DeskpilotApp:
                     self._agent_review_early(job, plan, results, i)
                 except Exception as exc:                        # the whole review still follows
                     runtime.event("review.early_failed", exc)
-            ths = [threading.Thread(target=one, args=(i, rv), daemon=True)
+            ths = [threading.Thread(target=turns.carry(one), args=(i, rv), daemon=True)
                    for i, rv in enumerate(revs)]
             for t in ths:
                 t.start()
@@ -31581,6 +31737,9 @@ class DeskpilotApp:
             st = self._mr_state()
             with st["lock"]:
                 st["cp"].setdefault((cid, tid), {}).setdefault(str(path), kind)
+                for t in st["turns"].values():
+                    if t["cid"] == cid:
+                        t["wrote"].add(_mr_path(path))
         except Exception:
             pass
 
@@ -31620,18 +31779,47 @@ class DeskpilotApp:
             user = isinstance(last, dict) and last.get("role") == "user" \
                 and not last.get("teamauto")
             with st["lock"]:
-                st["turns"][threading.get_ident()] = {
+                beside = list(st["turns"].values())                     # chats that work at the same time
+                st["turns"][threading.get_ident()] = t = {
                     "cid": str(chat_id or ""), "tok": uuid.uuid4().hex[:12], "synced": False,
                     "request": _mr_words(last)[:_MR_REQUEST_MAX] if user else "",
                     "mirror": None, "mirror_err": "", "t": time.time(),
-                    "stop": getattr(self, "_stop_event", None),          # this turn's own: the window makes a new one when it ends
+                    "stop": getattr(self, "_stop_event", None),          # this turn's own
                     "over": threading.Event(),                          # its changes are collected
+                    "beside": beside, "wrote": set(), "took": {},       # what its file tools wrote, what its review got
                     # the project as this turn started (a later turn may change _run_project)
                     "project": str(getattr(self, "_run_project", "") or "")}
+                for other in beside:
+                    other["beside"].append(t)
                 if user:
                     st["rounds"][str(chat_id or "")] = 0
         except Exception:
             pass
+
+    def _mr_mine(self, t: dict, m: MainReviewMirror, changes: List[dict], start: dict) -> Tuple[List[dict], str]:
+        """(this turn's changes, a note for its reviewers). A chat that worked at the same time can have made some of them.
+        One is left to that chat only if its file tools wrote it, or if it is in that chat's own project and this chat's
+        folder is a wider one. And only if that chat's review starts from the same version of the file. When nobody can
+        tell, both reviews get it."""
+        mine, here = [], _mr_path(m.root)
+        beside = [(u, _mr_path(u["tracking_root"])) for u in t.get("beside") or () if u["cid"] != t["cid"] and u.get("tracking_root")]
+        within = lambda path, top: path == top or path.startswith(_dir_prefix(top))                             # noqa: E731
+        shared = any(within(here, top) for _, top in beside)
+        beside = [(u, top) for u, top in beside if within(top, here)]        # in the same folder, or in a project inside it
+        for c in changes:
+            path = _mr_file(here, c["rel"])
+            for u, top in () if path in t["wrote"] else beside:
+                if not within(path, top) or top == here and path not in u["wrote"]:
+                    continue
+                if u.get("mirror") and not u["over"].is_set() and path not in u["took"]:
+                    changed, was = u["mirror"].was(u["tok"], Path(os.path.relpath(m.root / c["rel"], u["mirror"].root)).as_posix())
+                else:
+                    changed, was = path in u["took"], u["took"].get(path)
+                if changed and was == start.get(c["rel"]):
+                    break
+            else:
+                mine.append(c)
+        return mine, _MR_BESIDE if shared and mine else ""
 
     def _mr_root(self) -> Optional[Path]:
         """The folder whose changes are tracked: the chat's project folder (DeskPilot's own source
@@ -31744,9 +31932,12 @@ class DeskpilotApp:
             changes: List[dict] = []
             note = t.get("mirror_err") or ""
             if m:
-                changes, err = m.capture(t["tok"], dest)
-                if err:
-                    note = (note + "; " if note else "") + err
+                start: dict = {}
+                changes, err = m.capture(t["tok"], dest, start)
+                here = _mr_path(m.root)
+                t["took"] = {_mr_file(here, c["rel"]): start.get(c["rel"]) for c in changes}
+                changes, beside = self._mr_mine(t, m, changes, start)
+                note = "; ".join(x for x in (note, err, beside) if x)
             # Files the file tools changed OUTSIDE the mirrored folder (or all of them, when there
             # is no mirror): their before-bytes come from the turn's checkpoint.
             # A direct write's checkpoint can supply a before image lost to the mirror budget.
@@ -31846,6 +32037,7 @@ class DeskpilotApp:
                 try:
                     seen_quick = st.setdefault("quick", set())       # where nothing is mirrored: until DeskPilot closes
                     made = {c["rel"] for _, old in kept for c in old["changes"] if c["status"] == "added"}     # not here at the start
+                    made |= {c["rel"] for c in changes if c["status"] == "added"}       # another chat may have looked since
                     index = [r for r in m.index if r not in made] if m else ()
                     known = _mr_known(m, index) if m else list(seen_quick)
                     quick = _mr_quick_job(automatic, dest, root, bool(t.get("project")), index, known)
@@ -31945,6 +32137,7 @@ class DeskpilotApp:
             if t:
                 with st["lock"]:
                     st["turns"].pop(thread, None)
+                    t["beside"] = []             # or each turn would keep all earlier ones
                 t["over"].set()
 
     def _mr_end_turns(self) -> None:
@@ -32537,7 +32730,7 @@ class DeskpilotApp:
         self._mr_note(rec["cid"], "\U0001F50D Reviewing the assistant's edits (%d file(s), "
                       "%s) - %s, in the background%s"
                       % (len(rec["changes"]), round_words(rec["round"], rec.get("rounds")), names, fewer))
-        th = threading.Thread(target=self._mr_run, args=(rec,), name="main-review", daemon=True)
+        th = threading.Thread(target=turns.within, args=(turns.Turn(rec["cid"], rec["project"]), self._mr_run, rec), name="main-review", daemon=True)
         st = self._mr_state()
         with st["lock"]:
             cur = (st.get("running") or {}).get(rec["cid"])
@@ -32764,8 +32957,8 @@ class DeskpilotApp:
             lines += ["", "Leftover files of the assistant, not part of this review: %s. Do not read or report on "
                       "them. They are no gap." % _mr_leftover_names(rec["left_out"])]
         if rec.get("note"):
-            lines += ["", "NOTE: %s. Only files written with the file tools are included for "
-                      "anything that was not tracked." % rec["note"]]
+            lines += ["", "NOTE: %s." % rec["note"] + (
+                "" if rec["note"] == _MR_BESIDE else " Only files written with the file tools are included for anything that was not tracked.")]
         if diff:
             lines += ["", "# The diff", "", review_shorten(diff, MAIN_REVIEW_DIFF_PROMPT_MAX)]
         return "\n".join(lines)
@@ -32966,7 +33159,7 @@ class DeskpilotApp:
             results[i] = out
             local.review_progress(review_card(out)["summary"])
             self._mr_disp_rev(rec, i, out)
-        ths = [threading.Thread(target=one, args=(i, rv), daemon=True) for i, rv in enumerate(revs)]
+        ths = [threading.Thread(target=turns.carry(one), args=(i, rv), daemon=True) for i, rv in enumerate(revs)]
         for th in ths:
             th.start()
         for th in ths:
@@ -33246,7 +33439,7 @@ class DeskpilotApp:
         send_message, with the update as the user turn (marked teamauto, so it is never taken
         for something the user wrote)."""
         chat = (self.chats.get("chats") or {}).get(chat_id)
-        if chat is None or self._busy or self._chat_stopped(chat_id):
+        if chat is None or self._turns.working(chat_id) or self._chat_stopped(chat_id):
             return False
         note = self._agent_inbox_take(chat_id)
         if not note:
@@ -33265,23 +33458,9 @@ class DeskpilotApp:
             self._render_team_update(note, _ts)
         except Exception:
             pass
-        self._busy = True
-        self._stop_event.clear()
-        self._steer_clear()
-        try:
-            self.send_btn.configure(text="⏹ Stop", bg=COL["danger"],
-                                    activebackground=COL["stop_hover"],
-                                    command=self.stop_generation)
-            self.speed_label.configure(text="⚡ …")
-            self._refresh_revert_button()
-        except Exception:
-            pass
-        self._run_chat_id = chat_id
-        self._run_project = self._project_of_chat(chat_id)
-        self._run_temperature = chat_temperature(chat)
+        turn = self._turn_start(chat_id, chat)
         self._set_status("\U0001F916 Your team has news - the assistant is reading it")
-        threading.Thread(target=self._chat_worker, args=(chat_id, list(chat["messages"])),
-                         daemon=True).start()
+        self._turn_run(turn, chat["messages"])
         return True
 
     def _agent_tick(self) -> None:
@@ -35408,7 +35587,7 @@ class DeskpilotApp:
         if aws and os.path.isdir(aws):
             return aws
         ws = str((self.settings or {}).get("file_workspace") or "").strip()
-        for cand in (ws, os.getcwd()):
+        for cand in (ws, start_folder(), os.getcwd()):
             if not cand:
                 continue
             try:
@@ -42131,8 +42310,8 @@ class DeskpilotApp:
 
     #  ── Elicitation: the server asks the USER a structured question ───────
 
-    def _mcp_elicit(self, server_name: str, params: dict) -> dict:
-        """Answer an elicitation/create request. CALLED ON THE READER THREAD.
+    def _mcp_elicit(self, server_name: str, params: dict, waiting) -> dict:
+        """Answer an elicitation/create request, on a thread of its own. `waiting`: see MCPClient._waiting.
 
         Returns an ElicitResult: {"action":"accept","content":{...}} | {"action":
         "decline"} | {"action":"cancel"}.
@@ -42141,16 +42320,12 @@ class DeskpilotApp:
         The wait is sliced and abort-aware for exactly the reason _ask_permission_modal
         documents: Stop or app-close while the request sits in the queue must not leave
         the reader parked behind a dialog nobody will answer. A cancelled wait DECLINES
-        - the safe default is to refuse to invent an answer for the server.
-
-        ⚠️ While this blocks, the reader thread is not parsing further lines. That is
-        acceptable: the server is itself blocked waiting for this response, so there is
-        nothing else in flight to service."""
+        - the safe default is to refuse to invent an answer for the server."""
         res: Dict[str, Any] = {"action": "decline"}
         ev = threading.Event()
 
         def show():
-            if self._closed or self._abort_requested():
+            if self._closed or not waiting():
                 res["action"] = "decline"
                 ev.set()
                 return
@@ -42164,7 +42339,7 @@ class DeskpilotApp:
         self._post(show)
         self._await_user_begin()      # C12: an elicitation is a question, asked by a server
         try:
-            answered = _interruptible_wait(ev, 300, lambda: self._closed or self._abort_requested())
+            answered = _interruptible_wait(ev, 300, lambda: self._closed or not waiting())
         finally:
             self._await_user_end()
         if not answered:
@@ -42661,7 +42836,7 @@ class DeskpilotApp:
                                "Sampling verification in progress")
             return
         model = (self.settings.get("model_name") or "").strip()
-        if self._busy:
+        if self._turns.any():
             self._verify_report(
                 out_box,
                 [f"REFUSED: a chat turn is running. Verification waits for it to finish - "
@@ -42985,38 +43160,59 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def _acquire_instance_lock(data_dir: Path) -> bool:
-    """Take <data_dir>/.deskpilot.lock for this PID (stores str(os.getpid())).
+_INSTANCE_LOCKS: Dict[str, Any] = {}
 
-    Returns True when the lock is ours now: fresh, or a stale takeover (dead /
-    unreadable holder). A live foreign holder wins -> False; the caller must
-    then refuse to start a second instance on the same profile. A failed lock
-    write (unwritable dir) degrades to best-effort: warn and continue, since
-    saves would fail anyway in that case."""
+
+def _acquire_instance_lock(data_dir: Path) -> bool:
+    """One DeskPilot per profile. False: another one has it, and the caller must not start.
+
+    The system's lock on <LOCK_FILE_NAME>.held decides, also when two start in the same moment, and it ends with the
+    program, however that ends. The file with the process number is for versions before 1.5.0, which know only that.
+    A folder that cannot be written goes on without: saving would fail there anyway."""
     lock = data_dir / LOCK_FILE_NAME
+    if str(lock) in _INSTANCE_LOCKS:
+        return True
+    held = None
     try:
-        if lock.exists():
-            try:
-                pid = int(lock.read_text(encoding="utf-8").strip())
-            except (ValueError, OSError):
-                pid = 0
-            if pid != os.getpid() and _pid_alive(pid):
-                return False
-        lock.write_text(str(os.getpid()), encoding="utf-8")
-        return True
+        held = open(data_dir / (LOCK_FILE_NAME + ".held"), "a+b")
     except OSError as e:
-        print(f"[{APP_NAME}] Could not write instance lock {lock}: {e} (continuing without the guard)")
-        return True
+        print(f"[{APP_NAME}] Could not open the instance lock for {lock}: {e} (going by the process number only)")
+    try:
+        if held:
+            temp_files.hold(held)
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            held.close()
+            return False
+    try:
+        pid = int(lock.read_text(encoding="utf-8").strip())
+    except (ValueError, OSError):
+        pid = 0
+    if pid != os.getpid() and _pid_alive(pid):
+        if held:
+            held.close()
+        return False
+    try:
+        lock.write_text(str(os.getpid()), encoding="utf-8")
+    except OSError as e:
+        print(f"[{APP_NAME}] Could not write instance lock {lock}: {e}")
+    _INSTANCE_LOCKS[str(lock)] = held
+    return True
 
 
 def _release_instance_lock(data_dir: Path) -> None:
     """Delete the lock file if it still holds OUR PID (never another instance's)."""
+    lock = data_dir / LOCK_FILE_NAME
+    if str(lock) not in _INSTANCE_LOCKS:
+        return
     try:
-        lock = data_dir / LOCK_FILE_NAME
         if lock.exists() and lock.read_text(encoding="utf-8").strip() == str(os.getpid()):
             lock.unlink()
     except OSError:
         pass
+    held = _INSTANCE_LOCKS.pop(str(lock))
+    if held:
+        held.close()
 
 
 def _setup_multi_profile(data_dir: Path) -> None:
@@ -43202,6 +43398,7 @@ def main() -> int:
         return 1
     else:
         atexit.register(_release_instance_lock, data_dir)   # safety net; on_close() releases first
+    use_project_folder(data_dir)
     _migrate_legacy_files()
     if not _check_data_dir_writable():
         try:

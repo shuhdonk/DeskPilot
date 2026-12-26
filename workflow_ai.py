@@ -108,8 +108,9 @@ def confirm(w,d,labels,*,saving=False,manual=False):
         access={"Developer":"Private edits","Test":"Project command"}.get(role,"Read only")
         rows.append(dict(number=n,role=role,access=access,model=labels[n-1],
                          instructions=step.get("instructions",""),after=step.get("after",[])))
+    stop=w._stop_event                                          # asked from other threads too
     def cancelled():
-        return w._closed or w.current_chat_id!=cid or (not manual and w._stop_event.is_set())
+        return w._closed or w.current_chat_id!=cid or (not manual and stop.is_set())
     if cancelled():
         return None
     if not manual:

@@ -1,0 +1,2 @@
+# The Linux installer is run by sh, which needs Unix line ends.
+*.sh text eol=lf
