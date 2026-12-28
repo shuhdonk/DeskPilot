@@ -177,10 +177,10 @@
   if(tab==='Files'){explore();return}
   if(tab==='Memory'){editMemory(box);return}
   if(tab==='Profile'){
-   const names=[...new Set(['Use current model',...(models.profiles||[]).map(m=>m.name),...(models.models||[]).map(m=>'Model · '+m),...(p.model?[p.model]:[])])];
+   const names=modelNames();
    box.innerHTML=folderField(p.folder,'Project folder')+'<div class="pair">'+input('language','Language',p.language)+input('framework','Framework',p.framework)+
-    '<label>Preferred model or connection<select data-field="model">'+options(names,p.model)+'</select></label><label>Status<select data-field="status">'+options(['Active','Paused','Complete'],p.status)+'</select></label></div>'+
-    area('development','Development settings and conventions',p.development,4,2000)+'<p>These settings guide linked chats. Apply a saved model connection from Overview. The global File Workspace stays unchanged.</p>';
+    '<label>Model for new chats<select data-field="model">'+options(names,p.model)+'</select></label><label>Status<select data-field="status">'+options(['Active','Paused','Complete'],p.status)+'</select></label></div>'+
+    area('development','Development settings and conventions',p.development,4,2000)+'<p>These settings guide linked chats. A chat keeps its own model, and you can change it at the top of the window. The global File Workspace stays unchanged.</p>';
    pick()
   }
   if(tab==='Instructions')box.innerHTML='<p>Added to linked conversations on the next turn, except in Studio pure mode.</p>'+area('instructions','Project instructions',p.instructions,13,8000);
@@ -344,15 +344,19 @@
   q('#snapFilter').oninput=q('#snapKind').onchange=timeline;timeline()
  }
 
+ // "Use current model" is how a project without a model of its own has always been saved.
+ function modelNames(){
+  return [...new Set(['Use current model',...(models.profiles||[]).map(m=>m.name),...(models.models||[]).map(m=>'Model · '+m),...(p.model?[p.model]:[])])]
+ }
  async function overview(box){
   const open=p.tasks.filter(t=>t.state!=='Done'),linked=S.chats.find(x=>x.id===S.current)?.project===p.name;
   box.innerHTML=row(button(linked?'Linked to current chat':'Link current chat','primary')+button('New chat here','newHere')+
-    (p.model&&p.model!=='Use current model'?button('Apply '+p.model,'applyModel'):'')+'<small>'+esc([p.language,p.framework].filter(Boolean).join(' · '))+'</small>')+
+    '<label class="startModel">New chats start with <select id="startModel">'+options(modelNames(),p.model||'Use current model')+'</select></label><small>'+esc([p.language,p.framework].filter(Boolean).join(' · '))+'</small>')+
     '<div class="cards"><button><small>Status</small><strong>'+esc(p.status||'Active')+'</strong></button><button><small>Open tasks</small><strong>'+open.length+' / '+p.tasks.length+'</strong></button><button><small>Files</small><strong id="fileCount">…</strong></button></div>'+
     '<h3>Up next</h3>'+open.slice(0,4).map(t=>'<p>'+esc(t.title)+' · '+esc(t.state)+'</p>').join('')+
     (!open.length?'<p>No open tasks</p>':'')+'<h3>Recently modified</h3><div id="recentFiles"></div>';
   q('.primary').disabled=linked||!S.current||S.busy;
-  q('.newHere').disabled=!!S.busy;
+  if(S.busy&&!linked)q('.primary').title='The open chat is working. You can link it when it has finished.';
   async function link(fresh){
    if(working)return;
    if(!fresh&&S.project&&S.project!==p.name&&!confirm('Move the current chat from '+S.project+' to '+p.name+'?'))return;
@@ -370,10 +374,11 @@
   }
   q('.primary').onclick=()=>link(false);
   q('.newHere').onclick=()=>link(true);
-  if(q('.applyModel'))q('.applyModel').onclick=async()=>{
-    const direct=p.model.startsWith('Model · ');
-    const r=await call('choose_model',direct?'model':'profile',direct?p.model.slice(8):p.model,models.server);
-    if(r&&!r.error){models=await call('model_menu');note('Connection applied across DeskPilot.')}else note(r?.error||'Connection unavailable',true)
+  q('#startModel').options[0].text='The default model';
+  q('#startModel').onchange=async e=>{
+    const r=await apiHub('save',{...p,model:e.target.value});if(!r)return;
+    projects=[r.profile,...projects.filter(x=>x.name!==r.profile.name)];
+    show(r.profile);note('New chats in '+r.profile.name+' start with '+(r.profile.model==='Use current model'?'the default model':r.profile.model)+'. Open chats keep theirs.')
   };
   all('.cards button').forEach((b,i)=>b.onclick=()=>show(p,['Profile','Tasks','Files'][i]));
   const r=await apiHub('analyze',p);if(!r||!box.isConnected)return;

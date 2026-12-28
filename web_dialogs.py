@@ -34,6 +34,28 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 
+def desktop_file_window(env, platform, qt=None) -> None:
+    """Before the window opens. Linux: choose files in the desktop's own window, with its places and network shares, and not
+    in Qt's plain one. The desktop offers it as a "portal". Without one Qt would act as if the user had pressed Cancel, so
+    it is only used when all of it is installed. A theme that the user has set stays."""
+    from pathlib import Path
+    if platform != "linux" or env.get("QT_QPA_PLATFORMTHEME"):
+        return
+    try:
+        if qt is None:
+            from importlib.util import find_spec
+            qt = Path(next(iter(find_spec("PyQt6").submodule_search_locations)))
+        places = [Path(d) for d in [env.get("XDG_DATA_HOME") or Path.home() / ".local/share",
+                                    *(env.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(os.pathsep)] if str(d)]
+        if (any(qt.glob("Qt*/plugins/platformthemes/libqxdgdesktopportal.so"))
+                and any((d / "dbus-1/services/org.freedesktop.portal.Desktop.service").is_file() for d in places)
+                and any("portal.FileChooser" in f.read_text("utf-8", "replace") for d in places
+                        for f in (d / "xdg-desktop-portal/portals").glob("*.portal"))):
+            env["QT_QPA_PLATFORMTHEME"] = "xdgdesktopportal"
+    except Exception:
+        pass                                    # the plain window works too
+
+
 class EditClipboard:
     """Clipboard operations shared by DeskPilot's secondary editor windows."""
 
@@ -44,9 +66,12 @@ class EditClipboard:
         return {"text": _win_clipboard_get() or ""}
 
 
+SHARED_UI = ("edit_menu.js", "select_menu.js")
+
+
 def with_edit_menu(html: str) -> str:
-    """Load the same menu as the main shell, without composer-specific features."""
-    script = (Path(__file__).resolve().parent / "ui" / "edit_menu.js").read_text("utf8")
+    """Load what every window has: the right-click menu, without composer-specific features, and the lists of choices."""
+    script = "\n".join((Path(__file__).resolve().parent / "ui" / name).read_text("utf8") for name in SHARED_UI)
     prefix = """<script>(() => {
       const api = () => window.pywebview?.api;
       const toast = message => {
@@ -393,9 +418,9 @@ class DialogRouter:
     def answer(self, key: str, value: Any) -> None:
         with self._lock:
             ev = self._pending.get(str(key))
-        self._answers[str(key)] = value
-        if ev is not None:
-            ev.set()
+            if ev is not None:                   # else nobody waits for it any more
+                self._answers[str(key)] = value
+                ev.set()
 
     # ── blocking ──────────────────────────────────────────────────────────
     def _ask(self, kind: str, title: str, message: str,
@@ -442,8 +467,7 @@ class DialogRouter:
             self._pending.pop(key, None)
             val = self._answers.pop(key, None)
         if not got:
-            if kind == "workflow":
-                self._push("dismissWorkflow", {"key": key})
+            self._push("dismiss", {"key": key})
             # Nobody answered (timeout, cancel, or the indefinite wait was cut short by Stop).
             # `default` is the caller's safe answer, and for a permission prompt the caller passes
             # False - never grant on a timeout.
@@ -467,7 +491,7 @@ class DialogRouter:
         s = str(v).strip().lower() if v is not None else ""
         return s or None
 
-    def askquestion(self, question: str, options=None, **k: Any) -> Optional[str]:
+    def askquestion(self, question: str, options=None, timeout: Optional[float] = None, **k: Any) -> Optional[str]:
         """A question with optional option buttons. Returns the answer text, or None.
 
         Reuses the same sliced wait as every other dialog, so Stop releases the worker before the
@@ -477,12 +501,12 @@ class DialogRouter:
         opts = [str(o) for o in (options or []) if str(o).strip()]
         # A title is passed rather than "": the page falls back to "Confirm" for an empty one,
         # which is the wrong framing for a question and would read like a yes/no prompt.
-        # timeout=None: a question waits until it is answered, dismissed, Stop pressed or the
+        # timeout=None, unless the user is known to be away (Keep going): a question waits until it is answered, dismissed, Stop pressed or the
         # window closed. Permission prompts deliberately KEEP the 300 s default - they fail closed
         # (default=False / None), and a gate that grants nothing on timeout is the safe direction
         # to leave a security prompt, so changing it is the owner's call, not an incidental one.
         v = self._ask("question", "DeskPilot is asking", question, default=None, cancel=cancel,
-                      timeout=None,
+                      timeout=timeout,
                       extra={"options": opts})
         s = str(v).strip() if v is not None else ""
         return s or None

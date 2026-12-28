@@ -84,6 +84,9 @@ class Watch:
     def alive(self, doing, chars):
         """A sign of life: "waiting", "thinking", "writing" or "tool <name>", and how much has arrived."""
 
+    def reading(self, end):
+        """`end(size)` gives the end of what the model is writing now, whenever somebody wants to see it."""
+
     def served(self, model, provider):
         """Who answers."""
 
@@ -430,10 +433,31 @@ class _Part:
     circling = False                            # its text or its thinking goes round in circles
 
     def __init__(self):
-        self.text = self.thinking = self.finish = self.model = self.provider = self.loop = ""
+        self.text = self.thinking = self.finish = self.model = self.provider = self.loop = self.doing = ""
         self.slots, self.drafts, self.thoughts, self.chars = {}, {}, {}, 0
         self.pieces, self.silent, self.read, self.unknown, self.circles = 0, 0.0, None, set(), loops.Circles()
         self.usage = self.prefill = self.first = self.last = None
+
+    def overdue(self, quiet):
+        """Has it brought nothing readable for more than `quiet` seconds since its first sign? Before that, the server may still
+        be reading the request."""
+        if self.read is None:
+            return False
+        now = time.monotonic() - self.read
+        self.silent = max(self.silent, now)
+        return bool(quiet) and now > quiet
+
+    def end(self, size=3000):
+        """The end of what it is writing now: its thinking, its text, or the file or command in its tool request."""
+        if not self.doing.startswith("tool"):
+            return (self.thinking if self.doing == "thinking" else self.text)[-size:]
+        now = list((self.drafts or self.slots).values())[-1:]
+        raw = (now[0] if self.drafts else now[0]["arguments"])[-2*size:] if now else ""
+        # It is JSON that is not finished. Only its escapes are in the way of reading it.
+        raw = re.sub(r"\\(?:u[0-9a-fA-F]{0,3})?$", "", raw)
+        text = re.sub(r"\\(u[0-9a-fA-F]{4}|.)", lambda m: chr(int(m[1][1:], 16)) if len(m[1]) == 5
+                      else {"n": "\n", "t": "\t", "r": "", "b": "", "f": ""}.get(m[1], m[1]), raw, flags=re.S)
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")[-size:]
 
     def calls(self):
         slots = self.slots or {i: dict(id="", name=self.loop, arguments=text) for i, text in self.drafts.items()}
@@ -509,8 +533,10 @@ class Line:
 class _Stream:
     """Reads a reply on a thread of its own, so that the caller can stop waiting for it at any moment."""
 
-    def __init__(self, client, request, stop):
-        self.stop, self.stopped = stop, False
+    def __init__(self, client, request, stop, overdue=lambda: False):
+        """`overdue()`: has it been too long since anything readable came? Asked while nothing comes. A server that only says
+        that it is still there keeps the connection from timing out."""
+        self.stop, self.stopped, self.overdue = stop, False, overdue
         self._items, self._over = queue.Queue(maxsize=64), threading.Event()
         self._line, self._response, self._lock = Line(client), None, threading.Lock()
         threading.Thread(target=self._read, args=(self._line.client, request), name="DeskPilot-response", daemon=True).start()
@@ -578,9 +604,12 @@ class _Stream:
             try:
                 kind, value = self._items.get(timeout=POLL_S)
             except queue.Empty:
-                last = getattr(self._response, "last_progress", None) if isinstance(self._response, plan._Stream) else None
-                if last is not None and time.monotonic() - last >= PLAN_IDLE_SECONDS:
-                    raise plan.StreamInterrupted("ChatGPT sent nothing for %g minutes. Nothing was run." % (PLAN_IDLE_SECONDS / 60))
+                if isinstance(self._response, plan._Stream):
+                    last = getattr(self._response, "last_progress", None)
+                    if last is not None and time.monotonic() - last >= PLAN_IDLE_SECONDS:
+                        raise plan.StreamInterrupted("ChatGPT sent nothing for %g minutes. Nothing was run." % (PLAN_IDLE_SECONDS / 60))
+                elif self.overdue():
+                    raise Unreadable("nothing readable")
                 continue
             if self.stop():
                 break                           # what comes with or after Stop does not count
@@ -609,7 +638,7 @@ def _receive(stream, part, watch, quiet=0):
 
     def mark(kind, chars):
         nonlocal doing
-        doing = kind
+        doing = part.doing = kind
         part.chars += chars
         if chars or part.read is None:
             part.read = time.monotonic()
@@ -617,8 +646,7 @@ def _receive(stream, part, watch, quiet=0):
         part.first = part.first or part.last
     for chunk in stream:
         part.pieces += 1
-        if part.read is not None:
-            part.silent = max(part.silent, time.monotonic() - part.read)
+        part.overdue(0)                              # how long this one took
         timing = getattr(chunk, "timings", None)
         timing = timing if isinstance(timing, dict) else getattr(timing, "__dict__", {})
         part.prefill = timing.get("prompt_per_second") or part.prefill
@@ -666,7 +694,7 @@ def _receive(stream, part, watch, quiet=0):
         watch.alive(doing, part.chars)
         if part.loop or part.circling:
             break
-        if quiet and part.read is not None and time.monotonic() - part.read > quiet:
+        if part.overdue(quiet):
             raise Unreadable("nothing readable")
 
 
@@ -798,8 +826,10 @@ def call(client, request, *, who, stop, watch=None, quiet=600, refused=None, fix
         reply.sent, reply.started = sent, time.time()
         reply.tries += 1
         watch.opened(sent)
+        watch.reading(part.end)
         watch.alive("waiting", 0)
-        stream = _Stream(asker, sent, stop)
+        # A connection on which nothing at all comes times out by itself, with a reason of its own. That goes first.
+        stream = _Stream(asker, sent, stop, lambda: part.overdue(quiet and quiet + 1))
         try:
             _receive(stream, part, watch, quiet)
         except Exception as exc:

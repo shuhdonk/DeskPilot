@@ -46,6 +46,7 @@ import deskpilot as app                      # noqa: E402
 import cache_probe
 import one_window
 import temp_files
+import connection
 import turns
 from transcript_buffer import TranscriptBuffer   # noqa: E402
 from transcript_html import HtmlRenderer     # noqa: E402
@@ -86,6 +87,10 @@ _LABELS = ("ctx_top_label", "temp_top_label", "top_model_label",
            "chat_search_results")
 _BUTTONS = ("send_btn", "revert_btn", "tts_btn", "mic_btn")
 _CHECKS = ("prompt_check", "studio_check")
+
+
+# What a step usually needs. Keep going says which of these cannot run while the user is away.
+KEEP_TOOLS = ("write_local_file", "edit_local_file", "run_shell", "run_background", "todo_write", "memory_note")
 
 
 class WebApp(app.DeskpilotApp):
@@ -332,6 +337,15 @@ class WebApp(app.DeskpilotApp):
                            '<div class="body">' + escape(label) + '</div></div>')
         return "".join(bubbles)
 
+    def _group_order(self) -> list:
+        """The projects in the chat list, as the user dragged them. One that was never dragged past comes first, like a new chat."""
+        chats, pins = self.chats["chats"], (self.settings.get("desktop_appearance") or {}).get("pins") or []
+        ids = sorted((c for c in self.chats["order"] if c in chats), key=lambda c: c not in pins)
+        here = dict.fromkeys(p for p in (chats[c].get("project") for c in ids) if p)
+        own = self.settings.get("chat_group_order")
+        own = [p for p in dict.fromkeys(p for p in own if isinstance(p, str)) if p in here] if isinstance(own, list) else []
+        return [p for p in here if p not in own] + own
+
     def _push_view(self) -> None:
         if self._win is None:
             return
@@ -500,12 +514,13 @@ class WebApp(app.DeskpilotApp):
                             if isinstance(m, dict) and m.get("role") in ("user", "assistant")
                             and (m.get("content") or "") != ""),
                 "running": self._turns.working(cid),
+                "model": self._chat_connection(cid).get("model_name") or "",
                 "pending": self._turns.working(cid) and self._turns.of(cid)._await_user > 0,
                 "finished": cid in self._turns_unseen, "unread_reply": cid in unread_chats,
             })
         cur = self.current_chat_id
         chat = self.chats["chats"].get(cur) if cur else None
-        chat = chat or {}
+        chat, conn = chat or {}, self._conn_on_screen()
         total = self._ctx_total or 0
         used = self._ctx_used or 0
         # A chat-open sets _ctx_used = 0 - a fresh view has no usage yet - exactly as
@@ -535,12 +550,13 @@ class WebApp(app.DeskpilotApp):
             "busy": bool(self._busy),
             "title": chat.get("title") or "New Chat",
             "project": chat.get("project") or "",
-            "model": self.settings.get("model_name", ""),
+            "model": conn.get("model_name") or "", "model_gone": connection.missing(conn),
+            "model_own": bool(connection.choice(chat if cur else {"model": getattr(self, "_pending_model", None)})),
             # Which upstream provider answered the last turn (OpenRouter only). A router
             # maps one model id to many upstreams with different quantization and price,
             # so this is the only honest answer to "what am I actually running on".
             "served_by": getattr(self, "_served_by", "") or "",
-            "server": self.settings.get("server_url", ""),
+            "server": conn.get("server_url") or "",
             # Both selectors must show a value the <select> actually contains. Reading
             # the raw chat field left them BLANK for every chat written by the Tk app or
             # predating those keys ("Default"/""/absent are not options in either list).
@@ -566,7 +582,8 @@ class WebApp(app.DeskpilotApp):
                       if busy and cur and not getattr(self, "_compacting", None)
                       else app.saved_speed_readout(chat, self.settings)),
             "status": str(self.status_label.opts.get("text", "")),
-            "stopped": self._chat_stopped(self.current_chat_id or ""),
+            # After Pause the turn may finish. It is not being stopped then.
+            "stopped": self._chat_stopped(cur or "") and (not self._turns.working(cur) or self._turns.of(cur)._stop_event.is_set()),
             "recovery": [c.get("id") for c in self._recovery.cards] if hasattr(self, "_recovery") else [],
             "live": [dict(r.now) for r in list(self.__dict__.get("_at_work", ()))],
             "perm": self.settings.get("tool_permissions", "ask"),
@@ -593,7 +610,8 @@ class WebApp(app.DeskpilotApp):
             # v1.2.173: the SAME reading the restore uses, so the box can never say "off"
             # while the tools are on (a non-dict snapshot used to read as checked)
             "tools_off": bool(self._tools_off_snapshot()),
-            "reviews_off": app.reviews_off(self.settings),
+            "reviews_off": self._reviews_off(self.current_chat_id),
+            "keep": self._keep_view(self.current_chat_id),
             # v1.2.145: the strip folded down to its "Tools" heading (persisted)
             "tools_collapsed": bool(self.settings.get("tools_strip_collapsed")),
             # Sidebar visibility, from the app's own flag - see _set_sidebar_visible.
@@ -606,10 +624,13 @@ class WebApp(app.DeskpilotApp):
         # The inspector panel, from the same persisted-settings path as the width above.
         "inspector_left": bool(self.settings.get("inspector_left")),
         "wide_inspector": bool(self.settings.get("wide_inspector")),
+        "reply_at": _reply_at(self.settings),
+        "minimal_times": _minimal_times(self.settings),
         "panel_open": bool(self.settings.get("panel_open", False)),
         "panel_width": _clamp_panel_w(self.settings.get("panel_width")),
         "panel_tab": _clamp_panel_tab(self.settings.get("panel_tab")),
         "chats_grouped": bool(self.settings.get("chats_grouped", False)),
+        "group_order": self._group_order(),
         "panel_files": self._panel_files(chat),
         # C14: the command log. Previews only, capped, no output bodies - this dict is rebuilt
         # whenever chrome is dirty, including mid-stream.
@@ -705,6 +726,24 @@ class WebApp(app.DeskpilotApp):
         for name, (server, raw) in list((getattr(self, "_mcp_tool_map", {}) or {}).items()):
             sections.setdefault("MCP / " + server, []).append(row(name, raw))
         return sections
+
+    def _keep_form(self, cid) -> dict:
+        """What the window of Keep going starts with. The notes are what the user should know before going away."""
+        names, notes = dict(app.TOOLS), []
+        states = [(names.get(n, n), self._tool_state(n)) for n in KEEP_TOOLS]
+        for state, words in (("ask", "These tools ask first, so they won't run while you're away: %s. Set them to Always if it should use them."),
+                             ("off", "These tools are off: %s. Turn them on if it should use them.")):
+            found = [name for name, s in states if s == state]
+            if found:
+                notes.append(words % ", ".join(found))
+        if self._reviews_off(cid):
+            notes.append("Reviews are off in this chat, so it goes from step to step without a review.")
+        conn = self._conn_on_screen()
+        if not app.plan.is_plan(conn.get("server_url")) and not app.is_local_endpoint(conn.get("server_url")):
+            notes.append("This connection may charge for every request. Only the time limit holds back the costs.")
+        if self._awake.problem():
+            notes.append(self._awake.problem())
+        return dict(hours=_keep_hours(self.settings.get("keep_hours")), notes=notes)
 
     def _tool_chip_list(self) -> List[dict]:
         """One row per chip: name, display label, effective state, tip.
@@ -913,6 +952,13 @@ class WebApp(app.DeskpilotApp):
             # makes the grey true rather than decorative.
             if app.plan_tool_blocked(self._plan_chat_view(), name):
                 return "off"
+        except Exception:
+            pass
+        return self._tool_state(name)
+
+    def _tool_state(self, name: str) -> str:
+        """The same without plan mode."""
+        try:
             if app.studio_tool_withheld(self._studio_chat_view(), name,
                                         self.settings.get("studio_tools_off", True)):
                 return "off"
@@ -979,7 +1025,7 @@ class WebApp(app.DeskpilotApp):
         # trusted.
         self._await_user_begin()      # C12: THIS is the override the web build actually calls
         try:
-            with self._one_question(_cancelled) as mine:
+            with self._one_question(_cancelled, self._patience(self._run_chat_id)) as mine:
                 v = mine and self._dialogs.askpermission(
                     "%s wants to run the tool: %s" % (_who, name), preview,
                     _cancel=_cancelled)
@@ -1005,11 +1051,19 @@ class WebApp(app.DeskpilotApp):
             return ""
         return "The chat \u201c%s\u201d" % ((self.chats["chats"].get(self._run_chat_id) or {}).get("title") or "Untitled")
 
+    def _patience(self, *chats):
+        """How long a question of these chats waits for the user, or None: with Keep going they are away. A chat that such a run has
+        just left counts too, because the run waits for its turn."""
+        away = {c for on in list(self._keeping) for c in (on, (self._keep_run(on) or {}).get("after"))}
+        return app.keep.ANSWER_S if away.intersection(chats) else None
+
     @contextmanager
-    def _one_question(self, cancelled):
-        """Several chats can have a question. The page shows one at a time, so the others wait. False: stopped meanwhile."""
+    def _one_question(self, cancelled, most=None):
+        """Several chats can have a question. The page shows one at a time, so the others wait, `most` seconds. False: stopped
+        meanwhile, or too long."""
+        until = most and time.monotonic() + most
         while not self._question_lock.acquire(timeout=.1):
-            if cancelled():
+            if cancelled() or until and time.monotonic() > until:
                 yield False
                 return
         try:
@@ -1030,10 +1084,11 @@ class WebApp(app.DeskpilotApp):
         stopped = lambda stop=self._stop_event: bool(self._closed or stop.is_set())     # polled from another thread
         self._await_user_begin()      # C12: the web path, not the Tk one
         try:
-            who = self._asking_chat()
-            with self._one_question(stopped) as mine:
+            who, most = self._asking_chat(), self._patience(self._run_chat_id)
+            with self._one_question(stopped, most) as mine:
                 v = mine and self._dialogs.askquestion(
-                    (who + " asks:\n" if who else "") + str(question or ""), list(options or []), _cancel=stopped)
+                    (who + " asks:\n" if who else "") + str(question or ""), list(options or []), _cancel=stopped,
+                    timeout=most)
         finally:
             self._await_user_end()
         s = str(v).strip() if v else ""
@@ -1084,7 +1139,7 @@ class WebApp(app.DeskpilotApp):
         for i, t in enumerate(for_):
             turns.within(t, self._await_user_begin, i == 0)      # C12: an elicitation is a question, asked by a server
         try:
-            with self._one_question(stopped) as mine:
+            with self._one_question(stopped, self._patience(*(t._run_chat_id for t in for_))) as mine:
                 text = mine and self._dialogs.askstring(
                     "MCP server %s is asking%s:" % (server_name, "".join((" or " if i else " for ") + c[0].lower() + c[1:] for i, c in enumerate(chats) if c)),
                     "\n".join(lines) + "\n\nAnswer as: key=value, key=value", _cancel=stopped)
@@ -1321,6 +1376,29 @@ class WebApp(app.DeskpilotApp):
 
 
 # ── the JS bridge ──────────────────────────────────────────────────────────
+def _keep_hours(asked):
+    """How long Keep going works. There is always a limit."""
+    try:
+        hours = min(abs(float(asked)), app.keep.MOST)
+    except (TypeError, ValueError):
+        hours = 0
+    return app.keep.HOURS if not hours > 0 else hours if hours % 1 else int(hours)
+
+
+def _minimal_times(settings: dict) -> bool:
+    """Whether Minimalist mode shows the time stamps."""
+    return bool(settings.get("minimal_times", True))
+
+
+def _reply_at(settings: dict) -> Optional[list]:
+    """Where the user put the "Reply ready" message: [left, top]. None for its own place."""
+    try:
+        x, y = settings.get("reply_alert_at")
+        return [max(0, min(20000, int(v))) for v in (x, y)]
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _safe_int(val: Any, default: int) -> int:
     """Settings are hand-editable JSON: a string, None or float must not raise in chrome."""
     try:
@@ -1389,15 +1467,17 @@ def _persist_setting(w, key: str, value: Any) -> bool:
     """Write one settings key through the REAL save path, skipping an unchanged write.
 
     Same shape as set_sidebar_width / set_composer_height: compare first so a no-op drag never
-    touches the store, and swallow a failed save rather than letting it eat the interaction.
+    touches the store. A failed save does not eat the interaction, but the user is told.
     """
     if w.settings.get(key) == value:
         return False
     w.settings[key] = value
     try:
-        app.save_settings(w.settings)
+        saved = app.save_settings(w.settings)
     except Exception:
-        pass
+        saved = False
+    if saved is False:
+        w._set_status("\u26a0 This change could not be saved. It lasts until you close DeskPilot.")
     return True
 
 
@@ -1490,31 +1570,43 @@ class Api:
         r = self._call(go)
         return self._state_or(r)
 
-    def set_chat_order(self, ids: list) -> dict:
-        """Commit the sidebar order after a drag. The page reorders DOM nodes during the
-        gesture and sends the final sequence once - one round trip per drag, not per pixel.
+    def place_group(self, name: str, neighbour: str, after: bool = False) -> dict:
+        """The end of a drag: this project's group now stands directly before or after that one. The chats keep their places."""
+        def go():
+            order = self.w._group_order()
+            if name == neighbour or name not in order or neighbour not in order:
+                return
+            order.remove(name)
+            order.insert(order.index(neighbour) + bool(after), name)
+            own = self.w.settings.get("chat_group_order")
+            before = ""
+            for p in own if isinstance(own, list) else []:       # one without chats now keeps its place, for when it has some again
+                if isinstance(p, str) and p not in order:
+                    order.insert(order.index(before) + 1 if before else 0, p)
+                before = p if p in order else before
+            _persist_setting(self.w, "chat_group_order", order)
+            self.w._chrome_dirty = True
+        return self._state_or(self._call(go))
 
-        Refuses anything that is not an exact permutation of the current order. That is the
-        whole safety story: a JS bug (or a chat created/removed mid-drag) can then never
-        lose, duplicate or invent an id; it just gets refused and the returned state puts
-        the list back to what the store actually holds.
-        """
-        wanted = [str(i) for i in (ids or [])]
-
+    def place_chat(self, cid: str, neighbour: str, after: bool = False) -> dict:
+        """The end of a drag: this chat now stands directly before or after that one. Only the moved chat changes its place, so
+        it does not matter what else the list shows or hides, and nothing can get lost or appear twice."""
         def go():
             order = self.w.chats["order"]
-            if sorted(wanted) != sorted(str(c) for c in order):
-                return False
-            if list(order) == wanted:
-                return False                              # nothing moved - do not touch disk
-            order[:] = wanted
-            app.save_chats(self.w.chats)
-            self.w._refresh_chat_list()
-            self.w._set_status("\U0001F4AC Chat order updated")   # same note as the Tk build
-            return True
+            if cid == neighbour or cid not in order or neighbour not in order:
+                return
+            new = [c for c in order if c != cid]
+            new.insert(new.index(neighbour) + bool(after), cid)
+            if new != order:
+                order[:] = new
+                app.save_chats(self.w.chats)
+                self.w._refresh_chat_list()
+                self.w._set_status("\U0001F4AC Chat order updated")   # same note as the Tk build
 
-        moved = self._call(go)
-        return {"ok": bool(moved), **self._state()}
+        return self._state_or(self._call(go))
+
+    def writing_now(self, cid: str) -> dict:
+        return {"text": self.w.writing_now(cid)}
 
     def __init__(self, w: WebApp):
         self.w = w
@@ -1770,35 +1862,27 @@ class Api:
             s = self.w.settings
             import model_lab
             starred = lambda c: self.w._lab.data["configs"].get(model_lab.identity(c), {}).get("favorite", False)
-            return {"stars": [n for n in getattr(self.w, "_listed_models", []) if starred(dict(s,model_name=n))],
+            return {"stars": [n for n in getattr(self.w, "_listed_models", []) if starred(dict(self.w._conn_on_screen(), model_name=n))],
                     "profiles": [{"name": p["name"], "model": p["model_name"], "star": starred(app.profile_apply(s,p["name"]))}
                                  for p in app._profiles(s)],
                     "models": getattr(self.w, "_listed_models", []),
+                    "default": connection.of_chat(s.stored(), None).get("model_name") or "",
                     "server": s.get("server_url", "")}
         return self._call(go)
 
     def choose_model(self, kind: str, value: str, server: str) -> dict:
         def go():
             w = self.w
-            if w._busy or w.settings.get("server_url", "") != server:
-                return {"ok": False, "error": "Wait for the turn to finish and reopen the model menu."}
-            if kind == "profile":
-                changes = app.profile_apply(w.settings, value)
-            elif kind == "model" and value in getattr(w, "_listed_models", []):
-                changes = {"model_name": value}
-            else:
-                changes = {}
-            if not changes or not changes.get("model_name"):
-                return {"ok": False, "error": "Select a configured model in Settings."}
-            if not app.save_settings(dict(w.settings, **changes)):
-                return {"ok": False, "error": "Could not save the new model."}
-            w.settings.update(changes)
-            w._invalidate_clients()
-            w._update_topbar_labels()
-            w.speed_label.configure(text="")
-            w._ctx_segments = {}
-            w._refresh_ctx_topbar()
-            w._chrome_dirty = True
+            if w.settings.get("server_url", "") != server:
+                return {"ok": False, "error": "Another chat was opened. Reopen the model menu."}
+            r = w.choose_model(kind, value)
+            return r if r.get("error") else None
+        return self._state_or(self._call(go))
+
+    def default_model(self) -> dict:
+        def go():
+            r = self.w.default_model()
+            return r if r.get("error") else None
         return self._state_or(self._call(go))
 
     def permission_level(self, section: str, name: str, level: str, cid: str) -> dict:
@@ -1905,7 +1989,6 @@ class Api:
                 self.w._replace_index = None
                 if not accepted:
                     self.w._attachments = staged
-                self.w._composer_nonempty = bool(text) and not accepted
                 self.w._chrome_dirty = True
         # Chrome is already dirty. A second synchronous state request would put
         # the acknowledgement behind a potentially expensive transcript paint.
@@ -2060,6 +2143,22 @@ class Api:
                 app.save_settings(self.w.settings)
             except Exception:
                 pass                           # a failed save must not eat the resize
+            return True
+
+        return self._ok_or(self._call(go))
+
+    def set_reply_alert(self, x: Any, y: Any) -> dict:
+        """Keep the place that the "Reply ready" message was dragged to. The page fits it into the window."""
+        place = _reply_at({"reply_alert_at": [x, y]})
+        if not place:
+            return {"ok": False}
+
+        def go():
+            self.w.settings["reply_alert_at"] = place
+            try:
+                app.save_settings(self.w.settings)
+            except Exception:
+                pass                           # it still stands there until the next start
             return True
 
         return self._ok_or(self._call(go))
@@ -2387,11 +2486,9 @@ class Api:
         r = self._call(lambda: self.w._set_agent_autowake(on))
         return r if isinstance(r, dict) else {"ok": False}
 
-    def composer_typing(self, nonempty: Any = True) -> dict:
-        """The page reports composer activity so auto-wake never starts a turn over the user's
-        typing (the web composer's text lives in the page until Send, not in input_text).
-        Plain attribute writes - no _call round trip on every keystroke batch."""
-        self.w._composer_nonempty = bool(nonempty)
+    def composer_typing(self) -> dict:
+        """The page reports typing, so auto-wake never starts a turn while the user types.
+        Plain attribute write - no _call round trip on every keystroke batch."""
         self.w._composer_t = time.time()
         return {"ok": True}
 
@@ -2651,8 +2748,49 @@ class Api:
         r = self._call(go)
         return self._state_or(r)
 
+    def keep_going(self, what: str, cid: str = "", hours=None) -> dict:
+        """The switch, the window and the line of Keep going."""
+        w, keep = self.w, app.keep
+
+        def go():
+            chat = w.chats["chats"].get(cid)
+            if cid and chat is None:
+                return {"error": "This chat is gone."}
+            if what == "form":
+                return w._keep_form(cid)
+            if what == "start":
+                project = (chat or {}).get("project") or (w._pending_project if chat is None else "")
+                if not project and not (chat or {}).get("messages"):
+                    return {"error": "Write in the chat first what should be done. Then turn Keep going on."}
+                if chat is None:
+                    w.new_chat()
+                    chat = w.current_chat()
+                if not chat["messages"] and chat.get("title") in (None, "", "New Chat"):
+                    chat["title"] = project                            # a name that no model replaces
+                    w._refresh_chat_list()
+                hours_ = _keep_hours(hours)
+                done = w._keep_start(cid or w.current_chat_id, hours_)
+                if done and w.settings.get("keep_hours") != hours_:
+                    w.settings["keep_hours"] = hours_
+                    app.save_settings(w.settings)
+            elif what == "more":
+                done = w._keep_more(cid)
+                if not done and (w._keep_run(cid) or {}).get("state") == "on":
+                    return {"error": "Keep going works for %d hours at most." % keep.MOST}
+            elif what == "go_on":
+                done = w._keep_go_on(cid)
+            elif what in ("pause", "off"):
+                done = w._keep_run(cid) is not None
+                if done:
+                    (w._keep_pause if what == "pause" else w._keep_off)(cid)
+            else:
+                done = False
+            return {} if done else {"error": "Keep going has changed in the meantime. Look at it again."}
+        r = self._call(go)
+        return r if isinstance(r, dict) and r else self._state_or(r)
+
     def toggle_reviews_off(self, checked: bool = True) -> dict:
-        """The 'Reviews off' checkbox."""
+        """The 'Reviews off' checkbox of the chat on screen."""
         r = self._call(lambda: self.w._set_reviews_off(bool(checked)))
         return self._state_or(r)
 
@@ -3286,6 +3424,8 @@ def main(argv: Optional[List[str]] = None) -> int:
               "Or run the Tk UI:  py -3 web_main.py --tk", file=sys.stderr)
         return 2
 
+    import web_dialogs
+    web_dialogs.desktop_file_window(os.environ, sys.platform)
     # Isolate BEFORE anything reads a path. --live opts out and runs on the real store.
     live = Path(app.resolve_data_dir())
     if "--live" in argv:

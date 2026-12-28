@@ -1078,6 +1078,14 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
   font-size:calc(var(--fs) * 12 / 13);
 }
 .tools-off-bar.hidden{display:none}
+.keep-bar{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:6px 10px;border:1px solid var(--border);
+  border-left:3px solid var(--accent);border-radius:8px;background:var(--surface);font-size:max(12px,.95em)}
+.keep-bar[hidden]{display:none}
+.keep-words{flex:1 1 auto;min-width:0;display:grid;line-height:1.45}
+.keep-words span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.keep-text{font-weight:550}
+.keep-more{color:var(--dim)}
+.keep-bar .p-btn{flex:none}
 .tools-off-bar span{flex:1 1 auto}
 
 /* ═══ modal ═══════════════════════════════════════════════════════════ */
@@ -1304,7 +1312,9 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
 /* Dragging. Tk swaps to cursor="fleur" for the whole drag; here the row itself goes
    translucent so the gap left behind shows where it will land, and the list keeps a
    grabbing cursor even after the pointer leaves the row (the listener is on window). */
+.cgroup.dragging{opacity:.55; box-shadow:inset 0 0 0 1px var(--accent); background:var(--surface3)}
 .chatrow.dragging{opacity:.45; box-shadow:inset 0 0 0 1px var(--accent); background:var(--surface3)}
+.chatlist.dragging{overflow-anchor:none}   /* or the view follows the rows that were just moved away */
 .chatlist.dragging,.chatlist.dragging *{cursor:grabbing !important; user-select:none}
 
 /* Phase 1 desktop shell */
@@ -1368,6 +1378,7 @@ button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);ou
 }
 .chatrow.multi{border-color:var(--accent)}
 .chatrow .cmeta .n{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:.95em}
+.chatrow .cmodel{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.95em}
 .chatrow .ctitle{padding-right:0;order:1;min-width:0}
 .chatrow .cmeta{margin:0 0 1px;min-height:23px;overflow:hidden}
 .chatrow .chat-acts{top:5px;pointer-events:none;transition:none}
@@ -1544,6 +1555,13 @@ body.slim #sash{display:none}
 #modelLab #labNote{padding:10px 18px;font-size:12px;background:var(--surface2);overflow-wrap:anywhere}
 @media(max-width:760px){#modelLab main{grid-template-columns:135px minmax(0,1fr)}#modelLab .pair,#modelLab .cards{grid-template-columns:minmax(0,1fr)}}
 .hub::backdrop{background:#04081199}
+#keepDialog{width:min(480px,96vw);height:fit-content;max-height:93vh}
+#keepDialog label{display:block;margin:10px 0 4px}
+#keepNotes{margin-top:14px}
+#keepNotes p{border-left:3px solid var(--accent);padding-left:9px}
+#keepSaid{color:var(--danger);min-height:1.3em}
+#keepDialog footer{display:flex;gap:9px;align-items:center;flex-wrap:wrap;padding:12px 18px;border-top:1px solid var(--border)}
+#keepDialog [hidden]{display:none}
 .hub[open]{display:flex;flex-direction:column}
 .hub header,.hub .hrow{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 .hub header{padding:14px 18px;border-bottom:1px solid var(--border);background:var(--surface)}
@@ -1608,8 +1626,8 @@ body.slim #sash{display:none}
 #productivityDesk .pdEmpty{padding:28px 16px;border:1px dashed var(--border);border-radius:12px;text-align:center;line-height:1.7}
 #pdQueue:not(:empty){color:var(--dim);font-weight:600}
 #replyAlert,#titleTip{position:fixed;z-index:1200;color:var(--text);background:var(--surface);border:1px solid var(--accent);box-shadow:0 5px 24px #0004;border-radius:10px;padding:10px 14px;overflow-wrap:anywhere}
-#replyAlert{right:18px;top:62px;display:flex;align-items:center;gap:10px;max-width:min(470px,90vw)}
-#replyAlert strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#replyAlert{display:flex;align-items:center;gap:10px;width:max-content;box-sizing:border-box;cursor:move;touch-action:none;user-select:none}
+#replyAlert strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #replyAlert button{flex:none}
 #replyAlert[hidden],#titleTip[hidden]{display:none}
 #titleTip{pointer-events:none;max-width:min(420px,80vw);font-size:13px;max-height:45vh;overflow:hidden}
@@ -1734,7 +1752,8 @@ html[data-theme="light"]{--token-green:#087843}
    actual composer, transcript, Inspector and chat controls mounted. */
 .mini-only{display:none}
 body.minimalist .mini-only{display:flex;align-items:center}
-body.minimalist :is(.topbar,.sash,#deskStatus,.turn-time,#advanced),
+body.minimalist.no-times .turn-time,
+body.minimalist :is(.topbar,.sash,#deskStatus,#advanced),
 body.minimalist:not(.mini-controls) :is(.controls,#permissions,.toolstrip,#edit){display:none!important}
 body.minimalist .shell>.main{order:1!important;max-width:none;margin:0;width:auto}
 body.minimalist .transcript{padding:22px max(40px,calc((100% - 960px)/2)) 14px}
@@ -1997,8 +2016,12 @@ body.minimalist .shell.mini-stack .chatlist{min-height:0;overflow:visible}
           <input type="checkbox" id="toolsOffBox"><span>Tools off</span>
         </label>
         <label class="toggle" id="reviewsOffWrap"
-               title="No review agents until you untick it. Stops reviews that are running. Your review settings are kept, and Agents > Review last changes still works">
+               title="No review agents in this chat until you untick it. Stops reviews that are running here. Other chats keep theirs, and Agents > Review last changes still works">
           <input type="checkbox" id="reviewsOffBox"><span>Reviews off</span>
+        </label>
+        <label class="toggle" id="keepWrap"
+               title="Work on this project by itself while you're away, until it is finished or your time is over">
+          <input type="checkbox" id="keepBox"><span>Keep going</span>
         </label>
         <div class="ctrl-spacer"></div>
         <button class="dtext" id="advanced" title="Thinking, temperature, Studio and prompt"></button>

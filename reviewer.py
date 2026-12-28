@@ -469,6 +469,12 @@ def leaves_gap(review):
     return review["state"] == "failed" or review["all_checked"] == "no"
 
 
+def small_points(reviews):
+    """Did all of them look at everything and report nothing but nits? What the reviewer ticked decides, not what it wrote."""
+    found = [f for r in reviews for f in r["findings"]]
+    return bool(found) and all(complete(r) for r in reviews) and all(f["severity"] == "nit" for f in found)
+
+
 def gate(review):
     """For the release gate: "complete" only if the reviewer is settled and left nothing for a person to look at."""
     if review["state"] == "failed":

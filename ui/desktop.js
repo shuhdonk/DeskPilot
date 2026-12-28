@@ -375,7 +375,8 @@ async function modelMenu(){
  if(deskAnchor!==b)return;
  const picks=[];
  let html='<input type="search" placeholder="Filter models and profiles" class="filter">';
- if(S.busy)html+='<p class="hint">Switch models when the current turn finishes.</p>';
+ if(S.busy)html+='<p class="hint">You can switch when this chat has finished its turn. Other chats are not affected.</p>';
+ else html+='<p class="hint">Changes this chat only.</p>';
  for(const [kind,label,items] of [['profile','Saved connections',data?.profiles||[]],['model','Current server',data?.models||[]]]){
   if(items.length)html+='<div class="hint">'+label+'</div>';
   const star=x=>kind==='profile'?!!x.star:!!data?.stars?.includes(x);
@@ -386,7 +387,11 @@ async function modelMenu(){
   }
  }
  if(String(data?.server||'').startsWith('https://chatgpt-plan.invalid/'))html+='<button class="dbtn" id="managePlanUsage" title="Check your actual usage and limits in ChatGPT">Manage usage ↗</button>';
+ if(S.model_own&&!S.busy)html+='<button class="dbtn" id="useDefault">Use the default · '+pEsc(data?.default||'none')+'</button>'+
+  (S.model_gone?'':' <button class="dbtn" id="makeDefault" title="For new chats, and for chats without a model of their own">Make this the default</button>');
  deskMenu(b,'Select model',html+'<button class="dbtn option" id="manageModels">Manage connections in Settings</button>',true);
+ if($('useDefault'))$('useDefault').onclick=()=>{deskClose();call('choose_model','default','',data.server)};
+ if($('makeDefault'))$('makeDefault').onclick=async()=>{deskClose();const r=await call('default_model');if(r&&!r.error)toast('New chats now start with '+S.model+'.')};
  const planUsage=menuBox.querySelector('#managePlanUsage');
  if(planUsage)planUsage.onclick=()=>call('open_url','https://chatgpt.com/settings/usage');
  const btns=[...menuBox.querySelectorAll('.option:not(#manageModels)')];
@@ -535,7 +540,7 @@ function deskStatus(){
  conn.classList.toggle('bad',/failed|error|unavailable/i.test(status));
  $('endpoint').textContent=status;
  const planOn=String(S.server||'').startsWith('https://chatgpt-plan.invalid/');
- $('modelName').textContent=(planOn?'Using ChatGPT plan · ':'')+(S.model||'Choose model');
+ $('modelName').textContent=(planOn?'Using ChatGPT plan · ':'')+(S.model_gone?S.model_gone+' is gone. Pick a model':S.model||'Choose model');
  $('modelPick').title=$('t-model').title=$('t-model').textContent;
  $('t-title').title=$('t-title').textContent;
  $('t-proj').textContent=S.project||'';

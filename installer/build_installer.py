@@ -238,6 +238,7 @@ def web_data_args() -> list:
         return []
     return ["--add-data", f"{WEB_UI}{os.pathsep}.", "--add-data",
             f"{WEB_DIR / 'ui' / 'edit_menu.js'}{os.pathsep}ui", "--add-data",
+            f"{WEB_DIR / 'ui' / 'select_menu.js'}{os.pathsep}ui", "--add-data",
             f"{WEB_DIR / 'development.html'}{os.pathsep}.", "--paths", str(WEB_DIR)]
 
 

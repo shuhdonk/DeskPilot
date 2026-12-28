@@ -194,15 +194,20 @@ SECTIONS = [
                 dict(key="adversarial_tools", label="Permitted checks",type="choice",default="both",
                      choices=[("source","Source + bounded predicates"),("scenario","Fake release scenarios"),("both","Both")], help="Frozen text and single-function integer predicates, or synthetic gate checks. Synthetic/static evidence alone cannot verify behavior. Never grants tool access.") ]},
             {"id": "review", "title": "Reviews", "kind": "reviewers", "fields": [
-                 dict(key="reviewer_1", label="First reviewer", type="choice", default="main",
+                 dict(key="reviewer_1", label="First reviewer", type="choice", default="main", connections=True,
                       choices=[("main", "Main model"), ("consultant", "Consultant 1"), ("consultant2", "Consultant 2"), ("claude", "Claude Code")],
-                      help="Checks agents' work and the assistant's own edits.",
+                      help="Checks agents' work and the assistant's own edits. Pick any of your saved models.",
                       more="Used wherever a review is switched on below. A choice that is not set up does not review, and no "
                            "other model takes its place."),
-                 dict(key="reviewer_2", label="Second reviewer", type="choice", default="consultant",
+                 dict(key="reviewer_2", label="Second reviewer", type="choice", default="consultant", connections=True,
                       choices=[("main", "Main model"), ("consultant", "Consultant 1"), ("consultant2", "Consultant 2"), ("claude", "Claude Code"), ("off", "Off")],
-                      help="A second opinion. A consultant's provider GETS THE CHANGED CODE, and so does Anthropic with Claude Code.",
-                      more="Works on its own, next to the first. The same model twice counts as one reviewer."),
+                      help="A second opinion. Its provider GETS THE CHANGED CODE (with Claude Code, that is Anthropic).",
+                      more="Works on its own, next to the first. The same model twice counts as one reviewer. A paid model "
+                           "costs money for every review."),
+                 dict(key="reviewer_3", label="Third reviewer", type="choice", default="off", connections=True,
+                      choices=[("main", "Main model"), ("consultant", "Consultant 1"), ("consultant2", "Consultant 2"), ("claude", "Claude Code"), ("off", "Off")],
+                      help="One more opinion, if you want it. Its provider GETS THE CHANGED CODE too.",
+                      more="A review is done when the slowest reviewer is done."),
                  dict(key="skip_plan_titles",label="Skip ChatGPT title requests",type="bool",default=False,
                       help="Use the opening message as the chat title to save a plan request."),
                  dict(key="lead_acceptance", label="Require lead acceptance for delegated edits", type="bool", default=False,
@@ -239,7 +244,8 @@ SECTIONS = [
                       help="Reviews per message you send; fixes after that are not reviewed.",
                       more="The first review checks what the assistant did for your message. If "
                            "it fixes the findings, that fix is reviewed too, and so on, up to this "
-                           "many reviews. Your next message starts a new count."),
+                           "many reviews. Your next message starts a new count. If a review has small points "
+                           "(nits) only, the fixes start no new round: they are reviewed with the next changes."),
                  dict(key="main_review_send", label="Send findings to the assistant",
                       type="bool", default=True,
                       help="Off = you see the findings; the assistant does not.",
@@ -374,7 +380,8 @@ SECTIONS = [
                  dict(key="reply_silence_min", label="End a silent reply", type="int",
                       default=10, min=0, unit="minutes",
                       help="When nothing readable arrives for this long. 0 = never.",
-                      more="Includes the time a server needs to read a long chat, so do not set this too low."),
+                      more="Reviewers have this limit too. With 0 they still end after 15 minutes. It includes the time a server "
+                           "needs to read a long chat, so do not set this too low."),
                  dict(key="tool_nudge_every", label="Tool nudge interval", type="int",
                       default=20, min=0, unit="steps",
                       help="How often to remind the model to be efficient. 0 = off.",
@@ -439,6 +446,10 @@ SECTIONS = [
                       default=12, min=8, max=20, unit="px", help="Everything except the chat."),
                  dict(key="chat_font_size", label="Chat font size", type="int",
                       default=13, min=8, max=24, unit="px", help="The conversation only."),
+             ]},
+            {"id": "minimal", "title": "Minimalist mode", "fields": [
+                 dict(key="minimal_times", label="Show time stamps", type="bool", default=True,
+                      help="The normal view always shows them."),
              ]},
             {"id": "alerts", "title": "Notification center", "fields": [
                  dict(key="notify_"+kind, label=title, type="bool", default=True,
@@ -519,7 +530,8 @@ def coerce(key, value):
 
     t = f["type"]
     if t == "choice":
-        if value not in [v for v,label in f["choices"]]:
+        saved = value[4:] if f.get("connections") and isinstance(value, str) and value.startswith("use:") else ""
+        if not 0 < len(saved.strip()) <= 60 and value not in [v for v,label in f["choices"]]:
             return None, "Choose a listed option."
         return value, None
     if t == "bool":

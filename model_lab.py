@@ -129,7 +129,8 @@ class Lab:
             self.warning='Could not save Model Lab data. Changes are in memory only.'
 
     def catalog(self,configured_only=False):
-        s=dict(self.w.settings)
+        own=self.w.settings                         # with the connection of the chat it is asked for
+        s=dict(own,**{k:own.get(k) for k in app.PROFILE_KEYS})
         models={}
         def add(c,name=''):
             c={k:c.get(k) for k in app.PROFILE_KEYS}
@@ -143,11 +144,13 @@ class Lab:
             host=urlsplit(c['server_url']).hostname or 'server'
             models[i]=dict(id=i,label=(name or host)+' · '+c['model_name'],conn=c)
         add(s)
+        add(dict(own))
         for p in app._profiles(s):
             add(app.profile_apply(s,p['name']),p['name'])
         if configured_only:
             return models
-        for name in getattr(self.w,'_listed_models',[]) or []:
+        shown=self.w._conn_on_screen().get('server_url') if hasattr(self.w,'_conn_on_screen') else s.get('server_url')
+        for name in (getattr(self.w,'_listed_models',[]) or []) if shown==s.get('server_url') else []:
             add(dict(s,model_name=name))
         return models
 
@@ -155,7 +158,7 @@ class Lab:
         i=m['id']
         c=m['conn']
         result={k:['Unknown',''] for k in CAPS}
-        if c['server_url']==self.w.settings.get('server_url'):
+        if c['server_url']==(self.w._conn_on_screen() if hasattr(self.w,'_conn_on_screen') else self.w.settings).get('server_url'):
             entry=getattr(self.w,'_lab_info',{}).get(c['model_name'],{})
             n=app._entry_context_length(entry)
             if n:

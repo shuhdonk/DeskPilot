@@ -54,6 +54,8 @@
 .activity-hud .act-label{font-weight:550;flex:0 1 auto;max-width:calc(100% - 48px)}
 .activity-hud .act-time{flex:1 1 0;min-width:min(24ch,70%);white-space:normal}
 .activity-hud .act-pulse[hidden]{display:none}
+.live-peek{max-height:9.5em;overflow:auto;margin:0 0 6px;padding:7px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);font-size:12px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.live-peek[hidden]{display:none}
 .activity-hud[data-slow=true] :is(.act-label,.act-time){color:var(--act-gold)}
 @media(max-width:650px){.act-data{margin-inline:0;padding:7px}.act-summary:not([hidden])+.act-list{margin-left:6px;padding-left:3px}.act-call,.activity-hud{gap:5px;padding-inline:4px}}
 `;
@@ -83,11 +85,36 @@
   const hud=button("activity-hud");
   hud.hidden=true;
   hud.title="Open Activity in the Inspector";
-  hud.onclick=()=>revealPanel("shell");
+  const peek=node("pre","live-peek");
+  peek.hidden=true;peek.tabIndex=0;peek.setAttribute("aria-label","What the model is writing now");
+  let looking=false,asking=false;
+  hud.onclick=e=>{
+    if(!canLook() || e.target.closest(".ico"))return revealPanel("shell");
+    looking=!looking;showLook();
+  };
+  // Only while the main model of this chat sends something that can be read.
+  function canLook(){
+    return !!S.busy && (S.live||[]).some(r=>r.chat===S.current && r.kind==="chat" && r.chars && !r.doing.startsWith("run "));
+  }
+  function showLook(){
+    const can=canLook(), show=looking && can, cid=S.current;
+    hud.title=can?(looking?"Hide what is being written":"Show what is being written"):"Open Activity in the Inspector";
+    if(can)hud.setAttribute("aria-expanded",String(looking));else hud.removeAttribute("aria-expanded");
+    if(!show){peek.hidden=true;return}
+    if(asking)return;
+    asking=true;
+    call("writing_now",cid).then(r=>{
+      if(!looking || S.current!==cid || !r || r.error || !r.text)return;
+      const below=peek.hidden || peek.scrollTop+peek.clientHeight>=peek.scrollHeight-8;
+      peek.hidden=false;
+      if(peek.textContent!==r.text)peek.textContent=r.text;
+      if(below)peek.scrollTop=peek.scrollHeight;
+    }).finally(()=>{asking=false});
+  }
   const hudPulse=node("span","act-pulse"),hudText=node("span","act-label"),hudMore=node("span","act-time");
   hudText.setAttribute("aria-live","polite");
   hud.append(hudPulse,hudText,hudMore,icon("activity"));
-  document.querySelector(".composer-inner").prepend(hud);
+  document.querySelector(".composer-inner").prepend(hud,peek);
 
   let mode="compact",owner=null,groups=[],records=new Map(),active=null,tick=null;
   // A group remains open while the reader has explicitly opened it, even if
@@ -329,7 +356,7 @@
   function showLive(){
     updateElapsed();
     const attention=(S.panel_agents||[]).some(a=>agentActive(a) && (a.need || a.hung || a.state==="waiting_permission"));
-    const line=liveLine(S,Date.now()/1000,active?progress(active.pending)+"…":"");
+    const line=liveLine(S,Date.now()/1000,active?progress(active.pending)+"…":"",othersAtWork()?0:commandsRunning());
     const visible=!!line || attention, changed=hud.hidden===visible;
     hud.hidden=!visible;
     if(visible){
@@ -340,6 +367,7 @@
       if(hudText.textContent!==text)hudText.textContent=text;
       if(hudMore.textContent!==more)hudMore.textContent=more;
     }
+    showLook();
     if(visible!==!!tick){
       clearInterval(tick);
       tick=visible?setInterval(showLive,1000):null;

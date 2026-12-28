@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import deskpilot as app
+import connection
 import game_studio
 
 LOCK = threading.RLock()
@@ -207,6 +208,19 @@ def memory(name):
         raise ValueError("Invalid project memory location.")
     data = path.read_bytes() if path.is_file() else b""
     return dict(path=str(path), text=data.decode("utf-8-sig"), revision=hashlib.sha256(data).hexdigest())
+
+
+def follow_renames(renamed):
+    """The projects whose new chats start with a connection that has another name now."""
+    for path in store().parent.glob("*/*.json"):
+        try:
+            with LOCK:
+                p = json.loads(path.read_text("utf-8"))
+                name = connection.new_name(p.get("model"), renamed)
+                if name != p.get("model"):
+                    app._atomic_write(path, json.dumps(dict(p, model=name, updated=str(time.time_ns())), ensure_ascii=False, indent=2))
+        except Exception as e:
+            print("[projects] %s: %s" % (path.name, e))
 
 
 def required(data):

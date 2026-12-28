@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+import turns
 from collections import deque
 from dataclasses import dataclass
 
@@ -386,7 +387,7 @@ def start(app, proc, handle, chat, label, cpu, cancel=None):
         with LOCK:
             ACTIVE.add(watch)
             app._chrome_dirty = True
-        threading.Thread(target=watch.run, name="DeskPilot-dialog-"+str(proc.pid), daemon=True).start()
+        threading.Thread(target=turns.carry(watch.run), name="DeskPilot-dialog-"+str(proc.pid), daemon=True).start()
         return watch
     except Exception:
         return

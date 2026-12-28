@@ -337,6 +337,9 @@ def _url_error(url: str) -> str:
 from web_dialogs import EditClipboard, with_edit_menu
 
 
+REVIEWERS = ("reviewer_1", "reviewer_2", "reviewer_3")
+
+
 class Api(EditClipboard):
     """The JS-facing surface. Every method is synchronous and returns plain data."""
 
@@ -796,6 +799,7 @@ class Api(EditClipboard):
                 "consultant_parameters": {slot:app.consultant_controls(self._settings,ep)
                     for slot in ('consultant','consultant2') if (ep:=app.consultant_slot(self._settings,slot))},
                 "consultant2": self._settings.get("consultant2_profile",""),
+                "reviewers": {k: self._settings.get(k, app.DEFAULT_SETTINGS[k]) for k in REVIEWERS},
                 "consultant": {"mode": mode, "server_url": con["server_url"],
                                "model": con["model"],
                                "has_key": con["api_key"] not in ("", "sk-local")},
@@ -909,6 +913,12 @@ class Api(EditClipboard):
             row = dict(new, name=name,
                        kind="openrouter" if app.is_router_url(url) else "server")
             self._consultant_identity(rows[idx]['name'] if idx is not None else '', name)
+            for key in REVIEWERS if idx is not None else ():
+                if app.picked_connection(self._settings.get(key)).lower() == rows[idx]["name"].lower():
+                    self._settings[key] = "use:" + name
+            if idx is not None and old_l != name.lower():
+                # Chats and projects keep the name of their connection. The main window changes it there (_follow_renames).
+                self._settings["connection_renamed"] = [*(self._settings.get("connection_renamed") or []), [rows[idx]["name"], name]]
             if idx is None:
                 rows.append(row)
             else:

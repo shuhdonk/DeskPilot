@@ -699,7 +699,7 @@ def branch(w,d):
         new=uuid.uuid4().hex[:10]
     parent=chat["messages"][i]
     prompt=parent["role"]=="user"
-    clone={k:copy.deepcopy(chat[k]) for k in ("project","temperature","thinking","studio","plan") if k in chat}
+    clone={k:copy.deepcopy(chat[k]) for k in ("project","temperature","thinking","model","studio","plan","reviews_off") if k in chat}
     clone.update(title=name[:120],created=datetime.now().isoformat(timespec="seconds"),
                  branch={"id":cid,"title":chat.get("title",""),"index":i},
                  messages=copy.deepcopy(chat["messages"][:i if prompt else i+1]))

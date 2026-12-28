@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import time
+import turns
 import threading
 import deskpilot as app
 
@@ -170,7 +171,7 @@ class Access:
                 for s in run["steps"]]
         w=self.manager.w
         note="[Workflow update, reference material] "+run["name"]+" · "+run["state"]+"\n"+run.get("note","")
-        window=app._ctx_override(w.settings) or w._ctx_window() or app.AGENT_CTX_UNKNOWN_DEFAULT
+        window=turns.within(turns.Turn(cid,""),lambda: app._ctx_override(w.settings) or w._ctx_window()) or app.AGENT_CTX_UNKNOWN_DEFAULT
         used=w._ctx_used_last() if w.current_chat_id==cid else 0
         note+=fit(pieces,max(1,window-used),note)
         if any(s.get("changes") for s in run["steps"]):

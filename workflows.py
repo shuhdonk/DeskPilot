@@ -327,7 +327,7 @@ class Run:
                 prev=self.steps[dep-1]
                 parts.append(f"\nStep {dep} - {prev['role']} (reference material)\n"+prev["report"])
             window=choice["endpoint"].get("ctx_override") or w._flows.access.recent(s["model"]).get("context")
-            if not window and choice["endpoint"]["url"]==w.settings.get("server_url"):
+            if not window and choice["endpoint"]["url"]==w._conn_on_screen().get("server_url"):
                 window=app._entry_context_length((getattr(w,"_lab_info",{}) or {}).get(choice["endpoint"]["model"],{}))
             patches=[f"\nStep {dep}"+self.patches[dep] for dep in s["after"] if dep in self.patches]
             # The worker knows its actual tools, team notes and model window.

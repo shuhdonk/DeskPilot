@@ -16,9 +16,9 @@
 - **Agent teams** — Assign tasks to named agents, select models by role and run independent jobs in parallel.
 - **Live supervision** — Follow transcripts and tool calls, answer questions, send follow-ups and stop individual agents.
 - **Change review** — Inspect diffs from separate working copies, check for conflicts and apply selected files.
-- **Automatic reviews** — Up to two reviewers check project changes. Pick each one from your main model, Consultant 1, Consultant 2 or Claude Code, and limit the review rounds.
+- **Automatic reviews** — Up to three reviewers check project changes. Each one can be any of your saved connections or Claude Code. You can limit the review rounds.
 - **Findings in full** — Reviewers fill in a short form. Your main model gets every finding in the reviewer’s own words, along with anything the reviewer could not check.
-- **Reviews off** — Turn reviews off with one checkbox. Small standalone scripts do not start a review.
+- **Reviews off** — Turn reviews off for a single chat with one checkbox. Small standalone scripts do not start a review.
 - **Live status** — One line shows which model is working, on what and for how long. After Stop, no model or reviewer starts until you send a message.
 - **Manual reviews** — Rerun the latest captured edits in the current chat session, even after the automatic limit.
 
@@ -27,6 +27,14 @@
 - **Side by side** — Start a long task in one chat and keep working in another. Each chat has its own Stop, and one that hangs does not block the others.
 - **Going in circles** — If a model repeats the same words or the same step over and over, DeskPilot tells it once, then pauses the chat and says why. Long tasks have no step limit.
 - **Silent replies** — If nothing readable arrives for 10 minutes, DeskPilot tries once more and then tells you. You can change the time.
+
+- **A model for each chat** — One chat can work with your own server while another uses a hosted model. Projects can have their own default model.
+
+## Keep going
+
+- **Work while you are away** — Tick **Keep going**, pick a time from 30 minutes to 24 hours and click **Start**. The model keeps its own checklist and goes on step by step, with reviews in between.
+- **One line shows it all** — See the time left, the current step, how much is done and any questions for you. Add an hour or pause at any time.
+- **It ends by itself** — When the list is empty, the model compares the project with your goal and adds what is missing. It stops when nothing is missing, when the time is up or when it gets nowhere.
 
 ## Workflows
 
@@ -60,6 +68,7 @@
 - **Dialog recovery** - Open **Inspector → Activity → Configure** on Windows or Linux. Monitor reports dialogs. Automatic can acknowledge recognized single-OK errors. AI Adaptive lets the model decline an acknowledgement.
 - **Linux desktops** - Wayland and X11 use AT-SPI. Choose **Check accessibility** to test the connection. Some applications do not expose their dialogs.
 - **Blocked commands** - In Automatic or AI Adaptive, a command waiting for a decision can move to Activity while the assistant continues other work.
+- **Temporary files** - DeskPilot removes the temporary files that commands and tests of models, agents and reviewers leave behind.
 - **Stop All** - Cancel all work in the chat you are looking at, including its running commands and agents.
 - **Output checks** - Check whether requested files were created or updated and flag missing evidence before completion.
 

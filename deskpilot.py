@@ -74,6 +74,7 @@ import atexit
 import desktop_runtime as runtime
 import base64
 import collections
+import copy
 import ctypes
 import difflib
 import fnmatch
@@ -112,7 +113,7 @@ import webbrowser
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -1648,13 +1649,18 @@ import lead_acceptance as leadqa
 
 import command_schedule as schedule
 
-VERSION    = "1.6.1"
+VERSION    = "1.10.0"
 import chatgpt_plan as plan
 import claude_code
 import project_folder
 import temp_files
+import keep_going as keep
 import loops
 import model_call
+import connection
+from connection import (CONNECTION_PROFILES_MAX, PROFILE_BLANKS, PROFILE_KEYS, _profiles, profile_apply,   # noqa: F401
+                        profile_delete, profile_upsert)
+import stay_awake
 import turns
 from model_call import (
     THINK_LABEL, _REVIEW_WINDOW_ERROR, _reasoning_text_of, _usage_dict, clamp_thinking_body, is_anthropic_url,
@@ -3368,7 +3374,8 @@ TOOL_SCHEMAS: Dict[str, dict] = {
             "name": "todo_write",
             "description": ("Replace the conversation's checklist with the list you send. Send "
                             "EVERY item every time with its current done flag: this is a whole "
-                            "list, not a patch, so an item you leave out is deleted. Use it to "
+                            "list, not a patch, so an item you leave out is deleted. Only with "
+                            "Keep going, send just what changes: the rest stays. Use it to "
                             "mark a step done as you finish it and to add a step you discovered. "
                             "Keep it short - the panel shows it to the user while you work."),
             "parameters": {
@@ -3382,7 +3389,12 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                                       "text": {"type": "string",
                                                "description": "The step, one short line."},
                                       "done": {"type": "boolean",
-                                               "description": "True once it is finished."}
+                                               "description": "True once it is finished."},
+                                      "needs_user": {"type": "string",
+                                                     "description": "Only with Keep going: what you need from the user before "
+                                                                    "this step can be done. It is set aside until then."},
+                                      "drop": {"type": "boolean",
+                                               "description": "Only with Keep going: true removes this open step."}
                                   },
                                   "required": ["text"]
                               }}
@@ -3918,6 +3930,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # piece of shell state, and written only by its setter (SOW 7a) - the sidebar width was
     # lost for a night because a close handler read it off a widget that lied.
     "chats_grouped":     False,
+    "chat_group_order":  [],                  # projects in the order the user dragged their groups to. A project that is not in it comes first
     "server_url":        "http://localhost:11434/v1",
     "api_key":           "gemma-local",
     "model_name":        "gemma3",
@@ -3953,6 +3966,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "spellcheck_words": [],       # user's "Add to dictionary" words, persisted; v1.1.78
     "sampling_defaults": dict(SAMPLING_DEFAULTS),  # sampler params applied to EVERY chat (Settings -> Sampling)
     "show_sampling_note": True,   # render one "what was actually sent" note per user prompt
+    "minimal_times": True,        # Minimalist mode shows the time stamps, too
     "notify_reply": True, "notify_agent": True, "notify_error": True, "notify_review": True,
     "settings_basic": False,
     "notify_sound": True,         # faint beep when a dialog opens while the window is in background
@@ -3994,9 +4008,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # applied changes go. Blank = the running app's folder (a source run); the installed app has
     # no source on disk, so set it to the folder that holds deskpilot.py.
     "deskpilot_source_dir": "",
-    # Two reviewers check every edit agent's changes and the main model's own, and only report. Each is one of
+    # Up to three reviewers check every edit agent's changes and the main model's own, and only report. Each is one of
     # REVIEWER_PICKS. Any but "main" SENDS THE CHANGED CODE to that connection's provider.
-    "reviewer_1": "main", "reviewer_2": "consultant",       # the second can also be "off"
+    # "use:<name>" is the saved connection with that name.
+    "reviewer_1": "main", "reviewer_2": "consultant", "reviewer_3": "off",       # all but the first can be "off"
     # Claude Code (claude_code.py) as a reviewer, and with `claude_consult` as an adviser of the main model.
     "claude_model": "opus", "claude_effort": "medium", "claude_consult": False,
     "lead_acceptance": False,
@@ -4005,15 +4020,12 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "adversarial_seconds": 120, "adversarial_effort": "default", "adversarial_tools": "both",
     "skip_plan_titles": False,
     "agent_review_shell": True,      # v1.2.165: reviewers run commands in a throwaway copy
-    # v1.2.177: the same two reviewers check the MAIN model's own edits after each turn that
+    # v1.2.177: the same reviewers check the MAIN model's own edits after each turn that
     # changed files.
     "main_review":            True,
     "main_review_rounds":     2,     # reviews per message from the user (1-10)
     "main_review_send":       True,  # hand findings to the assistant (it may wake to fix them)
     "main_review_shell":      True,  # reviewers may run commands in a throwaway copy
-    # v1.2.309: the Reviews off box under the message. It overrules both kinds of review and leaves
-    # the settings above as the user tuned them.
-    "reviews_off":            False,
     "tts_enabled":       False,
     "tool_permissions":  dict(DEFAULT_PERMS),
     # B3: pre-approved `project::command-prefix` pairs for run_shell / run_background. EMPTY
@@ -5945,6 +5957,7 @@ def _read_bool(v: Any, default: bool) -> bool:
 def _carry_reviewers(saved: dict) -> dict:
     """The saved settings, with what the three switches before 1.4.0 said about reviewers as the two choices of today."""
     out = dict(saved)
+    out.pop("reviews_off", None)                 # before 1.9.1 one box for every chat. Each chat has its own now, unticked at first
     agents, main, alone = (_read_bool(out.pop(k, default), default) for k, default in (
         ("agent_review_consultant", True), ("main_review_consultant", True), ("consultant_only_reviews", False)))
     if not (agents and main):                    # each switch decided whether code may go to the consultant's provider
@@ -8613,91 +8626,6 @@ def _routing_to_language(prov: dict) -> str:
     return ", ".join(parts)
 
 
-CONNECTION_PROFILES_MAX = 40
-
-# What a saved connection profile holds. Deliberately the SAME keys the settings
-# form uses, so applying a profile is a plain merge and there is no second schema
-# to keep in step. `kind` is "openrouter" or "server" and only drives the UI.
-PROFILE_KEYS = ("server_url", "api_key", "model_name", "provider_routing",
-                "context_window_override", "max_tokens")
-PROFILE_BLANKS = {"context_window_override": 0, "max_tokens": 0}   # the rest blank to ""
-
-
-def _profiles(settings: dict) -> List[dict]:
-    """The saved connection profiles, sanitised.
-
-    Stored in the settings file rather than a separate one: they ARE settings, and
-    a second file would need its own backup/atomic-write story for no gain. Every
-    read sanitises, because this list is user-editable JSON on disk and a malformed
-    entry must not take the Settings window down.
-    """
-    raw = (settings or {}).get("connection_profiles")
-    out: List[dict] = []
-    if not isinstance(raw, list):
-        return out
-    for item in raw[:CONNECTION_PROFILES_MAX]:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name") or "").strip()
-        if not name:
-            continue
-        row = {"name": name[:60],
-               "kind": "openrouter" if str(item.get("kind")) == "openrouter" else "server"}
-        for k in PROFILE_KEYS:
-            v = item.get(k)
-            row[k] = "" if v is None else v
-        out.append(row)
-    return out
-
-
-def profile_apply(settings: dict, name: str) -> dict:
-    """Return the settings keys a named profile would set. Does not mutate.
-
-    A pure function so the UI can preview what a profile will do, and so the
-    "apply" path is testable without a settings file. Unknown name -> {}.
-    """
-    want = str(name or "").strip().lower()
-    for row in _profiles(settings):
-        if row["name"].lower() == want:
-            # v1.2.156: EVERY key, blanks included. Skipping blanks kept the previous connection's
-            # value, so one server's API key was sent to the next server.
-            return {k: (row[k] if row.get(k) not in (None, "") else PROFILE_BLANKS.get(k, ""))
-                    for k in PROFILE_KEYS}
-    return {}
-
-
-def profile_upsert(settings: dict, name: str, values: dict,
-                   kind: str = "server") -> dict:
-    """Add or replace a profile by name. Returns the new settings dict.
-
-    Replacing by name (rather than appending a duplicate) is what makes "save"
-    idempotent: pressing Save twice on the same profile must not leave two entries
-    that then disagree about which one is current.
-    """
-    name = str(name or "").strip()[:60]
-    if not name:
-        return settings
-    rows = [r for r in _profiles(settings) if r["name"].lower() != name.lower()]
-    row = {"name": name,
-           "kind": "openrouter" if str(kind) == "openrouter" else "server"}
-    for k in PROFILE_KEYS:
-        v = (values or {}).get(k)
-        row[k] = "" if v is None else v
-    rows.append(row)
-    settings = dict(settings or {})
-    settings["connection_profiles"] = rows[:CONNECTION_PROFILES_MAX]
-    return settings
-
-
-def profile_delete(settings: dict, name: str) -> dict:
-    """Remove a profile by name. Returns the new settings dict."""
-    want = str(name or "").strip().lower()
-    settings = dict(settings or {})
-    settings["connection_profiles"] = [r for r in _profiles(settings)
-                                       if r["name"].lower() != want]
-    return settings
-
-
 def router_error_detail(e: Any) -> str:
     """v1.2.165: what the upstream provider said, from an OpenRouter error body.
 
@@ -9160,7 +9088,7 @@ PLAN_ALLOWED_TOOLS = frozenset({
 # tuning knobs: a model can write a plan of any length it likes.
 PLAN_DOC_MAX = 20000
 PLAN_STEPS_MAX = 40
-PLAN_TODOS_MAX = 60
+PLAN_TODOS_MAX = 200
 # How long a tool will wait for the main thread to take a chat-record write.
 # Generous because the pump can be busy painting a long turn; a tool that hung
 # here would look like a hung app, so the failure text has to be honest about it.
@@ -9425,6 +9353,7 @@ AGENT_INBOX_MAX = 12              # undelivered messages one agent may hold
 AGENT_MSG_MAX_CHARS = 8000        # one message to an agent
 AGENT_EVENTS_KEEP = 30            # check-ins one agent keeps for the lead (oldest dropped)
 AGENT_AUTOWAKE_MAX_PER_HOUR = 6   # D2: lead turns the team may start, per chat per hour
+KEEP_TICK_S = 0.3                  # how often Keep going looks at its chats
 AGENT_TYPING_GRACE_S = 8.0        # the user typed this recently: never auto-wake over them
 AGENT_ELIDE_AT = 0.70             # §6.6: elide old tool results past this share of the window
 AGENT_ELIDE_KEEP = 6              # ...keeping the newest this many tool results whole
@@ -9515,6 +9444,7 @@ class _AgentJob:
     __slots__ = ("id", "chat_id", "name", "task", "context", "endpoint", "state", "created",
                  "started", "finished", "last_activity", "activity", "steps", "calls", "seq",
                  "thread", "ctx", "result", "report_text", "notified", "read", "error",
+                 "temp",
                  # Batch C: the transcript
                  "uid", "tokens", "log", "log_seq", "log_lock", "transcript",
                  # Batch D: the employee
@@ -9622,6 +9552,7 @@ class _AgentJob:
         self.lead_endpoint, self.routed_to, self.outside_project = endpoint, "", False
         self.endpoint_req = endpoint      # the endpoint ASKED for (a restart asks again)
         self.ws_path = ""
+        self.temp = temp_files.Commands()
         # H4: {} = never reviewed; {"state": "reviewing" | "done", "round", "findings", ...}.
         # While "reviewing", the lead is NOT told the work is ready (inbox, check_agents, wake).
         self.review: Dict[str, Any] = {}
@@ -9729,6 +9660,7 @@ class _LiveRow(model_call.Watch):
 
     def __init__(self, rows, changed, kind, who, chat, about=""):
         self._rows, self._changed, self._why, self._shown = rows, changed, "", 0.0
+        self.end_of = lambda size=0: ""             # the text itself stays out of `now`: it is fetched while somebody looks at it
         self.now = dict(kind=kind, who=who, chat=chat, about=about)
         self._step("waiting")
         rows.append(self)
@@ -9741,6 +9673,9 @@ class _LiveRow(model_call.Watch):
     def opened(self, request):
         self._step("waiting", self._why)
         self._why = ""
+
+    def reading(self, end):
+        self.end_of = end
 
     def alive(self, doing, chars):
         new = doing != self.now["doing"]
@@ -9756,6 +9691,7 @@ class _LiveRow(model_call.Watch):
         self._step("waiting", words)
 
     def run(self, tool):
+        self.end_of = lambda size=0: ""
         self._step("run " + tool)
 
     def end(self):
@@ -9837,6 +9773,9 @@ class _ChatWatch(model_call.Watch):
     def _count(self, **more):
         self._parts.update(more, at=time.time())
         self.app._post(lambda s=dict(self._parts): self.app._set_ctx_segments(s))
+
+    def reading(self, end):
+        self._live.reading(end)
 
     def _accepted(self):
         """The first sign of a reply: the server took the request as it is now."""
@@ -11015,30 +10954,31 @@ def consultant_connection(settings):
     return matches[0] if len(matches) == 1 else ''
 
 
+def saved_endpoint(settings, profile) -> Optional[dict]:
+    """A saved connection as a second model next to the main one, or None if it cannot be that."""
+    row = profile_apply(settings, profile) if profile else {}
+    url, model, key = (str(row.get(k) or "").strip() for k in ("server_url", "model_name", "api_key"))
+    if not (url and model and helper_allowed(settings, url)):
+        return None
+    return dict(url=url, key=key or "sk-local", model=model, fallback="", connection=profile, ctx_override=_ctx_override(row),
+                provider=provider_routing_body(row))
+
+
 def consultant_slot(settings, name="consultant"):
     """The original standalone consultant and a second saved connection."""
     s = settings if isinstance(settings, dict) else {}
-    if name == "consultant":
-        url, key, model = (str(s.get("expert_"+k) or "").strip() for k in ("server_url","api_key","model"))
-    elif name == "consultant2":
-        profile = s.get("consultant2_profile")
-        row = profile_apply(s, profile) if profile else {}
-        url = str(row.get("server_url") or "").strip()
-        model = str(row.get("model_name") or "").strip()
-        key = str(row.get("api_key") or "").strip() or "sk-local"
-    else:
+    if name == "consultant2":
+        ep = saved_endpoint(s, s.get("consultant2_profile"))
+        return dict(ep, name=name) if ep else None
+    if name != "consultant":
         return None
+    url, key, model = (str(s.get("expert_"+k) or "").strip() for k in ("server_url","api_key","model"))
     if not (url and key and model and helper_allowed(s,url)):
         return None
     ep = dict(url=url, key=key, model=model, name=name, fallback="", ctx_override=0)
-    if name == 'consultant':
-        connection = consultant_connection(s)
-        if connection:
-            ep['connection'] = connection
-    if name == "consultant2":
-        ep["connection"] = profile
-        ep["ctx_override"] = _ctx_override(row)
-        ep["provider"] = provider_routing_body(row)
+    connection = consultant_connection(s)
+    if connection:
+        ep['connection'] = connection
     return ep
 
 
@@ -11361,7 +11301,7 @@ def with_team_roles(tools: List[dict], settings: Any) -> List[dict]:
                  "parent chat. Do not hire a team member to review another "
                  "agent's work - that is what these are for."
                  % " and ".join("%s (%s)" % (r["name"], r["where"]) for r in revs))
-        if main_review_settings(s_)["track"]:       # v1.2.177; not "on": that changes with the box
+        if main_review_settings(s_)["on"]:          # v1.2.177; the same in every chat, whatever its box says
             text += (" Your OWN file changes to a project are reviewed automatically too, after each "
                      "turn that makes them, but not a small separate script or files outside it; the "
                      "findings come back as [Review of your own edits].")
@@ -11798,7 +11738,7 @@ def reviewer_name(model: Any) -> str:
 
 
 # ---- SOW 2026-12-06 H4: two review agents, report only ---------------------------------------
-# After an edit agent finishes a task with changes, up to two reviewers read the work and report
+# After an edit agent finishes a task with changes, up to three reviewers read the work and report
 # findings; they never change anything. A runs on the main AI's own model, B on the consultant
 # (Settings -> consultant); with no consultant only A runs. The lead hears the work is ready only
 # with the reviews attached.
@@ -11817,8 +11757,14 @@ AGENT_REVIEW_AUTO_ROUNDS = 2          # automatic reviews per agent; more only w
 AGENT_REVIEW_MAX_STEPS = AGENT_MAX_STEPS   # tool steps per reviewer before it must answer
 AGENT_REVIEW_INLINE_MAX = 60000       # chars of diff + files for a reviewer that cannot use tools
 CLAUDE_WINDOW = 200000               # tokens of context that every plan and model of Claude Code has
-AGENT_REVIEW_TIMEOUT_S = 900          # one reviewer request: its only bound, replies have no token
+AGENT_REVIEW_TIMEOUT_S = 900          # one silent reviewer request, if the user has set no limit: replies have no token
 #                                       cap (v1.2.148, owner). One SDK retry, so 30 min at worst.
+def review_silence(settings: Any) -> int:
+    """How many seconds a reviewer may send nothing readable: the user's limit for the chat. Nobody watches a reviewer, so without
+    one it still ends some time."""
+    return _whole_setting(settings, "reply_silence_min", REPLY_SILENCE_DEFAULT) * 60 or AGENT_REVIEW_TIMEOUT_S
+
+
 REVIEW_SHELL_S, REVIEW_SHELL_MAX_S = 180, 600      # a reviewer's command: by default, and at most. The longest useful one in
 #                                       226 saved reviews took 89 seconds; those that hung held up a review for 10 minutes.
 AGENT_REVIEW_RESULT_MAX = 12000       # one tool result gets at least this much room; see _review_tool
@@ -12046,16 +11992,27 @@ REVIEWER_PICKS = ("main", "consultant", "consultant2", "claude")
 _PICKED = {"main": "the main AI's model", "consultant": "the consultant", "consultant2": "Consultant 2", "claude": "Claude Code"}
 
 
+def picked_connection(pick: Any) -> str:
+    """The name of the saved connection that a choice of a reviewer means, or ""."""
+    return pick[4:].strip() if isinstance(pick, str) and pick.startswith("use:") else ""
+
+
 def reviewer_picks(settings: Any) -> List[Tuple[str, str]]:
-    """Who the user wants as reviewers: [(role, pick)]. A is the first and B the second, whoever that is."""
+    """Who the user wants as reviewers: [(role, pick)]. A is the first, B the second and C the third, whoever that is."""
     out = []
-    for role, key in (("A", "reviewer_1"), ("B", "reviewer_2")):
+    for role, key in (("A", "reviewer_1"), ("B", "reviewer_2"), ("C", "reviewer_3")):
         pick = (settings or {}).get(key)
-        if pick not in REVIEWER_PICKS and not (role == "B" and pick == "off"):
+        if pick not in REVIEWER_PICKS and not picked_connection(pick) and not (role != "A" and pick == "off"):
             pick = DEFAULT_SETTINGS[key]
         if pick != "off":
             out.append((role, pick))
     return out
+
+
+def reviewer_slot(settings: Any, pick: str) -> Optional[dict]:
+    """The connection of a reviewer that is neither the main model nor Claude Code, or None."""
+    name = picked_connection(pick)
+    return saved_endpoint(settings, name) if name else consultant_slot(settings, pick)
 
 
 def _reviewer_endpoint(s: dict, pick: str) -> Tuple[Optional[dict], str]:
@@ -12064,12 +12021,15 @@ def _reviewer_endpoint(s: dict, pick: str) -> Tuple[Optional[dict], str]:
         return resolve_agent_endpoint(s, ""), ""
     if pick == "claude":
         return (claude_endpoint(s), "") if claude_code.program() else (None, "Claude Code is not installed on this PC")
-    ep = consultant_slot(s, pick)
+    ep = reviewer_slot(s, pick)
     if ep:
         return ep, ""
-    title = "Consultant 1" if pick == "consultant" else "Consultant 2"
-    if consultant_slot(dict(s, server_url=""), pick):
+    name = picked_connection(pick)
+    title = "\u201c%s\u201d" % name if name else "Consultant 1" if pick == "consultant" else "Consultant 2"
+    if reviewer_slot(dict(s, server_url=""), pick):
         return None, title + " would use direct OpenAI API billing, which is disabled for ChatGPT"
+    if name:
+        return None, title + " has no model" if profile_apply(s, name) else "the connection %s is gone" % title
     return None, title + " is not set up"
 
 
@@ -12083,18 +12043,18 @@ def review_endpoints(settings: Any) -> Tuple[List[dict], str]:
     for role, pick in picks:
         ep, problem = _reviewer_endpoint(s, pick)
         if ep and any(_same_model_name(ep["model"], r["model"]) for r in out):
-            ep, problem = None, "both are the same model"
+            ep, problem = None, "two of them are the same model"
         if ep:
-            out.append(dict(ep, role=role, pick=pick, name=reviewer_name(ep["model"]), where=_PICKED[pick]))
+            out.append(dict(ep, role=role, pick=pick, name=reviewer_name(ep["model"]), where=picked_connection(pick) or _PICKED[pick]))
         else:
             why.append(problem)
     if not out:
         (role, pick), problem = picks[0], why[0]
-        return [dict(role=role, pick=pick, name=reviewer_name(_PICKED[pick]), where=_PICKED[pick], url="", key="", model="",
-                     missing=problem)], "no reviewer (%s)" % "; ".join(why)
+        where = picked_connection(pick) or _PICKED[pick]
+        return [dict(role=role, pick=pick, name=reviewer_name(where), where=where, url="", key="", model="", missing=problem)], "no reviewer (%s)" % "; ".join(why)
     if len(picks) < 2:
-        why.append("the second is off in Settings")
-    return out, "one reviewer (%s)" % "; ".join(why) if why else ""
+        why.append("the others are off in Settings")
+    return out, "%s (%s)" % ("one reviewer" if len(out) == 1 else "%d reviewers" % len(out), "; ".join(why)) if why else ""
 
 
 # ---- SOW 2026-12-06 H2: DeskPilot work copies from the owner's source folder ----------------
@@ -13188,7 +13148,7 @@ def sweep_review_scratch(max_age_s: float = REVIEW_SCRATCH_MAX_AGE_S) -> int:
 # The review agents used to check only hired agents' work. The main model edits the real files
 # directly - often by writing a script and running it with run_shell - so nothing recorded what it
 # changed. Now, at the end of every turn that changed files, the changed files are frozen into a
-# review folder (before/ and after/ copies plus changes.diff) and the same two reviewers (the main
+# review folder (before/ and after/ copies plus changes.diff) and the same reviewers (the main
 # model and the consultant, each in its OWN conversation) check them in the background. Their
 # findings reach the main model the way agent news does: at its next step, or by waking it.
 #
@@ -13211,6 +13171,9 @@ MAIN_REVIEW_ROUNDS_DEFAULT = 2
 MAIN_REVIEW_ROUNDS_MAX = 10
 MAIN_REVIEW_FAIL_RETRY_S = 600            # a project too big to mirror is not walked again sooner
 MAIN_REVIEW_SHOW_KEEP = 4                 # finished reviews per chat kept on the Agents tab (v1.2.183)
+# A turn that answers small points of a review and uses nothing but these gets no review of its own. Every other tool can bring
+# something new: an answer or approval of the user, the report of an agent, the result of a build that ran in the background.
+MAIN_REVIEW_SMALL_TOOLS = frozenset(REVIEW_TOOLS) | {"write_local_file", "edit_local_file", "run_shell", "run_javascript", "todo_write"}
 MAIN_REVIEW_START_GRACE_S = 120           # a slot taken but its thread not started yet (v1.2.179)
 # Tools that cannot change files: they do not trigger the mirror sync (it costs a walk).
 MAIN_REVIEW_NO_SYNC_TOOLS = frozenset(PLAN_ALLOWED_TOOLS) | frozenset(
@@ -13218,14 +13181,9 @@ MAIN_REVIEW_NO_SYNC_TOOLS = frozenset(PLAN_ALLOWED_TOOLS) | frozenset(
      "write_plan", "exit_plan_mode", "processes"})
 
 
-def reviews_off(settings: Any) -> bool:
-    """Has the user ticked the Reviews off box?"""
-    return isinstance(settings, dict) and settings.get("reviews_off") is True
-
-
-def agent_review_on(settings: Any) -> bool:
-    """Is agents' work reviewed: the setting, unless the Reviews off box is ticked."""
-    return bool((settings or {}).get("agent_review", True)) and not reviews_off(settings)
+def reviews_off(chat: Any) -> bool:
+    """Has the user ticked the Reviews off box in this chat? It overrules both kinds of review there."""
+    return isinstance(chat, dict) and chat.get("reviews_off") is True
 
 
 def round_words(n: Any, most: Any) -> str:
@@ -13235,10 +13193,10 @@ def round_words(n: Any, most: Any) -> str:
 
 
 def main_review_settings(settings: Any) -> dict:
-    """The main-review settings, read safely: {"on", "track", "rounds", "send", "consultant",
+    """The main-review settings, read safely: {"on", "rounds", "send", "consultant",
     "shell"}. A junk rounds value is the default; it is clamped to 1..MAIN_REVIEW_ROUNDS_MAX.
-    "track" is the setting itself: with the Reviews off box ticked changes are still recorded, so
-    the user can ask for a review of them."""
+    "on" is the setting. With the Reviews off box ticked changes are still recorded, so the user can
+    ask for a review of them: `_main_review_on` knows about the box."""
     s = settings if isinstance(settings, dict) else {}
     raw = s.get("main_review_rounds", MAIN_REVIEW_ROUNDS_DEFAULT)
     try:
@@ -13247,8 +13205,7 @@ def main_review_settings(settings: Any) -> dict:
         n = int(float(raw))
     except (TypeError, ValueError, OverflowError):
         n = MAIN_REVIEW_ROUNDS_DEFAULT
-    track = s.get("main_review", True) is True
-    return {"on": track and not reviews_off(s), "track": track,
+    return {"on": s.get("main_review", True) is True,
             "rounds": max(1, min(MAIN_REVIEW_ROUNDS_MAX, n)),
             "send": s.get("main_review_send", True) is True,
             "shell": s.get("main_review_shell", True) is True}
@@ -13833,6 +13790,7 @@ def _mr_leftovers(changes, folder, root=""):
 
 
 LEFT_FOR_NEXT = "left for the next review"
+LEFT_WHY = {"stopped": "stopped", "small points": "small points only"}       # why changes wait for the chat's next review
 _MR_REQUEST_MAX = 24000              # characters of one request of the user, for the independent tester. Reviewers get less
 MAIN_REVIEW_KEPT = "kept.json"       # in the folder of changes that nobody has reviewed yet: they wait for the chat's next review
 CLOSE_WAIT_S = 3.0                   # how long closing DeskPilot waits for a turn at work to end by itself
@@ -18145,7 +18103,12 @@ def _team_display_parts(note):
     """Separate batched reports for display only. Keep team questions and workflow updates visible."""
     boundary = r"\n\n(?=" + re.escape(_AUTO_REVIEW) + r"\n|\[Workflow update, reference material\] )"
     for part in re.split(boundary, note):
-        yield part, part.startswith(_AUTO_REVIEW + "\n")
+        rest = part
+        if keep.task(part):
+            own, rest = keep.split(part)
+            yield own, "Keep going"
+        if rest:
+            yield rest, "Automated review" if rest.startswith(_AUTO_REVIEW + "\n") else ""
 
 
 def _team_update_message(content):
@@ -19849,6 +19812,13 @@ def _monitored_env(settings, live=True):
     return env
 
 
+def _command_temp() -> str:
+    """The temp folder for a command of this thread: its reviewer's, else its agent's, else everyone's. Each is removed by itself."""
+    st = _agent_state()
+    job = getattr(getattr(st, "ctx", None), "job", None)
+    return (getattr(st, "temp", None) or getattr(job, "temp", None) or temp_files.everyone).path()
+
+
 def _child_env(extra: Optional[dict] = None) -> dict:
     """Environment for a spawned command, with Python children made to flush.
 
@@ -19881,6 +19851,9 @@ def _child_env(extra: Optional[dict] = None) -> dict:
             if not any(p and os.path.isfile(os.path.join(p.strip('"'), "python.exe")) for p in keep):
                 keep += _installed_python_dirs()
             env[k] = os.pathsep.join(keep + last)
+    home = _command_temp()
+    if home:
+        env.update(dict.fromkeys(temp_files.KEYS, home))
     if extra:
         env.update(extra)
     return env
@@ -20142,7 +20115,107 @@ def _read_limit(settings):
         return 1
 
 
-class DeskpilotApp(turns.Works):
+# What the window knows about a connection until it has asked the server. Lists and dicts here are replaced, never changed.
+_ENDPOINT_BLANK = dict(_endpoint_status="Unknown", _listed_models=[], _lab_info={}, _ctx_learned=0, _ctx_total=0, _ctx_source="")
+
+
+class _OwnModel:
+    """The app's side of `connection`: which chat's model is meant, and changing it."""
+
+    @property
+    def settings(self):
+        try:
+            return self.__dict__["_settings"]
+        except KeyError:
+            raise AttributeError("settings") from None
+
+    @settings.setter
+    def settings(self, stored):
+        self.__dict__["_settings"] = connection.Settings(stored, self._own_connection)
+
+    @settings.deleter
+    def settings(self):
+        self.__dict__.pop("_settings", None)
+
+    def _chat_connection(self, cid) -> dict:
+        """The connection of a chat, on screen or not. Without a chat: what the user picked for the next one, or the default."""
+        chat = ((self.__dict__.get("chats") or {}).get("chats") or {}).get(cid) if cid else {"model": self.__dict__.get("_pending_model")}
+        return connection.of_chat(self.settings.stored(), chat)
+
+    def _own_connection(self):
+        """For `settings`. A turn keeps the connection it began with, whatever is picked meanwhile."""
+        turn = turns.NOW.get()
+        if turn is None:
+            cid = self.__dict__.get("current_chat_id")
+            chat = ((self.__dict__.get("chats") or {}).get("chats") or {}).get(cid) if cid else {"model": self.__dict__.get("_pending_model")}
+            return connection.of_chat(self.settings.stored(), chat) if connection.choice(chat) else None
+        if turn._connection is None:
+            turn._connection = self._chat_connection(turn._run_chat_id)
+        return turn._connection
+
+    def _conn_on_screen(self) -> dict:
+        """What the top of the window shows. A turn can report to the window, so `settings` could mean another chat there."""
+        return self._chat_connection(self.__dict__.get("current_chat_id"))
+
+    def _set_chat_model(self, choice, cid=None):
+        """MAIN THREAD. The chat works with this from its next message on. {} = with the default. False = it could not be saved."""
+        cid = cid or self.current_chat_id
+        chat = self.chats["chats"].get(cid) if cid else None
+        if chat is None:
+            self._pending_model = choice or None
+        else:
+            before = chat.pop("model", None)
+            if choice:
+                chat["model"] = choice
+            if not save_chats(self.chats):
+                chat.pop("model", None)
+                if before:
+                    chat["model"] = before
+                return False
+        if cid == self.current_chat_id:
+            self.speed_label.configure(text="")
+            self._show_model()
+        return True
+
+    def _show_model(self):
+        """MAIN THREAD. The window shows another connection than before."""
+        self._update_topbar_labels()
+        self._ctx_segments = {}
+        self._refresh_ctx_topbar()
+        self._chrome_dirty = True
+
+    def choose_model(self, kind, value) -> dict:
+        """The picker at the top: the chat on screen, or the chat that is about to begin."""
+        if self._busy:
+            return {"ok": False, "error": "Wait for this chat's turn to finish."}
+        if kind == "profile" and profile_apply(self.settings, value).get("model_name"):
+            choice = {"profile": value}
+        elif kind == "model" and value in getattr(self, "_listed_models", []):
+            conn = self._conn_on_screen()
+            choice = {"profile": connection.choice(self.current_chat() or {"model": self._pending_model}).get("profile", ""),
+                      "server": conn["server_url"], "model": value}
+        elif kind == "default":
+            choice = {}
+        else:
+            return {"ok": False, "error": "Select a configured model in Settings."}
+        if not self._set_chat_model(choice):
+            return {"ok": False, "error": "Could not save the new model."}
+        return {"ok": True}
+
+    def default_model(self) -> dict:
+        """The model on screen becomes the one of new chats, and of every chat without a choice."""
+        conn = self._conn_on_screen()
+        if connection.missing(conn) or not conn.get("model_name"):
+            return {"ok": False, "error": "Choose a model first."}
+        changes = {k: conn.get(k) for k in PROFILE_KEYS}
+        if not save_settings(dict(self.settings, **changes)):
+            return {"ok": False, "error": "Could not save the new default."}
+        self.settings.update(changes)
+        self._chrome_dirty = True
+        return {"ok": True}
+
+
+class DeskpilotApp(_OwnModel, turns.Works):
     def __init__(self) -> None:
         # Split into two halves so a non-Tk UI can reuse the whole backend.
         #
@@ -20185,7 +20258,9 @@ class DeskpilotApp(turns.Works):
             pass
 
         self.chats = load_chats()
+        self._keep_wake_up(self.chats)
         self.current_chat_id: Optional[str] = None
+        self._follow_renames()
 
         # v1.1.52 (#10 mid-run steering): the MAIN thread enqueues while a turn runs and
         # the WORKER drains it at a step boundary. Dedicated lock - this is the
@@ -20302,6 +20377,8 @@ class DeskpilotApp(turns.Works):
         # (the usual case: the model declares the project on the first turn, which is
         # the turn that creates the chat). Consumed by new_chat().
         self._pending_project: Optional[str] = None
+        self._pending_model: Optional[dict] = None
+        self._pending_reviews_off = False
         # Chats whose project has been WORKED ON during this app session. The top bar
         # lights up from this set, not from the stored `project` field: a chat opened
         # from the history list is being read, not worked on, and the stored field is
@@ -21473,8 +21550,8 @@ class DeskpilotApp(turns.Works):
         t.tag_configure("error", foreground=COL["danger"], font=F(12, "bold"))
 
     def _update_topbar_labels(self) -> None:
-        url = self.settings.get("server_url", "")
-        model = self.settings.get("model_name", "")
+        conn = self._conn_on_screen()
+        url, model = conn.get("server_url") or "", conn.get("model_name") or ""
         self.top_model_label.configure(text=f"{url} · {model}")
         self._update_temp_topbar()
 
@@ -21484,7 +21561,7 @@ class DeskpilotApp(turns.Works):
         if self._closed or not model or not self._viewing_run_chat():
             return
         try:
-            url = self.settings.get("server_url", "")
+            url = self._conn_on_screen().get("server_url") or ""
             self.top_model_label.configure(text=f"{url} · {model}")
         except tk.TclError:
             pass
@@ -21546,7 +21623,8 @@ class DeskpilotApp(turns.Works):
         defaulted to something plausible: the gauge drives compaction, and an
         invented window silently changes when the app decides to summarise."""
         try:
-            want = (self.settings.get("model_name") or "").strip()
+            conn = self._conn_on_screen()
+            want = (conn.get("model_name") or "").strip()
             entry = None
             for m in entries:
                 if want and str(m.get("id", "")).strip() == want:
@@ -21559,7 +21637,7 @@ class DeskpilotApp(turns.Works):
             # Manual override first and unconditionally: it exists precisely for
             # the case where auto-detection reports a number the user knows to be
             # wrong (a model whose native length is 262K served with -c 32K).
-            total, source = _ctx_override(self.settings), "manual override"
+            total, source = _ctx_override(conn), "manual override"
             if not total:
                 total, source = _entry_context_length(entry), "/models"
             if not total and probe:
@@ -21677,6 +21755,16 @@ class DeskpilotApp(turns.Works):
             return True
         return (max(0, used - prev) / float(total)) * 100.0 >= float(rearm)
 
+    def _turn_window(self) -> int:
+        """WORKER THREAD. As _ctx_window, but it asks the server of a chat that is not on screen if nothing is known yet."""
+        conn = self._own_connection() or self._conn_on_screen()
+        if self._ctx_window() or connection.identity(conn) == connection.identity(self._conn_on_screen()):
+            return self._ctx_window()
+        window, source = agent_context_window(conn.get("server_url") or "", conn.get("api_key") or "", conn.get("model_name") or "", _ctx_override(conn))
+        if window:
+            self.__dict__.setdefault("_endpoints", {}).setdefault(connection.identity(conn), {}).update(_ctx_total=window, _ctx_source=source)
+        return window
+
     def _maybe_trigger_handoff(self) -> None:
         """After a completed turn: summarize if this chat crossed the configured
         context-usage threshold (re-arming as the gauge keeps growing). Inert when the
@@ -21709,9 +21797,15 @@ class DeskpilotApp(turns.Works):
     def _ctx_window(self) -> int:
         """Context window size as seen from a worker thread.
 
-        _ctx_total is main-thread state; read through getattr so half-built instances
-        (tests that skip __init__) never raise AttributeError inside the agentic loop."""
+        _ctx_total is that of the chat on screen. For a turn with another connection it is what is known of that one, 0 = nothing.
+        Never asks a server: see _turn_window."""
         try:
+            turn = turns.NOW.get()
+            if turn is not None and "_settings" in self.__dict__:
+                conn = self._own_connection()
+                mine = connection.identity(conn)
+                if mine != connection.identity(self._conn_on_screen()):
+                    return int(_ctx_override(conn) or self.__dict__.get("_endpoints", {}).get(mine, {}).get("_ctx_total") or 0)
             return int(getattr(self, "_ctx_total", 0) or 0)
         except (TypeError, ValueError):
             return 0
@@ -21973,8 +22067,11 @@ class DeskpilotApp(turns.Works):
             try:
                 ok = bool(self._maybe_compact_context(cid, 0, 0, msgs, force=True, why=why))
             except Exception as e:                              # noqa: BLE001
-                traceback.print_exc()
-                why["why"] = "%s: %s" % (type(e).__name__, str(e)[:200])
+                if isinstance(e, connection.Gone):
+                    why["why"] = str(e)
+                else:
+                    traceback.print_exc()
+                    why["why"] = "%s: %s" % (type(e).__name__, str(e)[:200])
             finally:
                 self._run_live.end()
             try:
@@ -22322,6 +22419,8 @@ class DeskpilotApp(turns.Works):
             with self._live_row("chat", self._main_name(), chat_id) as live:
                 live.run("handoff")
                 self._handoff_worker(chat_id, used_at, total_at)
+        except connection.Gone as e:
+            self._post(lambda m=str(e): self._set_status(m))
         except Exception:
             # Same policy as the chat worker's safety net: report it, never let a summary
             # thread die with an unhandled exception (the notes file is best-effort).
@@ -22759,10 +22858,20 @@ class DeskpilotApp(turns.Works):
         # plan the session was working to, the approved document behind it, and the checklist
         # the user could see. The new session kept the model's sampling and project but lost
         # its stated intent, and nothing said so.
-        for _k in ("temperature", "thinking", "project", "studio", "studio_tools",
-                   "plan", "plan_doc", "todos"):
+        for _k in ("temperature", "thinking", "model", "project", "studio", "studio_tools",
+                   "plan", "plan_doc", "todos", "reviews_off"):
             if src.get(_k) not in (None, "", []):
-                fresh[_k] = src[_k]
+                fresh[_k] = copy.deepcopy(src[_k])
+        if (keep.of(src) or {}).get("state") in ("on", "paused"):
+            run = fresh["keep_going"] = src.pop("keep_going")
+            if self._turns.working(source_chat_id):
+                # Two models must not work on the same step. The old turn may finish, and nothing follows it in its chat.
+                keep.moved(run, source_chat_id)
+                self.__dict__.setdefault("_paused_leads", {}).setdefault(source_chat_id, time.time())
+            self._keep_changed(source_chat_id)
+            self._keep_changed(self.current_chat_id)
+        if fresh.get("model"):
+            self._show_model()              # new_chat() has shown the default
         if getattr(self, "temp_combo", None) is not None:
             self._sync_temp_combo(fresh)
             self._sync_thinking_combo(fresh)
@@ -22831,7 +22940,7 @@ class DeskpilotApp(turns.Works):
 
     def _endpoint_readout(self, conn, state):
         """Only show results for the connection that actually made the request."""
-        if all(self.settings.get(k) == conn.get(k) for k in ("server_url", "api_key", "model_name")):
+        if connection.identity(self._conn_on_screen()) == connection.identity(conn):
             self._endpoint_status = state
             self._endpoint_revision = getattr(self, "_endpoint_revision", 0) + 1
             self._chrome_dirty = True
@@ -22845,31 +22954,33 @@ class DeskpilotApp(turns.Works):
         When /models reports no window, the engine's own admin endpoints are probed
         on the SAME worker thread - never the main thread - and the result is
         carried into the same _post so the gauge is updated once, not twice."""
-        conn = {k: self.settings.get(k) for k in PROFILE_KEYS}
-        identity = tuple(conn.get(k) for k in ("server_url", "api_key", "model_name"))
-        if identity != getattr(self, "_endpoint_identity", None):
+        conn = self._conn_on_screen()
+        identity, before = connection.identity(conn), getattr(self, "_endpoint_identity", None)
+        if identity != before:
+            # What is known about each connection stays, so going back to a chat shows it at once.
+            known = self.__dict__.setdefault("_endpoints", {})
+            if before:
+                known[before] = {k: getattr(self, k, v) for k, v in _ENDPOINT_BLANK.items()}
             self._endpoint_identity = identity
-            self._endpoint_status = "Unknown" if _ctx_override(self.settings) else "Checking"
-            self._listed_models = []
-            self._lab_info = {}
+            for k, v in {**_ENDPOINT_BLANK, "_endpoint_status": "Unknown" if _ctx_override(conn) else "Checking", **known.get(identity, {})}.items():
+                setattr(self, k, v)
             self._served_by = ""
-            self._ctx_learned = self._ctx_total = 0
-            self._ctx_source = ""
             self._chrome_dirty = True
         revision = getattr(self, "_endpoint_revision", 0)
         ticket = self._ctx_ticket = object()
-        url = (self.settings.get("server_url") or "").strip()
+        url = (conn.get("server_url") or "").strip()
         if not url:
+            self._endpoint_status = "Unknown"
             return
-        key = (self.settings.get("api_key") or "").strip()
-        want = (self.settings.get("model_name") or "").strip()
-        if _ctx_override(self.settings):
+        key = (conn.get("api_key") or "").strip()
+        want = (conn.get("model_name") or "").strip()
+        if _ctx_override(conn):
             # A manual override is authoritative; no need to ask the server.
             self._post(lambda: self._update_ctx_topbar([]) if self._ctx_ticket is ticket else None,
                        key="ctx_topbar")
             return
 
-        routing = str(self.settings.get("provider_routing") or "")
+        routing = str(conn.get("provider_routing") or "")
 
         def _worker():
             info = fetch_model_info(url, key)
@@ -22954,6 +23065,10 @@ class DeskpilotApp(turns.Works):
             "thinking": self.settings.get("new_chat_thinking", THINK_DEFAULT),  # per-chat level; Default/Off/Low/Medium/High -> enable_thinking / reasoning_effort
             "messages": [],
         }
+        if self._pending_model:
+            self.chats["chats"][cid]["model"], self._pending_model = self._pending_model, None
+        if self._pending_reviews_off:
+            self.chats["chats"][cid]["reviews_off"], self._pending_reviews_off = True, False
         # Consume any welcome-state pending values: they describe the
         # conversation the user is about to start, so the new chat inherits them.
         if self._pending_temperature is not None:
@@ -23314,7 +23429,6 @@ class DeskpilotApp(turns.Works):
             self.input_text.delete("1.0", "end")
             if text:
                 self.input_text.insert("1.0", text)
-            self._composer_nonempty = bool(text)
             self._render_chips()
         self.current_chat_id = cid
         self._sync_list_selection(cid)
@@ -23381,6 +23495,9 @@ class DeskpilotApp(turns.Works):
         self._sync_thinking_combo(chat)
         self._sync_studio_check(chat)
         self._refresh_perm_colors()
+        shown = getattr(self, "_endpoint_identity", None)               # None: the window opens, and it is asked for anyway
+        if shown and shown != connection.identity(self._conn_on_screen()):
+            self._show_model()
         self._update_temp_topbar()
         self._update_project_topbar()
         # A real conversation is now active: welcome-state pending values are stale.
@@ -23402,6 +23519,8 @@ class DeskpilotApp(turns.Works):
         self._pending_thinking = None
         self._pending_studio = None
         self._pending_project = None
+        self._pending_model = None
+        self._pending_reviews_off = False
         self._pending_plan = None
         # Restore a previously generated handoff accordion (survives chat switches;
         # v1.2.13: persist=False - a re-render, not a new handoff, and the store is
@@ -23974,13 +24093,14 @@ class DeskpilotApp(turns.Works):
     # ════════════════════════════════════════════════════════════════════
 
     def _render_team_update(self, content, ts):
-        if isinstance(content, str) and _AUTO_REVIEW in content and hasattr(self.chat_text, "runs"):
-            for part, review in _team_display_parts(content):
-                self.render_user_message(part, ts, review=review, automated=True)
+        if isinstance(content, str) and (_AUTO_REVIEW in content or keep.task(content)) and hasattr(self.chat_text, "runs"):
+            for part, folded in _team_display_parts(content):
+                self.render_user_message(part, ts, folded=folded, automated=True)
         else:
             self.render_user_message(content, ts, automated=True)
 
-    def render_user_message(self, content: Any, ts: Optional[str] = None, *, review=False, automated=False) -> None:
+    def render_user_message(self, content: Any, ts: Optional[str] = None, *, folded="", automated=False) -> None:
+        """`folded`: the name of a long message of DeskPilot itself. The page shows one line of it, which opens."""
         self.chat_text.insert("end", "\n")
         tags = ["user_hdr"]
         if hasattr(self.chat_text, "runs"):
@@ -23990,10 +24110,10 @@ class DeskpilotApp(turns.Works):
                 if isinstance(part, dict) and part.get("type") == "text")
             if raw:
                 tags.append("prompt_source:" + json.dumps(raw))
-            if review:
+            if folded:
                 key = hashlib.sha256(((ts or "") + "\n" + raw).encode("utf-8", "replace")).hexdigest()
                 tags.append("auto_review:" + key)
-        label = "Automated review" if review else "System update" if automated else "You"
+        label = folded or "System update" if automated else "You"
         self.chat_text.insert("end", label, tags)
         t = fmt_msg_time(ts)
         if t:
@@ -24088,12 +24208,21 @@ class DeskpilotApp(turns.Works):
         loaded = loaded_model_ids(info)
         name, status = normalize_model_name(model, info) if info else ("", "unknown")
         name = (name if status == "resolved" else "") or (loaded[0] if len(loaded) == 1 else "")
-        if name and name != model and all(self.settings.get(k) == conn[k] for k in ("server_url", "model_name")):
+        turn = turns.NOW.get()
+        cid = turn._run_chat_id if turn else self.current_chat_id
+        chat = self.chats["chats"].get(cid) or {}
+        if name and name != model and connection.choice(chat):
+            if all(self._chat_connection(cid).get(k) == conn[k] for k in ("server_url", "model_name")):
+                chat["model"] = {"profile": connection.choice(chat).get("profile", ""), "server": conn["server_url"], "model": name}
+                self._post(lambda: save_chats(self.chats))
+        elif name and name != model and all(self.settings.stored().get(k) == conn[k] for k in ("server_url", "model_name")):
             # Never rename the model of a newer connection.
             self.settings["model_name"] = name
             before = [h for h in (self.settings.get("model_history") or []) if isinstance(h, str) and h != name]
             self.settings["model_history"] = [name, *before][:MODEL_HISTORY_MAX]
             save_settings(self.settings)
+        if name and turn is not None and turn._connection:
+            turn._connection = dict(turn._connection, model_name=name)
         return name, loaded, info
 
     def render_error(self, text: str) -> None:
@@ -25918,13 +26047,36 @@ class DeskpilotApp(turns.Works):
         """MAIN THREAD. From now on this chat works, until `_finish_turn_ui`. Send, a message of the team and a continued
         session begin here."""
         turn = self._turns.begin(cid, self._project_of_chat(cid))
+        turn._keeps = (self._keep_run(cid) or {}).get("state") in ("on", "paused")
         turn._run_temperature = chat_temperature(chat)         # its agents work with it too
-        # The Send button is the Stop button meanwhile, so it stays enabled.
-        self.send_btn.configure(text="⏹ Stop", bg=COL["danger"], activebackground=COL["stop_hover"],
-                                command=self.stop_generation)
-        self.speed_label.configure(text="⚡ …")
-        self._refresh_revert_button()
+        if cid == self.current_chat_id:
+            # The Send button is the Stop button meanwhile, so it stays enabled.
+            self.send_btn.configure(text="⏹ Stop", bg=COL["danger"], activebackground=COL["stop_hover"],
+                                    command=self.stop_generation)
+            self.speed_label.configure(text="⚡ …")
+            self._refresh_revert_button()
         return turn
+
+    def _turn_by_itself(self, cid, note, status):
+        """MAIN THREAD. A turn that the user did not send, in any chat, on screen or not. `note` takes the user's place in the
+        chat, and it is marked (teamauto), so it is never taken for something the user wrote."""
+        chat = self.chats["chats"][cid]
+        self._own_message(cid, note)
+        turn = self._turn_start(cid, chat)
+        turns.within(turn, self._set_status, status)
+        self._turn_run(turn, chat["messages"])
+
+    def _own_message(self, cid, note):
+        """MAIN THREAD. Put a message of DeskPilot itself into this chat."""
+        message = _team_update_message(note)
+        self.chats["chats"][cid].setdefault("messages", []).append(message)
+        save_chats(self.chats)
+        if cid == self.current_chat_id:
+            try:
+                self._stick_bottom = True
+                self._render_team_update(note, message["ts"])
+            except Exception:
+                traceback.print_exc()
 
     def _turn_run(self, turn, messages):
         threading.Thread(target=turns.within, args=(turn, self._chat_worker, turn._run_chat_id, list(messages)), daemon=True).start()
@@ -25985,11 +26137,18 @@ class DeskpilotApp(turns.Works):
                 self._set_status(f"⚙ Steering queue is full ({MAX_STEER_QUEUE}) - "
                                  "wait for the current step or press Stop")
                 return False
+            self._keep_tell(self.current_chat_id, keep.said)
+            self._chat_goes_on(self.current_chat_id)         # after Pause a turn can still work
             self.input_text.delete("1.0", "end")
             self._spell_clear()      # emptied box must not keep underlines or stale hits
             self._attachments.clear()
             self._render_chips()
             return True
+        try:
+            connection.refuse(self._conn_on_screen())
+        except connection.Gone as e:
+            self._set_status(str(e))
+            return False
         # A paused ChatGPT plan refuses every request. Say so now, and the message stays in the box.
         paused = plan.blocked(self.settings.get("server_url"))
         self._plan_paused = dict(text=paused, at=time.perf_counter_ns() // 1000) if paused else {}   # `at`: said once per try
@@ -26027,6 +26186,7 @@ class DeskpilotApp(turns.Works):
         self.render_user_message(content, _ts)
 
         self._chat_goes_on(self.current_chat_id)
+        self._keep_tell(self.current_chat_id, keep.said)
         turn = self._turn_start(self.current_chat_id, chat)
         same = [t for t in self._turns.all() if t is not turn and turn._run_project
                 and project_key(t._run_project) == project_key(turn._run_project)]
@@ -26041,6 +26201,7 @@ class DeskpilotApp(turns.Works):
         if not cid or cid != self.current_chat_id:
             return {"stopping": False}
         self.__dict__.setdefault("_paused_leads", {})[cid] = time.time()
+        self._keep_held.discard(cid)
         token = self._stop_event
         lead = self._busy and self._run_chat_id == cid
         if lead:
@@ -26101,6 +26262,10 @@ class DeskpilotApp(turns.Works):
         """A new worker in the live line. Whoever adds it ends it. `about` stays there while it works."""
         return _LiveRow(self.__dict__.setdefault("_at_work", []), lambda: setattr(self, "_chrome_dirty", True), kind, who, chat, about)
 
+    def writing_now(self, cid) -> str:
+        """The last lines that the main model of this chat has written, while it writes."""
+        return next((r.end_of(3000) for r in list(self.__dict__.get("_at_work", ())) if r.now["kind"] == "chat" and r.now["chat"] == cid), "")
+
     def _chat_stopped(self, cid: str, asked: float = 0.0) -> bool:
         """The user pressed Stop in this chat and has not sent a message there since. No model and no reviewer starts in it
         by itself. What the user started by hand after that may (`asked`: when they did)."""
@@ -26109,6 +26274,7 @@ class DeskpilotApp(turns.Works):
 
     def _chat_goes_on(self, cid: str) -> None:
         """MAIN THREAD. The user sent a message: what waited for it in a stopped chat starts. Reviews of agents' work see it themselves."""
+        self._keep_held.discard(cid)
         if self.__dict__.get("_paused_leads", {}).pop(cid, None) is not None:
             self._agent_schedule()
             self._mr_next(cid, "")
@@ -26117,6 +26283,7 @@ class DeskpilotApp(turns.Works):
         cid = getattr(self, "_run_chat_id", "")
         if cid:
             self.__dict__.setdefault("_paused_leads", {}).setdefault(cid, time.time())
+            self._keep_held.discard(cid)
 
         try:
             gate = self._release_gate()
@@ -26143,7 +26310,7 @@ class DeskpilotApp(turns.Works):
     def _helper_client(self, ep):
         if plan.is_plan(self.settings.get("server_url")) and not plan.is_plan(ep["url"]):
             slot = (resolve_agent_endpoint(self.settings,ep["name"]) if ep["name"] in endpoint_names(self.settings)
-                    else consultant_slot(self.settings, ep["name"]))
+                    else reviewer_slot(self.settings, ep["name"]))
             if not slot or slot.get("fallback") or not helper_allowed(self.settings,ep["url"]) or any(
                     slot[k] != ep[k] for k in ("url","key","model")):
                 raise plan.PlanError("This consultant has not been enabled for ChatGPT.")
@@ -26161,6 +26328,8 @@ class DeskpilotApp(turns.Works):
         v1.1.94: read + write of _clients are under self._clients_lock, so a Save
         that defers (busy) cannot clear the dict while this returns a live client,
         and an invalidate that does fire is ordered against the fetch."""
+        if not url and "_settings" in self.__dict__:
+            connection.refuse(self._own_connection())       # without an address the library would ask OpenAI itself
         if plan.is_plan(url):
             return plan.Client(url)
         if plan.is_plan((getattr(self, "settings", {}) or {}).get("server_url")):
@@ -26529,10 +26698,14 @@ class DeskpilotApp(turns.Works):
                 lab.begin(chat_id, messages)
             self._chat_worker_inner(chat_id, messages, completed)
         except Exception as e:
-            traceback.print_exc()
-            runtime.failure("chat.internal_error", e)
-            self._post(lambda m=str(e): self.render_error(
-                f"Internal error during generation:\n{m}"))
+            if isinstance(e, connection.Gone):
+                text = str(e)
+            else:
+                traceback.print_exc()
+                runtime.failure("chat.internal_error", e)
+                text = f"Internal error during generation:\n{e}"
+            self._keep_tell(chat_id, keep.failed, text, isinstance(e, connection.Gone), time.time())
+            self._post(lambda: self.render_error(text))
             self._post(self._finish_turn_ui)
         finally:
             # v1.1.45 (#4b): worker-thread-only state, cleared on EVERY exit path
@@ -26582,7 +26755,7 @@ class DeskpilotApp(turns.Works):
         # turn keeps its client and model, so everything else that belongs to the connection must
         # stay with it too: routing, reply cap, request dialect and context window.
         _conn = route.conn if route else {k: self.settings.get(k) for k in PROFILE_KEYS}
-        _turn_win = [route.window if route else self._ctx_window()]
+        _turn_win = [route.window if route else self._turn_window()]
         _memory_cache = {}
         _auto_turn = any(m.get("teamauto") for m in messages[-1:] if isinstance(m,dict))
         _review_gap = _auto_turn and _COVERAGE_GAP in str(messages[-1].get("content"))
@@ -26596,7 +26769,7 @@ class DeskpilotApp(turns.Works):
             self._post(lambda label=route.display['label']: self.render_note("Model Lab / " + label))
 
         def _same_conn() -> bool:
-            return all(self.settings.get(k) == _conn[k] for k in ("server_url", "model_name"))
+            return all(self._conn_on_screen().get(k) == _conn[k] for k in ("server_url", "model_name"))
 
         def _win() -> int:
             if route and route.window:
@@ -26662,6 +26835,9 @@ class DeskpilotApp(turns.Works):
         turn_limit = _turn_time_limit(self.settings)
         turn_deadline = (time.monotonic() + turn_limit) if turn_limit else None
 
+        # The message that this turn answers: DeskPilot's own, or one of the user's?
+        _by_itself = next((bool(m.get("teamauto")) for m in reversed(messages) if m.get("role") == "user"), False)
+
         def closing(why="", failed=False):
             """The line under the last message: what DeskPilot counted, what is still open and why the reply ended early.
             The reason for a failure is in red already, so the window gets it only once."""
@@ -26726,8 +26902,9 @@ class DeskpilotApp(turns.Works):
                     _team = self._agent_inbox_take(chat_id)
                 except Exception:
                     _team = ""
+                watch.team |= bool(_team)
+                _team = "\n\n".join(filter(None, (_team, _by_itself and self._keep_last_call(chat_id))))
                 if _team:
-                    watch.team = True
                     _review_gap |= _COVERAGE_GAP in _team
                     _last = messages[-1] if messages else None
                     if isinstance(_last, dict) and _last.get("role") == "user":
@@ -27001,6 +27178,8 @@ class DeskpilotApp(turns.Works):
                 _msg = ("\u23f1 Turn stopped after the " + str(turn_limit) +
                         " s time limit (" + str(step) + " tool steps).")
                 closing(_msg)
+                self._keep_tell(chat_id, keep.turn_over, _by_itself, "Your last turn ran into the time limit for one turn. Look at "
+                                "what is already done before you go on.")
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
                 self._post(lambda m=_msg: self._finish_turn_ui(status=m))
                 return
@@ -27063,7 +27242,10 @@ class DeskpilotApp(turns.Works):
                 runtime.failure("chat.message_failed", reply.error,
                                 reply.why if reply.error is None or isinstance(reply.error, plan.PlanError) else "", step=step)
                 messages.append(dict(said if kept else {"role": "assistant", "content": "", "ts": now}, finish_reason="failed"))
-                closing("Message failed: " + failure_words(reply.why, configured_keys(getattr(self, "settings", None))), failed=True)
+                why = failure_words(reply.why, configured_keys(getattr(self, "settings", None)))
+                closing("Message failed: " + why, failed=True)
+                self._keep_tell(chat_id, keep.failed, why, plan.blocked(_conn.get("server_url")) or getattr(
+                    reply.error, "status_code", None) in (401, 402, 403), time.time())
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
                 self._post(lambda: self.render_error(words))
                 self._post(lambda: self._endpoint_readout(_conn, state))
@@ -27090,6 +27272,8 @@ class DeskpilotApp(turns.Works):
                 thoughts.keep((_conn.get("server_url"), model), said, reply.thoughts)
                 why = failure_words(reply.why, configured_keys(getattr(self, "settings", None)))
                 closing(why[:1].upper() + why[1:])
+                self._keep_tell(chat_id, keep.turn_over, _by_itself, why and "Your last answer was cut off (%s). Look at what is already "
+                                "done before you go on." % why.rstrip("."))
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
                 if completed is None:
                     self._post(lambda c=reply.text: self._ui_turn_complete(c))
@@ -27258,6 +27442,9 @@ class DeskpilotApp(turns.Works):
                             _defer = "The preceding command moved to " + _moved + "."
                         elif getattr(self, "_steer_queue", None) and not self._stop_event.is_set():
                             _defer = "New instructions arrived during the preceding command."
+                    if name not in PLAN_ALLOWED_TOOLS and name != "todo_write" and not str(result).lstrip().upper().startswith(("ERROR", "DENIED")) \
+                            and self._keeps_going(chat_id):
+                        self._keep_tell(chat_id, keep.acted)
                     if name == "apply_agent_changes" and str(result).endswith("\n"+_APPLY_GAP):
                         _apply_gap = True
                     # Classify the actual tool receipt before appending advice.
@@ -27350,10 +27537,16 @@ class DeskpilotApp(turns.Works):
             if _circling and self._steer_queue:             # the user has already written: the model gets that instead
                 steps, _circling = loops.Steps(), None
             if _circling:
-                # Every call has its answer, so the next message goes on from here. Until then nothing starts by itself.
-                closing("Paused: the model did the same step %d times and got the same result (%s). Send a message to go on, "
-                        "best with a hint about what to do instead." % _circling)
-                self.__dict__.setdefault("_paused_leads", {}).setdefault(chat_id, time.time())
+                # Every call has its answer, so the next message goes on from here. Until then nothing starts by itself, except
+                # with Keep going: there it is a start without progress.
+                if self._keeps_going(chat_id):
+                    self._keep_tell(chat_id, keep.turn_over, _by_itself, "You did the same step %d times and got the same result (%s). "
+                                    "Try something else this time." % _circling)
+                    closing("The model did the same step %d times and got the same result (%s)." % _circling)
+                else:
+                    closing("Paused: the model did the same step %d times and got the same result (%s). Send a message to go on, "
+                            "best with a hint about what to do instead." % _circling)
+                    self.__dict__.setdefault("_paused_leads", {}).setdefault(chat_id, time.time())
                 self._post(lambda cid=chat_id, m=list(messages): self._ui_sync_messages(cid, m))
                 self._post(lambda: self._finish_turn_ui(status="Paused: the model was repeating itself"))
                 return
@@ -28988,22 +29181,47 @@ class DeskpilotApp(turns.Works):
         item each time, so a stale item cannot survive by omission and there is
         no per-item id to keep in sync across turns. Ids are the thing that makes
         incremental todo tools buggy in practice.
+
+        With Keep going the checklist decides how the work goes on, so nothing may vanish from it by omission: there
+        the model sends what changes, and keep.merge puts it into the list. That holds for the whole turn, also when the
+        user turns Keep going off meanwhile.
         """
-        if not isinstance(items, list) or not items:
+        run = self._keep_run(getattr(self, "_run_chat_id", None) or self.current_chat_id)
+        going = self._keeps or bool(run) and run["state"] != "ended"
+        if going and items is None:
+            items = []
+        if not isinstance(items, list) or not items and not going:
             return 'ERROR: `items` must be a non-empty list of {"text": ..., "done": true/false}.'
         out = []
-        for it in items[:PLAN_TODOS_MAX]:
+        for it in items:
             if not isinstance(it, dict):
                 continue
             t = str(it.get("text") or "").strip()
             if t:
-                out.append({"text": t[:300], "done": bool(it.get("done"))})
-        if not out:
+                out.append({"text": t[:300], "done": bool(it.get("done")), "needs_user": it.get("needs_user"),
+                            "drop": it.get("drop") is True})
+        if items and not out:
             return "ERROR: no item had usable text."
-        if not self._chat_mutate(lambda c: c.__setitem__("todos", out)):
+        kept: List[str] = []
+        cut = [r["text"] for r in out[PLAN_TODOS_MAX:]]
+        shown: List[str] = []
+
+        def go(chat):
+            run, rows = keep.of(chat), out[:PLAN_TODOS_MAX]
+            if going:
+                run = run or keep.new((), 0, 0)
+                rows, kept[:], cut[:] = keep.merge(run, out, todos_of(chat), PLAN_TODOS_MAX)
+                shown[:] = ["[%s] %s" % (dict(aside="needs the user").get(state, state), s) for s, state in keep.state_of(run, rows)]
+            out[:] = chat["todos"] = [dict(text=r["text"], done=r["done"]) for r in rows]
+        asked = bool(items)
+        if not self._chat_mutate(go):
             return "ERROR: could not save the checklist (no running conversation, or the UI did not answer)."
         done = sum(1 for o in out if o["done"])
-        return "Checklist saved: %d/%d done." % (done, len(out))
+        if not asked:
+            return "The checklist, %d/%d done:\n%s" % (done, len(out), "\n".join(shown) or "(empty)")
+        return "Checklist saved: %d/%d done." % (done, len(out)) + (
+            " Still on it, because you did not send them: %s. Send drop=true for a step that is not needed any more." % keep.names(kept)
+            if kept else "") + (" The list holds %d steps, so there was no room for %d: %s." % (PLAN_TODOS_MAX, len(cut), keep.names(cut)) if cut else "")
 
     # ── Batch 8 (A3): the subagent ───────────────────────────────────────────
     def _agent_tools(self, workspace: str = "") -> list:
@@ -30057,7 +30275,7 @@ class DeskpilotApp(turns.Works):
             job.read = job.notified = False             # a fresh report for the lead
             _d = res.get("diff") or {}
             job.pending_n = sum(len(_d.get(k) or []) for k in ("changed", "added", "deleted"))
-            if want_review and new == "idle" and not job.ctx.cancel.is_set() and agent_review_on(self.settings):
+            if want_review and new == "idle" and not job.ctx.cancel.is_set() and self._agent_review_on(job.chat_id):
                 started_review = self._agent_review_mark(job, explicit=False)
             if new == "idle":
                 job.idle_since = time.time()
@@ -30092,7 +30310,7 @@ class DeskpilotApp(turns.Works):
         """Review this task's result automatically? An EDIT agent that finished with a report and
         changed something, reviews switched on, and fewer than AGENT_REVIEW_AUTO_ROUNDS done."""
         try:
-            if getattr(job, "workflow", None) or not agent_review_on(self.settings):
+            if getattr(job, "workflow", None) or not self._agent_review_on(job.chat_id):
                 return False
             if str(getattr(job.ctx, "mode", "") or "edit") != "edit":
                 return False
@@ -30521,7 +30739,7 @@ class DeskpilotApp(turns.Works):
         try:
             got = claude_code.ask(prompt, system=system, form=reviewer.FORM["function"]["parameters"], env=_child_env(), stop=stop,
                                   model=rv["alias"], effort=rv["effort"], turns=steps + 5 if steps > 0 else 0, heard=heard, kill=_kill_process, hold=self._claude_hold,
-                                  tokens=agent_step_limit(self.settings, "review_task_tokens", 0), quiet=AGENT_REVIEW_TIMEOUT_S, **place)
+                                  tokens=agent_step_limit(self.settings, "review_task_tokens", 0), quiet=review_silence(self.settings), **place)
             meter(got)
             said = got["text"] if got["form"] is None else json.dumps(got["form"], ensure_ascii=False, indent=1)
             out.update(used=got["used"], tok_in=got["tok_in"], tok_out=got["tok_out"], replies=["## Reply 1 (%s)\n\n%s" % (got["model"], said)])
@@ -30607,7 +30825,7 @@ class DeskpilotApp(turns.Works):
             extra.update(chat_thinking_extra_body(self.chats["chats"].get(chat), rv["url"]) or {})
         if extra:
             request["extra_body"] = extra
-        if rv["pick"] in ("consultant", "consultant2"):
+        if rv["pick"] not in ("main", "claude"):
             chosen = consultant_apply(settings, rv, request)
             if chosen:
                 report("Consultant: " + chosen)
@@ -30633,17 +30851,20 @@ class DeskpilotApp(turns.Works):
         ours = dict(workspace=str(ws or ""), writing=False, reviewing=True, review_project=str(project or ""))
         before = {k: getattr(st, k, type(v)()) for k, v in ours.items()}
         st.__dict__.update(ours)
+        st.temp = temp_files.Commands()
         try:
             out = self._claude_review(rv, prompt, system, place, steps, cancel.is_set, report, live, lambda got: self._claude_meter(
                 role, got, cid=chat, project=project, actor=actor)) if claude else reviewer.run(
                                client, request, system=system, prompt=prompt, tools=tools, execute=execute, stop=cancel.is_set, watch=watch,
-                               quiet=AGENT_REVIEW_TIMEOUT_S, steps=steps, tokens=agent_step_limit(settings, "review_task_tokens", 0),
+                               quiet=review_silence(settings), steps=steps, tokens=agent_step_limit(settings, "review_task_tokens", 0),
                                window=window, learn=lambda why: agent_note_overflow(rv["url"], rv["model"], why),
                                inline=lambda: self._review_inline_text(ws, diff),
                                fixed=("max_tokens",) if "max_tokens" in request else ())      # a limit here is the user's own
         finally:
             live.end()
             st.__dict__.update(before)
+            st.temp.done()
+            st.temp = None
         return dict(out, **{k: rv[k] for k in ("role", "pick", "name", "where", "model")})
 
     def _agent_review_run(self, job, diff: dict, plan: dict) -> None:
@@ -31008,6 +31229,9 @@ class DeskpilotApp(turns.Works):
         try:
             with self._agent_lock:
                 live = [j.uid for j in self._agent_reg().values() if j.state not in AGENT_GONE]
+                gone = [j.temp for j in self._agent_reg().values() if j.state in AGENT_GONE]
+            for temp in gone:
+                temp.done()
             prune_agent_workspaces(protect=live)
             prune_agent_transcripts()     # Batch C: the newest AGENT_TRANSCRIPTS_KEEP survive
         except Exception:
@@ -31777,12 +32001,12 @@ class DeskpilotApp(turns.Works):
             st = self._mr_state()
             last = messages[-1] if messages else None
             user = isinstance(last, dict) and last.get("role") == "user" \
-                and not last.get("teamauto")
+                and (not last.get("teamauto") or bool(keep.task(_mr_words(last))))
             with st["lock"]:
                 beside = list(st["turns"].values())                     # chats that work at the same time
                 st["turns"][threading.get_ident()] = t = {
                     "cid": str(chat_id or ""), "tok": uuid.uuid4().hex[:12], "synced": False,
-                    "request": _mr_words(last)[:_MR_REQUEST_MAX] if user else "",
+                    "request": (keep.task(_mr_words(last)) or _mr_words(last))[:_MR_REQUEST_MAX] if user else "",
                     "mirror": None, "mirror_err": "", "t": time.time(),
                     "stop": getattr(self, "_stop_event", None),          # this turn's own
                     "over": threading.Event(),                          # its changes are collected
@@ -31791,10 +32015,27 @@ class DeskpilotApp(turns.Works):
                     "project": str(getattr(self, "_run_project", "") or "")}
                 for other in beside:
                     other["beside"].append(t)
+                small = st.setdefault("small", {}).pop(str(chat_id or ""), set())
                 if user:
                     st["rounds"][str(chat_id or "")] = 0
+                else:
+                    # The files of a review that had small points only, and what `_mr_only_small` needs.
+                    t["small"], t["asked"], t["messages"] = small, last, messages
         except Exception:
             pass
+
+    @staticmethod
+    def _mr_only_small(t: dict) -> Set[str]:
+        """The files that this turn could change without a review of its own, because it did nothing but answer small points: since
+        the message it began with, nobody told it anything else, and it used only tools that work on files."""
+        used: Set[str] = set()
+        for m in reversed(t.get("messages") or [] if t.get("small") else []):
+            if m is t["asked"]:
+                return t["small"] if used <= MAIN_REVIEW_SMALL_TOOLS else set()
+            if m.get("role") == "user" and (m.get("team") or not model_call.own_note(_mr_words(m))):
+                return set()
+            used.update(str((c.get("function") or {}).get("name")) for c in m.get("tool_calls") or ())
+        return set()                             # the chat was compacted meanwhile, or more news came with the message
 
     def _mr_mine(self, t: dict, m: MainReviewMirror, changes: List[dict], start: dict) -> Tuple[List[dict], str]:
         """(this turn's changes, a note for its reviewers). A chat that worked at the same time can have made some of them.
@@ -31859,7 +32100,7 @@ class DeskpilotApp(turns.Works):
             if gate and (gate.root/'installer/release_guard.py').is_file():
                 t['release_base'] = gate.observe()
             t["synced"] = True
-            if not main_review_settings(self.settings)["track"]:
+            if not main_review_settings(self.settings)["on"]:
                 return
             root = self._mr_root()
             if root is None:
@@ -31919,7 +32160,8 @@ class DeskpilotApp(turns.Works):
                     gate.start(t['tok'], baseline=t.get('release_base'))
                     gate.gap(t['tok'], reason)
 
-            if not cfg["track"] or self._closed or only_apply:
+            self._keep_tell(cid, keep.worked_on, list(cp))
+            if not cfg["on"] or self._closed or only_apply:
                 record_gap('interrupted, disabled or apply-only review')
                 if m:
                     m.discard(t["tok"])
@@ -32005,10 +32247,11 @@ class DeskpilotApp(turns.Works):
                     automatic = _mr_automatic_changes(changes, t.get("snapshots") or {}, m.root, dest, cp, m)
                 except (OSError, ValueError, RuntimeError):
                     pass  # Uncertain provenance or missing copy: review every change.
+            self._keep_tell(cid, keep.worked_on, [str(Path(m.root) / c["rel"]) for c in automatic] if m else [])
             left_out: List[dict] = []
             root = m.root if m else ""
             kept: List[Tuple[Path, dict]] = []
-            if cfg["on"] and not (t.get("stop") and t["stop"].is_set()):      # a stopped turn keeps its own changes only
+            if self._main_review_on(cid) and not (t.get("stop") and t["stop"].is_set()):      # a stopped turn keeps its own changes only
                 with st["lock"]:                 # one that has started since is no longer in the line
                     line = st.get("queue", {}).get(cid, [])
                     waiting = [r for r in line if r["root"] == str(root) and not _mr_by_itself(r)]
@@ -32031,8 +32274,8 @@ class DeskpilotApp(turns.Works):
                     kept, waiting = [], []       # what was stopped waits for the turn after this one
             asked = [x for _, old in reversed(kept) for x in old["asked"]] + [t.get("request") or ""]     # by turn, the oldest first
             note = "; ".join(dict.fromkeys(x for x in (*(old["note"] for _, old in reversed(kept)), note) if x))
-            skip = "" if cfg["on"] else "Reviews off"
-            if (cfg["on"] and automatic and not (t.get("before_build") or t.get("release") or t.get("applies"))
+            skip = "Reviews off" if self._reviews_off(cid) else ""
+            if (not skip and automatic and not (t.get("before_build") or t.get("release") or t.get("applies"))
                     and "apply_agent_changes" not in (t.get("tools") or ())):
                 try:
                     seen_quick = st.setdefault("quick", set())       # where nothing is mirrored: until DeskPilot closes
@@ -32070,6 +32313,9 @@ class DeskpilotApp(turns.Works):
                     traceback.print_exc()        # review every change
             if not skip and automatic and t.get("stop") and t["stop"].is_set():
                 skip = "stopped"                 # reviewed with the next changes in this chat
+            elif (not skip and automatic and not kept and {c["rel"] for c in automatic} <= self._mr_only_small(t)
+                    and not (t.get("before_build") or t.get("release") or t.get("release_base") or t.get("applies"))):
+                skip = "small points"            # so are these
             capped = not skip and done >= cfg["rounds"]
             if not (skip or capped or t.get("before_build") or t.get("release") or t.get("release_base")):
                 try:
@@ -32087,7 +32333,7 @@ class DeskpilotApp(turns.Works):
                    "project": t.get("project") or "", "selection": t.get("selection", ""),
                    "mirror": m, "capped": capped, "skip": skip, "before_build": t.get("before_build", False),
                    "asked": asked,
-                   "kept_in": str(dest) if skip == "stopped" else ""}
+                   "kept_in": str(dest) if skip in LEFT_WHY else ""}
             if t.get("observations"):
                 rec["observations"] = tuple((event, count) for event, count in t["observations"])
                 rec["older_observations"] = bool(t.get("older_observations"))
@@ -32112,7 +32358,7 @@ class DeskpilotApp(turns.Works):
                 if skip or capped or not automatic:
                     gate.gap(t['tok'], 'stopped before it was finished' if skip == 'stopped' else
                              'disabled review' if skip else 'round limit' if capped else 'no reviewable changes')
-            if skip == "stopped" or automatic and not (skip or capped or _mr_by_itself(rec)):
+            if skip in LEFT_WHY or automatic and not (skip or capped or _mr_by_itself(rec)):
                 # Until a review of them is done. The review itself may never start: DeskPilot can be closed or crash.
                 self._mr_keep(dest, dict(cid=cid, root=str(root), changes=automatic + left_out, asked=asked, note=note, at=int(ended * 1e9)))
                 if cid not in self.chats["chats"]:       # it was deleted meanwhile
@@ -32126,7 +32372,7 @@ class DeskpilotApp(turns.Works):
                 finally:
                     with st["lock"]:
                         st["posted"].discard(dest)
-            if skip != "stopped":
+            if skip not in LEFT_WHY:
                 with st["lock"]:                 # its review is about to start, so the next turn must not take these changes
                     st["posted"].add(dest)
             self._post(launch)
@@ -32251,7 +32497,7 @@ class DeskpilotApp(turns.Works):
         try:
             chat = (self.chats.get("chats") or {}).get(rec["cid"])
             msgs = list((chat or {}).get("messages") or [])
-            ask, auto, reply = "", "", ""
+            ask, auto, reply, step = "", "", "", ""
             for m in reversed(msgs):
                 if not isinstance(m, dict):
                     continue
@@ -32259,13 +32505,15 @@ class DeskpilotApp(turns.Works):
                 if m.get("role") == "assistant" and not reply and c.strip():
                     reply = c
                 if m.get("role") == "user":
-                    if m.get("teamauto"):
-                        auto = auto or c
+                    if keep.task(c) and m.get("teamauto"):
+                        step = step or keep.task(c)
+                    elif m.get("teamauto"):
+                        auto = auto or ("" if step else c)
                     elif not model_call.own_note(c):
-                        ask = c
+                        ask = step + "\n\nWhat the user wrote before that:\n" + c if step else c
                         break
             if not rec.get("manual"):
-                if (reviews_off(self.settings) and rec["changes"] and not (rec.get("skip") or rec.get("capped"))):
+                if (self._reviews_off(rec["cid"]) and rec["changes"] and not (rec.get("skip") or rec.get("capped"))):
                     rec["skip"] = "Reviews off"  # ticked while the changes were being collected
                     st = self._mr_state()
                     with st["lock"]:             # it used up no round
@@ -32309,11 +32557,15 @@ class DeskpilotApp(turns.Works):
                     if rec["skip"] == "quick job":
                         self._mr_note(rec["cid"], "Quick job: no review was started for %d changed file(s). Use Agents > "
                                                   "Review last changes if you want one." % len(rec["changes"]))
-                    elif rec["skip"] == "stopped":
-                        self._mr_note(rec["cid"], _mr_waits(len(rec["changes"]), ", or now with Agents > Review last changes"))
+                    elif rec["skip"] in LEFT_WHY:
+                        self._keep_tell(rec["cid"], keep.reviewed, "the last changes were not reviewed", 0)
+                        self._mr_note(rec["cid"], ("The review had small points only, so the fixes start no new round. "
+                                                   if rec["skip"] == "small points" else "") +
+                                      _mr_waits(len(rec["changes"]), ", or now with Agents > Review last changes"))
                     self._mr_mark_unreviewed(rec, msgs)
                     return
                 if rec.get("capped"):
+                    self._keep_tell(rec["cid"], keep.reviewed, "the last changes were not reviewed", 0)
                     self._mr_note(rec["cid"], "%d changed file(s) were not reviewed because the automatic round limit was reached. Use Agents > Review last changes." % len(rec["changes"]))
                     self._mr_mark_unreviewed(rec, msgs)
                     return
@@ -32393,7 +32645,7 @@ class DeskpilotApp(turns.Works):
         row = self._mr_reply_row(rec, msgs)
         if row is not None:
             row["dp_checks"] = "%s \u00b7 %d changed file(s) %s" % (
-                row.get("dp_checks") or "DeskPilot", len(rec["changes"]), LEFT_FOR_NEXT + " (stopped)" if rec.get("skip") == "stopped"
+                row.get("dp_checks") or "DeskPilot", len(rec["changes"]), "%s (%s)" % (LEFT_FOR_NEXT, LEFT_WHY[rec["skip"]]) if rec.get("skip") in LEFT_WHY
                 else "not reviewed automatically (%s)" % (rec.get("skip") or "round limit"))
             if not getattr(self, "_busy", False):       # otherwise the end of the turn saves it
                 save_chats(self.chats)
@@ -32718,7 +32970,7 @@ class DeskpilotApp(turns.Works):
     def _mr_start(self, rec: dict) -> None:
         """MAIN THREAD. Mark review.md as in progress, say so, and run the reviewers."""
         revs, why = rec.get("revs") or [], str(rec.get("rnote") or "")
-        names = " and ".join(r["name"] for r in revs)
+        names = " and ".join(", ".join(r["name"] for r in revs).rsplit(", ", 1))
         fewer = why if sum(bool(r.get("pick")) for r in revs) < len(reviewer_picks(self.settings)) else ""
         st = self._mr_state()
         if fewer == st.get("fewer", ""):         # said already
@@ -32738,26 +32990,42 @@ class DeskpilotApp(turns.Works):
                 cur["th"] = th
         th.start()
 
+    def _reviews_off(self, cid) -> bool:
+        """ANY THREAD. The Reviews off box of this chat, or of the chat that is about to begin."""
+        return reviews_off(((self.__dict__.get("chats") or {}).get("chats") or {}).get(cid)) if cid else \
+            bool(self.__dict__.get("_pending_reviews_off"))
+
+    def _main_review_on(self, cid) -> bool:
+        """Are the main model's edits in this chat reviewed by themselves?"""
+        return main_review_settings(self.settings)["on"] and not self._reviews_off(cid)
+
+    def _agent_review_on(self, cid) -> bool:
+        """Is the work of this chat's agents reviewed by itself?"""
+        return bool(self.settings.get("agent_review", True)) and not self._reviews_off(cid)
+
     def _set_reviews_off(self, off: bool) -> None:
-        """MAIN THREAD. The Reviews off box. Ticking it also stops the reviews that are running or
-        waiting; agents keep working. The review settings themselves are left alone."""
-        self.settings["reviews_off"] = bool(off)
-        save_settings(self.settings)
+        """MAIN THREAD. The Reviews off box of the chat on screen. Ticking it also stops the reviews that are running
+        or waiting there; agents keep working. Other chats and the review settings are left alone."""
+        cid = self.current_chat_id
+        chat = self.chats["chats"].get(cid) if cid else None
+        if chat is None:
+            self._pending_reviews_off = bool(off)
+        else:
+            chat.pop("reviews_off", None)
+            if off:
+                chat["reviews_off"] = True
+            save_chats(self.chats)
         n = 0
-        if off:
-            st = self._mr_state()
-            with st["lock"]:
-                cids = {*st.get("running", {}), *st.get("queue", {}), *st.get("shown", {})}
-            for cid in cids:
-                n += self._mr_cancel(cid, "Reviews were turned off before this one started.")
+        if off and chat is not None:
+            n = self._mr_cancel(cid, "Reviews were turned off before this one started.")
             with self._agent_lock:
                 for job in list(self._agent_reg().values()):
                     event = getattr(job, "review_cancel", None)
-                    if event is not None and not event.is_set():
+                    if job.chat_id == cid and event is not None and not event.is_set():
                         event.set()
                         n += 1
-        self._set_status(("Reviews off: nothing is reviewed until you untick it" + (
-            " \u00b7 stopping %d review%s" % (n, "" if n == 1 else "s") if n else "")) if off else "Reviews are on again")
+        self._set_status(("Reviews off: nothing in this chat is reviewed until you untick it" + (
+            " \u00b7 stopping %d review%s" % (n, "" if n == 1 else "s") if n else "")) if off else "Reviews are on again in this chat")
         self._chrome_dirty = True
 
     def _mr_cancel(self, cid: str, why: str) -> int:
@@ -32792,7 +33060,7 @@ class DeskpilotApp(turns.Works):
                     run.pop(chat_id, None)
                 if chat_id not in run:
                     q = st.setdefault("queue", {}).get(chat_id) or []
-                    if q and (closed or not main_review_settings(self.settings)["on"]):
+                    if q and (closed or not self._main_review_on(chat_id)):
                         dropped = list(q)        # switched off (or closing) while they waited
                         q.clear()
                     if q and not self._chat_stopped(chat_id):
@@ -33216,6 +33484,9 @@ class DeskpilotApp(turns.Works):
         elif rec.get("kept_in") and not nobody:      # a stopped turn's changes, reviewed by hand: they wait for no other review
             self._mr_unkeep(rec["kept_in"])
         self._mr_mark_reviewed(rec)
+        if not rec.get("manual"):
+            self._keep_tell(rec["cid"], keep.reviewed, "no review" if nobody else "" if all(map(reviewer.settled, reviews)) else
+                            "the last review: " + rec["said"], int(not nobody))
         try:
             cfg = main_review_settings(self.settings)
             head = "\U0001F50D Review of the assistant's edits (%s): %s" % (round_words(rec["round"], rec.get("rounds")), rec["said"])
@@ -33231,8 +33502,9 @@ class DeskpilotApp(turns.Works):
             # before a build, so that it can go on without polling. It gets everything else that is not plainly clean with its
             # next turn. A review that the user cancelled wakes nobody, and only what was found by then counts.
             news = any(map(reviewer.news, reviews))
-            cancelled, requested = rec.get("stop_requested"), rec.get("before_build") and cfg["on"]
-            told = news and cfg["on"] if cancelled else requested or any(reviewer.gate(r) != "complete" for r in reviews)
+            on = self._main_review_on(rec["cid"])
+            cancelled, requested = rec.get("stop_requested"), rec.get("before_build") and on
+            told = news and on if cancelled else requested or any(reviewer.gate(r) != "complete" for r in reviews)
             if rec.get("manual") or not cfg["send"] or not told:
                 return
             st = self._mr_state()
@@ -33278,6 +33550,9 @@ class DeskpilotApp(turns.Works):
             st = self._mr_state()
             with st["lock"]:
                 recs = st["inbox"].pop(str(chat_id or ""), [])
+                # What the next turn answers. If these are small points only, its fixes need no review of their own.
+                st.setdefault("small", {})[str(chat_id or "")] = {c["rel"] for r in recs for c in r["changes"]} if recs and all(
+                    reviewer.small_points(r["reviews"]) and not r.get("before_build") for r in recs) else set()
                 if hasattr(self, "_recovery"):
                     for item in recs:
                         self._recovery.finish("findings:" + str(item.get("dir")))
@@ -33323,7 +33598,7 @@ class DeskpilotApp(turns.Works):
         or the last working agent finished). Only RECORDED here; _agent_autowake_try fires it on
         the main thread when the conditions allow. Never raises."""
         try:
-            if not self.settings.get("agent_autowake", True):
+            if not self.settings.get("agent_autowake", True) and not self._keeps_going(chat_id):
                 return
             with self._agent_lock:
                 want = getattr(self, "_autowake_want", None)
@@ -33334,20 +33609,8 @@ class DeskpilotApp(turns.Works):
             pass
 
     def _user_typing(self) -> bool:
-        """True while the user has something in the composer or typed a moment ago."""
-        try:
-            if time.time() - float(getattr(self, "_composer_t", 0.0) or 0.0) < AGENT_TYPING_GRACE_S:
-                return True
-            if getattr(self, "_composer_nonempty", False):
-                return True
-            box = getattr(self, "input_text", None)
-            if box is not None and str(box.get("1.0", "end-1c")).strip():
-                return True
-            if getattr(self, "_attachments", None):
-                return True
-        except Exception:
-            return False
-        return False
+        """The user typed a moment ago. A draft that lies in the box holds nothing up: a turn that starts leaves it alone."""
+        return time.time() - getattr(self, "_composer_t", 0.0) < AGENT_TYPING_GRACE_S
 
     def _batch_review_wake(self, cid):
         """Hold routine updates while another review finishes, never an urgent event."""
@@ -33377,14 +33640,14 @@ class DeskpilotApp(turns.Works):
         """'' when a lead turn may start in `chat_id` now, else why not (for tests and logs)."""
         if self._chat_stopped(chat_id):
             return "auto-wake is off"
+        if self._keeps_going(chat_id):
+            return "Keep going decides"             # _keep_tick
         if not self.settings.get("agent_autowake", True):
             return "auto-wake is off"
         if self._closed:
             return "closing"
-        if self._busy:
+        if self._turns.working(chat_id):
             return "a turn is running"
-        if str(getattr(self, "current_chat_id", "") or "") != chat_id:
-            return "that chat is not on screen"
         if self._user_typing():
             return "the user is typing"
         if not self._agent_inbox_pending(chat_id):
@@ -33397,7 +33660,7 @@ class DeskpilotApp(turns.Works):
 
     def _agent_autowake_try(self) -> None:
         """MAIN THREAD (the pump). Fire one pending auto-wake if allowed. A request that cannot
-        fire yet stays pending (the chat is not on screen, the user is typing, or - v1.2.175 - the
+        fire yet stays pending (the chat works, the user is typing, or - v1.2.175 - the
         hourly limit is reached: it waits for the oldest wake to age out instead of being dropped,
         so the last agent's report still wakes the lead). One with nothing left to say is dropped
         (the user's own message read the news)."""
@@ -33435,9 +33698,7 @@ class DeskpilotApp(turns.Works):
             return                                  # one turn at a time
 
     def _agent_autowake_start(self, chat_id: str) -> bool:
-        """MAIN THREAD. Start a lead turn whose prompt is the team update - the same steps as
-        send_message, with the update as the user turn (marked teamauto, so it is never taken
-        for something the user wrote)."""
+        """MAIN THREAD. Start a lead turn whose prompt is the team update."""
         chat = (self.chats.get("chats") or {}).get(chat_id)
         if chat is None or self._turns.working(chat_id) or self._chat_stopped(chat_id):
             return False
@@ -33449,19 +33710,180 @@ class DeskpilotApp(turns.Works):
             times = self._autowake_times = {}
         times.setdefault(chat_id, []).append(time.time())
         times[chat_id] = [t for t in times[chat_id] if time.time() - t < 3600]
-        update = _team_update_message(note)
-        _ts = update["ts"]
-        chat.setdefault("messages", []).append(update)
-        save_chats(self.chats)
-        try:
-            self._stick_bottom = True
-            self._render_team_update(note, _ts)
-        except Exception:
-            pass
-        turn = self._turn_start(chat_id, chat)
-        self._set_status("\U0001F916 Your team has news - the assistant is reading it")
-        self._turn_run(turn, chat["messages"])
+        self._turn_by_itself(chat_id, note, "\U0001F916 Your team has news - the assistant is reading it")
         return True
+
+    # -- Keep going: keep_going.py has the rule, and this gives it the facts and does what it says. MAIN THREAD, unless it says so. --
+
+    @property
+    def _keeping(self) -> Set[str]:
+        """The chats in which it is on."""
+        return self.__dict__.setdefault("_keep_chats", set())
+
+    @property
+    def _awake(self) -> stay_awake.Awake:
+        return self.__dict__.setdefault("_stay_awake", stay_awake.Awake())
+
+    @property
+    def _keep_held(self) -> set:
+        """The chats that Keep going holds, as after Pause. A Stop by the user takes its place, and only the user ends that one."""
+        return self.__dict__.setdefault("_keep_holds", set())
+
+    def _keep_run(self, cid) -> Optional[dict]:
+        return keep.of(((getattr(self, "chats", None) or {}).get("chats") or {}).get(cid))
+
+    def _keeps_going(self, cid) -> bool:
+        """ANY THREAD."""
+        return cid in self._keeping and (self._keep_run(cid) or {}).get("state") == "on"
+
+    @staticmethod
+    def _keep_wake_up(chats):
+        """As DeskPilot opens. It never goes on by itself then: nobody may be there, and nobody has said so."""
+        for chat in (chats.get("chats") or {}).values():
+            run = keep.of(chat)
+            if run and run["state"] == "on":
+                keep.pause(run, "closed", run["since"])
+
+    def _keep_start(self, cid, hours) -> bool:
+        """The user has turned it on."""
+        chat = self.chats["chats"].get(cid)
+        if chat is None:
+            return False
+        if todos_of(chat):
+            chat["todos"] = keep.distinct(todos_of(chat))
+        chat["plan"], chat["keep_going"] = False, keep.new(todos_of(chat), hours, time.time())
+        self._keep_changed(cid)
+        return True
+
+    def _keep_view(self, cid) -> Optional[dict]:
+        """For the page."""
+        run = self._keep_run(cid)
+        see = keep.view(run, todos_of(self.chats["chats"][cid]), self.__dict__.get("_keep_waits", {}).get(cid, "")) if run else None
+        return dict(see, awake="the computer may go to sleep" if run["state"] == "on" and self._awake.problem() else "") if see else None
+
+    def _keep_go_on(self, cid) -> bool:
+        run = self._keep_run(cid)
+        if not run or run["state"] != "paused":
+            return False
+        keep.go_on(run, time.time())
+        self._keep_changed(cid)
+        return True
+
+    def _keep_pause(self, cid, why="you") -> None:
+        """What works now may finish, and nothing starts after it: as after Stop, until the user writes or lets it go on."""
+        run = self._keep_run(cid)
+        if run and run["state"] == "on":
+            keep.pause(run, why, time.time())
+            if why != "done" and not self._chat_stopped(cid):
+                self.__dict__.setdefault("_paused_leads", {})[cid] = time.time()
+                self._keep_held.add(cid)
+            self._keep_changed(cid)
+
+    def _keep_more(self, cid) -> bool:
+        """One more hour."""
+        run = self._keep_run(cid)
+        if not run or run["state"] != "on" or not keep.extend(run, 1, time.time()):
+            return False
+        self._keep_changed(cid)
+        return True
+
+    def _keep_last_call(self, cid) -> str:
+        """WORKER, before a request. What the model is told once when the time is over."""
+        run = self._keep_run(cid) if cid in self._keeping else None
+        words = keep.last_call(run, time.time()) if run else ""
+        if words:
+            self._keep_tell(cid, keep.told, run["hours"])
+        return words
+
+    def _keep_off(self, cid) -> None:
+        """An ordinary chat again, unless the user has stopped it."""
+        self.chats["chats"][cid].pop("keep_going", None)
+        if cid in self._keep_held:
+            self._chat_goes_on(cid)
+        self._keep_changed(cid)
+
+    def _keep_changed(self, cid) -> None:
+        if (self._keep_run(cid) or {}).get("state") == "on":
+            self._keeping.add(cid)
+            self._chat_goes_on(cid)              # also after Stop
+        else:
+            self._keeping.discard(cid)
+        save_chats(self.chats)
+        self._chrome_dirty = True
+
+    def _keep_others(self, cid) -> str:
+        """Who works in this chat besides the model. An agent that waits for an answer, or that hangs, does not: the model has
+        been told, and waiting for it could take all night."""
+        st = self._mr_state()
+        with st["lock"]:
+            if (cid in st.get("running", {}) or st.get("queue", {}).get(cid) or any(t["cid"] == cid for t in st["turns"].values())
+                    or any(Path(d).name.startswith(_checkpoint_component(cid)[:24] + "-") for d in st["posted"])):
+                return "review"
+        with self._agent_lock:
+            if any(j.chat_id == cid and (self._agent_reviewing(j) or not j.hung and j.state != "waiting_on_lead"
+                                         and j.state not in AGENT_TERMINAL) for j in self._agent_reg().values()):
+                return "team"
+        jobs = self._bg_registry()               # it makes the lock, too
+        with self._bg_lock:
+            if any(j.chat_id == cid and getattr(j, "notice", "") == "resume" for j in jobs.values()):
+                return "command"
+        if self._flows.badge(cid) not in ("", "Review"):       # "Review": the workflow waits for the user
+            return "team"
+        return "notes" if cid in getattr(self, "_handoff_inflight", ()) else ""
+
+    def _keep_tick(self) -> None:
+        """Every pump cycle."""
+        self._awake.hold(bool(self._keeping) and not self._closed)
+        if not self._keeping or self._closed or time.monotonic() < self.__dict__.get("_keep_next", 0):
+            return
+        self._keep_next = time.monotonic() + KEEP_TICK_S
+        for cid in list(self._keeping):
+            run = self._keep_run(cid)
+            if not run or run["state"] != "on":
+                self._keep_changed(cid) if run else self._keeping.discard(cid)
+                continue
+            todos = todos_of(self.chats["chats"][cid])
+            others = self._keep_others(cid)
+            turn = self._turns.working(cid) or bool(run["after"]) and self._turns.working(run["after"])
+            asks = turn and self._turns.working(cid) and self._turns.of(cid)._await_user > 0
+            move, about = keep.next_move(run, todos, time.time(), turn=turn, others=others, typing=self._user_typing(),
+                                         news=self._agent_inbox_pending(cid) and not self._batch_review_wake(cid), stopped=self._chat_stopped(cid))
+            if not self._ui_queue.empty():
+                return                           # what a turn or a review has just handed over counts first
+            if not turn:
+                run["after"] = ""
+            if move == "news":
+                if self._agent_autowake_start(cid):
+                    keep.woken(run)
+            elif move == "start":
+                broke = run["owed"]
+                keep.started(run, todos, about)
+                run.update(spent=keep.worked(run, time.time()), since=time.time())
+                words = [keep.message(run, todos, about, time.time(), broke), self._agent_inbox_take(cid)]
+                self._turn_by_itself(cid, "\n\n".join(filter(None, words)), "Keep going: " + about)
+                run["circle"] = ""
+            elif move in ("pause", "end"):
+                self._keep_pause(cid, about)
+                if move == "end":
+                    words = keep.report(run, todos)
+                    self._own_message(cid, words)
+                    self._productivity.notify("Reply", cid, words.splitlines()[1])
+                    self._notify_chime()
+            waits, now = self.__dict__.setdefault("_keep_waits", {}), "answer" if asks else \
+                "old" if turn and not self._turns.working(cid) else about if move == "wait" else ""
+            if waits.get(cid) != now:
+                waits[cid] = now
+                self._chrome_dirty = True
+
+    def _keep_tell(self, cid, change, *a) -> None:
+        """ANY THREAD. Something happened in this chat that its run has to know, also while it is paused: `change(run, *a)`."""
+        if (self._keep_run(cid) or {}).get("state") in ("on", "paused"):
+            def go():
+                run = self._keep_run(cid)
+                if run:
+                    change(run, *a)
+                    self._chrome_dirty = True
+            self._post(go)
 
     def _agent_tick(self) -> None:
         """Every pump cycle, beside _bg_tick: repaint when an agent changes. Cheap when idle.
@@ -33473,6 +33895,10 @@ class DeskpilotApp(turns.Works):
         # news for the lead even when no agent was ever hired.
         if hasattr(self, "_flows"):
             self._flows.tick()
+        try:
+            self._keep_tick()
+        except Exception:
+            traceback.print_exc()
         if getattr(self, "_autowake_want", None):
             try:
                 self._agent_autowake_try()     # Batch D (D2): cheap when nothing is pending
@@ -33648,10 +34074,15 @@ class DeskpilotApp(turns.Works):
             lines[-1] += " [" + agent_route_label(j) + "]"
         lines.extend(self._bg_inbox(chat_id, take=True))
         mr = self._mr_inbox_take(chat_id)          # v1.2.177: reviews of the lead's own edits
+        result = ""
         if hasattr(self, "_flows"):
             result = self._flows.access.take(chat_id)
             if result:
                 mr = (mr + "\n\n" + result).strip()
+        if lines or result:                        # the next turn answers more than small points
+            st = self._mr_state()
+            with st["lock"]:
+                st.get("small", {}).pop(chat_id, None)
         if not lines:
             return mr
         lines.insert(0, "[Team update — automated, not from the user]")
@@ -33954,7 +34385,7 @@ class DeskpilotApp(turns.Works):
             job = next((j for j in reversed(list(self._agent_reg().values()))
                         if j.chat_id == cid and want in (j.id,j.name,j.uid)), None)
             decision = args.get("acceptance")
-            leadqa.assess(job, agent_review_on(self.settings), decision)
+            leadqa.assess(job, self._agent_review_on(cid), decision)
             return leadqa.preview(job,decision)
 
     def _apply_preview(self, args: dict) -> str:
@@ -34007,7 +34438,7 @@ class DeskpilotApp(turns.Works):
             rv = dict(getattr(job, "review", None) or {}) if job is not None else {}
         if self.settings.get(leadqa.FIELD):
             try:
-                require = agent_review_on(self.settings)
+                require = self._agent_review_on(cid)
                 plan = agent_apply_plan(ws,files)
                 first = leadqa.first_review(job) if job is not None else None
                 revision = leadqa.approve(job,require,acceptance,plan)
@@ -34181,7 +34612,7 @@ class DeskpilotApp(turns.Works):
                 gate.request(token)
                 turn['release'] = gate
             cfg = main_review_settings(self.settings)
-            if not (cfg["on"] and cfg["send"] and self.settings.get("agent_autowake", True)):
+            if not (self._main_review_on(cid) and cfg["send"] and self.settings.get("agent_autowake", True)):
                 if gate:
                     if turn.get('synced'):
                         gate.limit(token, 'disabled review or delivery')
@@ -34212,8 +34643,8 @@ class DeskpilotApp(turns.Works):
         if str(review or "").strip():                                   # H4: one more review
             if self._agent_ctx() is not None:
                 return "ERROR: only the lead asks for a review."
-            if reviews_off(self.settings):
-                return ("No review was started: the user has ticked Reviews off. Do not ask for reviews until it is "
+            if self._reviews_off(cid):
+                return ("No review was started: the user has ticked Reviews off in this chat. Do not ask for reviews until it is "
                         "unticked. Check the work yourself.")
             return self._agent_review_request(cid, str(review), review_scope)
         if review_scope:
@@ -34330,7 +34761,7 @@ class DeskpilotApp(turns.Works):
                 if first and (not first.get("read") or j.id in want or j.name in want):
                     # The revision goes with exactly this text. One made later could cover a review it lacks.
                     early[j.id] = (first, j.report_text + first["text"] + (
-                        "\n" + leadqa.report(j, agent_review_on(self.settings),
+                        "\n" + leadqa.report(j, self._agent_review_on(j.chat_id),
                                              getattr(_agent_state(), "apply_sink", None))
                         if getattr(j, 'lead_design', None) and self.settings.get(leadqa.FIELD) else ""),
                         getattr(j, 'lead_design', None) and leadqa.first_review(j))
@@ -34416,7 +34847,7 @@ class DeskpilotApp(turns.Works):
         for j in reports:
             out.append("\n## %s \"%s\" - %s\n\n%s" % (j.id, j.name, j.state, j.report_text))
             if getattr(j,'lead_design',None) and self.settings.get(leadqa.FIELD):
-                out.append(leadqa.report(j,agent_review_on(self.settings),
+                out.append(leadqa.report(j,self._agent_review_on(j.chat_id),
                                          getattr(_agent_state(), "apply_sink", None)))
             if self._agent_rest(j):
                 out.append("You already applied this task's work after the first review. Fix a real finding in the "
@@ -35167,7 +35598,12 @@ class DeskpilotApp(turns.Works):
                 if s and s not in opts:
                     opts.append(s)
         opts = opts[:ASK_OPTIONS_MAX]
+        asked, step = time.monotonic(), (self._keep_run(self._run_chat_id) or {}).get("at") if self._keeps_going(self._run_chat_id) else ""
         ans = self._ask_user_question_dialog(q, opts)
+        if ans is None and step not in ("", keep.LOOK) and not self._stop_event.is_set() and time.monotonic() - asked >= keep.ANSWER_S:
+            self._keep_tell(self._run_chat_id, keep.aside, step, q)
+            return ("NOBODY ANSWERED: the user is away. DeskPilot has set this step aside for them, with your question: %s. Do not ask "
+                    "again. Finish what can be finished without the answer, then end your turn. You get the next step then." % step)
         if ans is None:
             return ("NOT ANSWERED: the user dismissed the question without answering, or it timed "
                     "out. Do not ask again in this turn. Proceed on your best judgement and say in "
@@ -39096,6 +39532,48 @@ class DeskpilotApp(turns.Works):
         bits.append(f"memory at {PROJECT_MEMORY_SUBDIR}/{canonical}/{PROJECT_MEMORY_NAME}")
         return " · ".join(bits) + index_note
 
+    def _follow_renames(self) -> None:
+        """MAIN THREAD. Connections were renamed in Settings: the chats and projects that use them are told, once."""
+        renamed = self.settings.get("connection_renamed")
+        if not renamed:
+            return
+        import project_hub
+        connection.rename([*self.chats["chats"].values(), {"model": self.__dict__.get("_pending_model")}], renamed)
+        project_hub.follow_renames(renamed)
+        if not save_chats(self.chats):
+            return
+        # Settings may have been saved meanwhile. Only what was passed on here is taken out, of what is stored now.
+        stored = load_settings()
+        if SETTINGS_LOAD_FAILURE_NOTE:
+            return
+        for settings in (stored, self.settings):
+            now = settings.get("connection_renamed") or []
+            if now[:len(renamed)] == renamed:
+                settings["connection_renamed"] = now[len(renamed):]
+        save_settings(stored)
+
+    def _project_model(self, name) -> dict:
+        """The model that new chats of this project start with, or {}. The project keeps a name: see Projects > Profile."""
+        import project_hub
+        try:
+            want = str(project_hub.read(name).get("model") or "").strip()
+        except Exception:
+            traceback.print_exc()
+            return {}
+        if not want or want == "Use current model":
+            return {}
+        if want.startswith("Model \u00b7 "):
+            return {"profile": "", "server": self.settings.stored().get("server_url") or "", "model": want[8:]}
+        return {"profile": want}
+
+    def _start_model(self, chat, name, cid) -> None:
+        """MAIN THREAD. A chat that has not begun takes the model of its project, unless the user picked one."""
+        if chat.get("messages") or not name or name == chat.get("project"):
+            return
+        now, start = connection.choice(chat), self._project_model(name)
+        if now != start and (not now or (chat.get("project") and now == self._project_model(chat["project"]))):
+            self._set_chat_model(start, cid)
+
     def _set_active_project(self, name: str, renamed_from: str = "",
                             chat_id: Optional[str] = None) -> None:
         """MAIN THREAD. Store the project on a chat and repaint the label.
@@ -39127,16 +39605,22 @@ class DeskpilotApp(turns.Works):
             # only when NO id was given: a named-but-missing chat (deleted mid-turn)
             # must not leak its project into the next unrelated New Chat.
             if not target_cid:
+                self._start_model({"model": self._pending_model, "project": self._pending_project}, name, None)
                 self._pending_project = name
                 self._update_project_topbar()
             return
         changed = False
+        self._start_model(chat, name, target_cid)
         if renamed_from:
             want = project_key(renamed_from)
             for c in (self.chats.get("chats") or {}).values():
                 if isinstance(c, dict) and project_key(c.get("project") or "") == want:
                     c["project"] = name
                     changed = True
+            own = self.settings.get("chat_group_order")
+            if isinstance(own, list) and any(isinstance(p, str) and project_key(p) == want for p in own):
+                self.settings["chat_group_order"] = [name if isinstance(p, str) and project_key(p) == want else p for p in own]
+                save_settings(self.settings)
         if chat.get("project") != name:
             chat["project"] = name
             changed = True
@@ -40823,6 +41307,7 @@ class DeskpilotApp(turns.Works):
             self._set_status("⚠ Settings file unreadable - previous values kept; ")
             return False
         self.settings = fresh
+        self._follow_renames()
         # The SAME sequence the Tk dialog's Save button runs, in the same order. It is
         # a tuple of names rather than inline calls so a future settings side effect
         # has exactly one obvious place to be added - the web window replaced a dialog

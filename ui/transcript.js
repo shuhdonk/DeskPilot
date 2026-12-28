@@ -287,10 +287,13 @@ function reviewTitle(line){
   /* DeskPilot's own words, also in older chats. Anything but a plain count needs a look. */
   return m?["Review \u00b7 Round "+m[1]+" \u00b7 "+m[2],!/^(no findings|\d+ finding(s|\(s\))?)$/.test(m[2])]:["Automated review",false];
 }
+function keepTitle(text){
+  return text.startsWith("[Keep going:")?["Keep going \u00b7 "+(/^Work on this step now: (.+)$/m.exec(text)?.[1]||"next step"),false]:null;
+}
 function foldReviews(open,focused){
   tr.querySelectorAll(".turn.user > .user_hdr[data-review-id]").forEach(h=>{
     const turn=h.parentElement, id=h.dataset.reviewId;
-    const [title,issue]=reviewTitle(JSON.parse(h.dataset.prompt).split("\n",2)[1]||"");
+    const text=JSON.parse(h.dataset.prompt), [title,issue]=keepTitle(text)||reviewTitle(text.split("\n",2)[1]||"");
     const box=document.createElement("details"), summary=document.createElement("summary");
     box.className="review-report";box.dataset.report=id;
     box.open=open.has(id);
@@ -308,7 +311,7 @@ function decorate() {
     if(h.querySelector(".copyPrompt"))return;
     const b=document.createElement("button");
     b.className="copyPrompt"; b.type="button"; b.textContent="Copy";
-    b.title=h.dataset.reviewId?"Copy review":"Copy entire prompt";
+    b.title=h.dataset.reviewId?"Copy this message":"Copy entire prompt";
     b.onclick=async()=>{
       const result=await call("copy_text", JSON.parse(h.dataset.prompt));
       b.textContent=result?.ok?"Copied":"Copy failed";
@@ -477,6 +480,7 @@ function revealCreatedChat(id) {
 }
 
 function renderChats() {
+  if ($("chats").classList.contains("dragging")) return;      // the drop draws the list again
   if (S.chats_grouped) return renderChatsGrouped();
   return renderChatsFlat();
 }
@@ -488,7 +492,7 @@ function chatRow(c) {
   d.dataset.id = c.id;            /* drag reads the final order back off the DOM */
   d.dataset.group = groupKey(c);  /* drag restricts drops to the same group when grouped */
   d.innerHTML = '<div class="ctitle"></div>' +
-    '<div class="cmeta"><span class="tag"></span><span class="n"></span></div>' +
+    '<div class="cmeta"><span class="tag"></span><span class="cmodel"></span><span class="n"></span></div>' +
     '<div class="chat-acts">' +
       '<button title="Rename">\u270e</button>' +
       '<button class="exp" title="Export as Markdown">\u2913</button>' +
@@ -529,6 +533,9 @@ function chatRow(c) {
   }
   const tag = d.querySelector(".tag");
   if (c.project) tag.textContent = c.project; else tag.remove();
+  const model = d.querySelector(".cmodel");
+  model.textContent = (c.model || "").split("/").pop();
+  model.title = c.model || "";
   d.querySelector(".n").textContent = (c.msgs || 0) + ((c.msgs || 0) === 1 ? " msg" : " msgs");
   markRow(d,c);
   d.onclick = (e) => {
@@ -595,10 +602,10 @@ function renderChatsGrouped() {
   const box = $("chats");
   const list = navRows();
   pruneSelection(list);
-  if (unchanged(box, JSON.stringify([list, [...selSet], S.current, groupClosed, pendingDel && pendingDel.ids]))) return;
+  if (unchanged(box, JSON.stringify([list, S.group_order, [...selSet], S.current, groupClosed, pendingDel && pendingDel.ids]))) return;
   box.innerHTML = "";
-  /* Preserve the stored order WITHIN a group and order groups by first appearance, so turning
-     grouping on never silently re-sorts a list the user arranged. */
+  /* Preserve the stored order WITHIN a group. The groups stand as the user dragged them (S.group_order);
+     one that is not in there comes before those, by first appearance. */
   const order = [], byKey = new Map();
   for (const c of list) {
     const k = groupKey(c);
@@ -607,7 +614,9 @@ function renderChatsGrouped() {
   }
   /* Project-less chats last regardless of where the first one sits: a heading of "" reads as a
      rendering glitch, and the named projects are what the eye is scanning for. */
-  order.sort((a, b) => (a === "" ? 1 : 0) - (b === "" ? 1 : 0));
+  const rank = k => k === "" ? Infinity : (S.group_order || []).indexOf(k);
+  const at = new Map(order.map(k => [k, rank(k)]));
+  order.sort((a, b) => at.get(a) === at.get(b) ? 0 : at.get(a) - at.get(b));
   for (const k of order) {
     const rows = byKey.get(k) || [];
     const hdr = document.createElement("div");
@@ -619,7 +628,7 @@ function renderChatsGrouped() {
       '</svg><span class="cname"></span><span class="cn"></span>';
     hdr.querySelector(".cname").textContent = k || "No project";
     hdr.querySelector(".cn").textContent = String(rows.length);
-    hdr.title = (groupClosed[k] ? "Expand " : "Collapse ") + (k || "No project");
+    hdr.title = (groupClosed[k] ? "Expand " : "Collapse ") + (k || "No project") + (k ? ". Drag to move" : "");
     hdr.onclick = () => {
       groupClosed[k] = !groupClosed[k];
       renderChatsGrouped();
@@ -773,6 +782,8 @@ function renderTools() {
   $("toolsOffWrap").classList.toggle("on", !!S.tools_off);
   $("reviewsOffBox").checked = !!S.reviews_off;
   $("reviewsOffWrap").classList.toggle("on", !!S.reviews_off);
+  keepUI();
+  document.body.classList.toggle("no-times", S.minimal_times === false);
   $("toolsOffBar").classList.toggle("hidden", !S.tools_off);
   permissionBar();
 }

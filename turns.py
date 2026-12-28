@@ -9,6 +9,7 @@ import threading
 NOW = ContextVar("turn", default=None)
 FIELDS = dict(
     _run_chat_id=lambda: None, _run_project=str, _run_temperature=lambda: None,
+    _connection=lambda: None,                                   # server and model, fixed when it first asks for them
     _busy=bool, _stop_event=threading.Event, _compacting=lambda: None,
     _steer_queue=list,                                          # what the user wrote while it works
     _await_user=int, _read_token=lambda: None,                                            # how many questions wait for the user
@@ -17,6 +18,7 @@ FIELDS = dict(
     _ctx_used_run=int, _delegate_calls_this_turn=int, _expert_calls_this_turn=int,
     _unanswered_prompts=list, _pending_mcp_images=list,
     _memory_url=str, _memory_model=str, _memory_saved=list, _memory_proposed=list,
+    _keeps=bool,                                                # Keep going was on, so the checklist gets only what changes
     _cp_done=set, _cp_shell=bool,                               # files it has kept a copy of, and whether it ran a command
     _read_activity=lambda: (None, None, []), _command_activity=lambda: ("", []))
 

@@ -36,18 +36,51 @@
   }
  }
  const alertBox=document.createElement('div');
- alertBox.id='replyAlert';alertBox.hidden=true;alertBox.setAttribute('role','status');
+ alertBox.id='replyAlert';alertBox.hidden=true;alertBox.setAttribute('role','status');alertBox.title='Drag to move';
  alertBox.innerHTML='<strong></strong><button class="dbtn">Open chat</button><button class="dbtn" aria-label="Dismiss reply alert">\u00d7</button>';
  document.body.append(alertBox);
- let known=null,showing=null;
- alertBox.lastChild.onclick=()=>{alertBox.hidden=true;showing=null};
+ /* Goes by itself after 5 seconds, but not while the mouse or the keyboard is on it, during a drag or in a minimized window. */
+ let known=null,showing=null,leaving=0,over=false,grab=null,moved=null;
+ const hideAlert=()=>{clearTimeout(leaving);alertBox.hidden=true;showing=grab=null;over=false};
+ const leaveSoon=()=>{clearTimeout(leaving);leaving=setTimeout(()=>over||grab||document.hidden||alertBox.contains(document.activeElement)?leaveSoon():hideAlert(),5000)};
+ /* Where it was dragged to, else at the top of the chat, beside the Inspector and its tabs. Always inside the window. */
+ const placeAlert=()=>{
+  if(alertBox.hidden)return;
+  const chat=document.querySelector('.transcript-wrap').getBoundingClientRect(),s=alertBox.style;
+  s.maxWidth=Math.max(220,Math.min(470,chat.width-36))+'px';
+  const w=alertBox.offsetWidth,h=alertBox.offsetHeight,[x,y]=moved||S.reply_at||[chat.right-w-18,chat.top+12];
+  s.left=Math.max(6,Math.min(innerWidth-w-6,x))+'px';s.top=Math.max(6,Math.min(innerHeight-h-6,y))+'px';
+ };
+ addEventListener('resize',placeAlert);
+ alertBox.onpointerenter=()=>{over=true};
+ alertBox.onpointerleave=()=>{over=false;if(showing)leaveSoon()};
+ alertBox.onpointerdown=e=>{
+  if(e.button||e.target.closest('button'))return;
+  const r=alertBox.getBoundingClientRect();
+  grab={x:e.clientX,y:e.clientY,dx:e.clientX-r.left,dy:e.clientY-r.top,far:false};
+  try{alertBox.setPointerCapture(e.pointerId)}catch{ /* already released */ }
+  e.preventDefault();
+ };
+ alertBox.onpointermove=e=>{
+  if(!grab||!(grab.far||=Math.hypot(e.clientX-grab.x,e.clientY-grab.y)>3))return;
+  moved=[e.clientX-grab.dx,e.clientY-grab.dy];placeAlert();
+ };
+ alertBox.onpointerup=alertBox.onpointercancel=alertBox.onlostpointercapture=()=>{
+  if(!grab)return;
+  const {far}=grab;grab=null;leaveSoon();
+  if(far){const r=alertBox.getBoundingClientRect();moved=[Math.round(r.left),Math.round(r.top)];call('set_reply_alert',...moved)}
+ };
+ alertBox.lastChild.onclick=hideAlert;
  alertBox.querySelector('button').onclick=()=>{if(showing)call('select_chat',showing.cid)};
  function replyStatus(rows){
   const fresh=known&&rows.find(x=>!known.has(x.id)&&x.cid!==S.current);
   known=new Set(rows.map(x=>x.id));
   showing=fresh||rows.find(x=>x.id===showing?.id&&x.cid!==S.current);
-  alertBox.hidden=!showing;
-  if(showing)alertBox.firstChild.textContent='Reply ready in '+showing.title;
+  if(!showing)return hideAlert();
+  if(fresh)leaveSoon();
+  alertBox.hidden=false;
+  alertBox.firstChild.textContent='Reply ready in '+showing.title;
+  placeAlert();
  }
  window.productivityRefresh=()=>{
   const {unread=0,waiting=0}=S.productivity||{};

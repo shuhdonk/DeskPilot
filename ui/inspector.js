@@ -823,9 +823,11 @@ function planHtml() {
   const done = todos.filter((t) => t.done).length, next = todos.findIndex((t) => !t.done);
   const more = (what, open, label) => '<button class="pl-more" data-more="' + what + '" aria-expanded="'
     + open + '">' + (open ? "\u25be " : "\u25b8 ") + pEsc(label) + "</button>";
+  const asks = Object.fromEntries(S.keep?.asks || []);
   const step = (t, i) => '<div class="pl-item' + (t.done ? ' done' : (i === next ? ' now' : '')) + '">'
     + '<span class="tick">' + (t.done ? '\u2713' : (i === next ? '\u25b6' : '\u25cb')) + '</span>'
-    + '<span class="txt">' + pEsc(t.text) + '</span></div>';
+    + '<span class="txt">' + pEsc(t.text) + (asks[t.text] ? '<div class="p-note">Needs you: ' + pEsc(asks[t.text]) + '</div>' : '')
+    + '</span></div>';
   if (todos.length) {
     h += '<div class="pl-head"><span class="pl-title">' + pEsc(S.plan_title || "Checklist")
       + '</span><span class="pl-sub">' + done + ' of ' + todos.length + ' done</span></div>'
@@ -993,6 +995,14 @@ function agentFetch() {
    changes they read (they are not team members), each with what it found and its own bill. The
    findings themselves are the review part of the report, shown here on their own. */
 /* at work, waiting for someone, or being reviewed: what the Agents tab shows unfolded, and counts */
+/* Commands of this chat that run in the background, and whether anybody works besides the turn itself. */
+function commandsRunning() {
+  return (S.panel_bg || []).filter(x => x.running || x.state === "running").length;
+}
+function othersAtWork() {
+  return !!S.workflow || (S.panel_agents || []).some(agentActive)
+    || (S.live || []).some(r => r.chat === S.current);                    // such as handoff notes, which no turn is running for
+}
 function agentActive(x) {
   return !!(x.live || x.hung || x.need || x.state === 'running' || x.state === 'queued'
     || x.state === 'waiting_on_lead' || x.state === 'waiting_permission'
@@ -2065,10 +2075,12 @@ function renderChrome() {
     $(id).setAttribute("aria-pressed", String(on));
   }
   $("stop").classList.toggle("hidden", !S.busy);
-  const extraWork = !!S.workflow || (S.panel_bg || []).some(x=>x.running || x.state==="running")
-    || (S.panel_agents || []).some(agentActive) || (S.panel_agents || []).some(x=>/^reviewing/.test(x.review||""))
-    || (S.live || []).some(r=>r.chat===S.current);                       // such as handoff notes, which no turn is running for
-  $("stopAll").classList.toggle("hidden", !S.current || !(extraWork || (S.busy && (S.chats||[]).some(x=>x.id===S.current && x.running))));
+  const working = othersAtWork() || (S.busy && (S.chats||[]).some(x=>x.id===S.current && x.running)), commands = commandsRunning();
+  const stopAll = $("stopAll");
+  stopAll.classList.toggle("hidden", !S.current || !(working || commands));
+  stopAll.textContent = working || !commands ? "Stop All" : commands === 1 ? "Stop command" : "Stop commands";
+  stopAll.title = working || !commands ? "Stop this chat's turn, agents, reviews, handoff notes, workflow and background commands"
+    : "Nobody is working. This ends what still runs in the background, such as an app that was started for you.";
   if(!S.busy)$("stop").textContent="Stop";
   $("stop").title="Stop this turn. Separate agents and background commands have their own Stop controls.";
   const activeShell = S.busy && (S.panel_live || []).find(x => x.state === "running" && x.move);

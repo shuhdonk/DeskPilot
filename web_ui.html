@@ -1078,6 +1078,14 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
   font-size:calc(var(--fs) * 12 / 13);
 }
 .tools-off-bar.hidden{display:none}
+.keep-bar{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:6px 10px;border:1px solid var(--border);
+  border-left:3px solid var(--accent);border-radius:8px;background:var(--surface);font-size:max(12px,.95em)}
+.keep-bar[hidden]{display:none}
+.keep-words{flex:1 1 auto;min-width:0;display:grid;line-height:1.45}
+.keep-words span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.keep-text{font-weight:550}
+.keep-more{color:var(--dim)}
+.keep-bar .p-btn{flex:none}
 .tools-off-bar span{flex:1 1 auto}
 
 /* ═══ modal ═══════════════════════════════════════════════════════════ */
@@ -1304,7 +1312,9 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
 /* Dragging. Tk swaps to cursor="fleur" for the whole drag; here the row itself goes
    translucent so the gap left behind shows where it will land, and the list keeps a
    grabbing cursor even after the pointer leaves the row (the listener is on window). */
+.cgroup.dragging{opacity:.55; box-shadow:inset 0 0 0 1px var(--accent); background:var(--surface3)}
 .chatrow.dragging{opacity:.45; box-shadow:inset 0 0 0 1px var(--accent); background:var(--surface3)}
+.chatlist.dragging{overflow-anchor:none}   /* or the view follows the rows that were just moved away */
 .chatlist.dragging,.chatlist.dragging *{cursor:grabbing !important; user-select:none}
 
 /* Phase 1 desktop shell */
@@ -1368,6 +1378,7 @@ button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);ou
 }
 .chatrow.multi{border-color:var(--accent)}
 .chatrow .cmeta .n{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:.95em}
+.chatrow .cmodel{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.95em}
 .chatrow .ctitle{padding-right:0;order:1;min-width:0}
 .chatrow .cmeta{margin:0 0 1px;min-height:23px;overflow:hidden}
 .chatrow .chat-acts{top:5px;pointer-events:none;transition:none}
@@ -1544,6 +1555,13 @@ body.slim #sash{display:none}
 #modelLab #labNote{padding:10px 18px;font-size:12px;background:var(--surface2);overflow-wrap:anywhere}
 @media(max-width:760px){#modelLab main{grid-template-columns:135px minmax(0,1fr)}#modelLab .pair,#modelLab .cards{grid-template-columns:minmax(0,1fr)}}
 .hub::backdrop{background:#04081199}
+#keepDialog{width:min(480px,96vw);height:fit-content;max-height:93vh}
+#keepDialog label{display:block;margin:10px 0 4px}
+#keepNotes{margin-top:14px}
+#keepNotes p{border-left:3px solid var(--accent);padding-left:9px}
+#keepSaid{color:var(--danger);min-height:1.3em}
+#keepDialog footer{display:flex;gap:9px;align-items:center;flex-wrap:wrap;padding:12px 18px;border-top:1px solid var(--border)}
+#keepDialog [hidden]{display:none}
 .hub[open]{display:flex;flex-direction:column}
 .hub header,.hub .hrow{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 .hub header{padding:14px 18px;border-bottom:1px solid var(--border);background:var(--surface)}
@@ -1608,8 +1626,8 @@ body.slim #sash{display:none}
 #productivityDesk .pdEmpty{padding:28px 16px;border:1px dashed var(--border);border-radius:12px;text-align:center;line-height:1.7}
 #pdQueue:not(:empty){color:var(--dim);font-weight:600}
 #replyAlert,#titleTip{position:fixed;z-index:1200;color:var(--text);background:var(--surface);border:1px solid var(--accent);box-shadow:0 5px 24px #0004;border-radius:10px;padding:10px 14px;overflow-wrap:anywhere}
-#replyAlert{right:18px;top:62px;display:flex;align-items:center;gap:10px;max-width:min(470px,90vw)}
-#replyAlert strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#replyAlert{display:flex;align-items:center;gap:10px;width:max-content;box-sizing:border-box;cursor:move;touch-action:none;user-select:none}
+#replyAlert strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #replyAlert button{flex:none}
 #replyAlert[hidden],#titleTip[hidden]{display:none}
 #titleTip{pointer-events:none;max-width:min(420px,80vw);font-size:13px;max-height:45vh;overflow:hidden}
@@ -1734,7 +1752,8 @@ html[data-theme="light"]{--token-green:#087843}
    actual composer, transcript, Inspector and chat controls mounted. */
 .mini-only{display:none}
 body.minimalist .mini-only{display:flex;align-items:center}
-body.minimalist :is(.topbar,.sash,#deskStatus,.turn-time,#advanced),
+body.minimalist.no-times .turn-time,
+body.minimalist :is(.topbar,.sash,#deskStatus,#advanced),
 body.minimalist:not(.mini-controls) :is(.controls,#permissions,.toolstrip,#edit){display:none!important}
 body.minimalist .shell>.main{order:1!important;max-width:none;margin:0;width:auto}
 body.minimalist .transcript{padding:22px max(40px,calc((100% - 960px)/2)) 14px}
@@ -1997,8 +2016,12 @@ body.minimalist .shell.mini-stack .chatlist{min-height:0;overflow:visible}
           <input type="checkbox" id="toolsOffBox"><span>Tools off</span>
         </label>
         <label class="toggle" id="reviewsOffWrap"
-               title="No review agents until you untick it. Stops reviews that are running. Your review settings are kept, and Agents > Review last changes still works">
+               title="No review agents in this chat until you untick it. Stops reviews that are running here. Other chats keep theirs, and Agents > Review last changes still works">
           <input type="checkbox" id="reviewsOffBox"><span>Reviews off</span>
+        </label>
+        <label class="toggle" id="keepWrap"
+               title="Work on this project by itself while you're away, until it is finished or your time is over">
+          <input type="checkbox" id="keepBox"><span>Keep going</span>
         </label>
         <div class="ctrl-spacer"></div>
         <button class="dtext" id="advanced" title="Thinking, temperature, Studio and prompt"></button>
@@ -2459,7 +2482,8 @@ async function modelMenu(){
  if(deskAnchor!==b)return;
  const picks=[];
  let html='<input type="search" placeholder="Filter models and profiles" class="filter">';
- if(S.busy)html+='<p class="hint">Switch models when the current turn finishes.</p>';
+ if(S.busy)html+='<p class="hint">You can switch when this chat has finished its turn. Other chats are not affected.</p>';
+ else html+='<p class="hint">Changes this chat only.</p>';
  for(const [kind,label,items] of [['profile','Saved connections',data?.profiles||[]],['model','Current server',data?.models||[]]]){
   if(items.length)html+='<div class="hint">'+label+'</div>';
   const star=x=>kind==='profile'?!!x.star:!!data?.stars?.includes(x);
@@ -2470,7 +2494,11 @@ async function modelMenu(){
   }
  }
  if(String(data?.server||'').startsWith('https://chatgpt-plan.invalid/'))html+='<button class="dbtn" id="managePlanUsage" title="Check your actual usage and limits in ChatGPT">Manage usage ↗</button>';
+ if(S.model_own&&!S.busy)html+='<button class="dbtn" id="useDefault">Use the default · '+pEsc(data?.default||'none')+'</button>'+
+  (S.model_gone?'':' <button class="dbtn" id="makeDefault" title="For new chats, and for chats without a model of their own">Make this the default</button>');
  deskMenu(b,'Select model',html+'<button class="dbtn option" id="manageModels">Manage connections in Settings</button>',true);
+ if($('useDefault'))$('useDefault').onclick=()=>{deskClose();call('choose_model','default','',data.server)};
+ if($('makeDefault'))$('makeDefault').onclick=async()=>{deskClose();const r=await call('default_model');if(r&&!r.error)toast('New chats now start with '+S.model+'.')};
  const planUsage=menuBox.querySelector('#managePlanUsage');
  if(planUsage)planUsage.onclick=()=>call('open_url','https://chatgpt.com/settings/usage');
  const btns=[...menuBox.querySelectorAll('.option:not(#manageModels)')];
@@ -2619,7 +2647,7 @@ function deskStatus(){
  conn.classList.toggle('bad',/failed|error|unavailable/i.test(status));
  $('endpoint').textContent=status;
  const planOn=String(S.server||'').startsWith('https://chatgpt-plan.invalid/');
- $('modelName').textContent=(planOn?'Using ChatGPT plan · ':'')+(S.model||'Choose model');
+ $('modelName').textContent=(planOn?'Using ChatGPT plan · ':'')+(S.model_gone?S.model_gone+' is gone. Pick a model':S.model||'Choose model');
  $('modelPick').title=$('t-model').title=$('t-model').textContent;
  $('t-title').title=$('t-title').textContent;
  $('t-proj').textContent=S.project||'';
@@ -2878,10 +2906,10 @@ function bindDesk(){
   if(tab==='Files'){explore();return}
   if(tab==='Memory'){editMemory(box);return}
   if(tab==='Profile'){
-   const names=[...new Set(['Use current model',...(models.profiles||[]).map(m=>m.name),...(models.models||[]).map(m=>'Model · '+m),...(p.model?[p.model]:[])])];
+   const names=modelNames();
    box.innerHTML=folderField(p.folder,'Project folder')+'<div class="pair">'+input('language','Language',p.language)+input('framework','Framework',p.framework)+
-    '<label>Preferred model or connection<select data-field="model">'+options(names,p.model)+'</select></label><label>Status<select data-field="status">'+options(['Active','Paused','Complete'],p.status)+'</select></label></div>'+
-    area('development','Development settings and conventions',p.development,4,2000)+'<p>These settings guide linked chats. Apply a saved model connection from Overview. The global File Workspace stays unchanged.</p>';
+    '<label>Model for new chats<select data-field="model">'+options(names,p.model)+'</select></label><label>Status<select data-field="status">'+options(['Active','Paused','Complete'],p.status)+'</select></label></div>'+
+    area('development','Development settings and conventions',p.development,4,2000)+'<p>These settings guide linked chats. A chat keeps its own model, and you can change it at the top of the window. The global File Workspace stays unchanged.</p>';
    pick()
   }
   if(tab==='Instructions')box.innerHTML='<p>Added to linked conversations on the next turn, except in Studio pure mode.</p>'+area('instructions','Project instructions',p.instructions,13,8000);
@@ -3045,15 +3073,19 @@ function bindDesk(){
   q('#snapFilter').oninput=q('#snapKind').onchange=timeline;timeline()
  }
 
+ // "Use current model" is how a project without a model of its own has always been saved.
+ function modelNames(){
+  return [...new Set(['Use current model',...(models.profiles||[]).map(m=>m.name),...(models.models||[]).map(m=>'Model · '+m),...(p.model?[p.model]:[])])]
+ }
  async function overview(box){
   const open=p.tasks.filter(t=>t.state!=='Done'),linked=S.chats.find(x=>x.id===S.current)?.project===p.name;
   box.innerHTML=row(button(linked?'Linked to current chat':'Link current chat','primary')+button('New chat here','newHere')+
-    (p.model&&p.model!=='Use current model'?button('Apply '+p.model,'applyModel'):'')+'<small>'+esc([p.language,p.framework].filter(Boolean).join(' · '))+'</small>')+
+    '<label class="startModel">New chats start with <select id="startModel">'+options(modelNames(),p.model||'Use current model')+'</select></label><small>'+esc([p.language,p.framework].filter(Boolean).join(' · '))+'</small>')+
     '<div class="cards"><button><small>Status</small><strong>'+esc(p.status||'Active')+'</strong></button><button><small>Open tasks</small><strong>'+open.length+' / '+p.tasks.length+'</strong></button><button><small>Files</small><strong id="fileCount">…</strong></button></div>'+
     '<h3>Up next</h3>'+open.slice(0,4).map(t=>'<p>'+esc(t.title)+' · '+esc(t.state)+'</p>').join('')+
     (!open.length?'<p>No open tasks</p>':'')+'<h3>Recently modified</h3><div id="recentFiles"></div>';
   q('.primary').disabled=linked||!S.current||S.busy;
-  q('.newHere').disabled=!!S.busy;
+  if(S.busy&&!linked)q('.primary').title='The open chat is working. You can link it when it has finished.';
   async function link(fresh){
    if(working)return;
    if(!fresh&&S.project&&S.project!==p.name&&!confirm('Move the current chat from '+S.project+' to '+p.name+'?'))return;
@@ -3071,10 +3103,11 @@ function bindDesk(){
   }
   q('.primary').onclick=()=>link(false);
   q('.newHere').onclick=()=>link(true);
-  if(q('.applyModel'))q('.applyModel').onclick=async()=>{
-    const direct=p.model.startsWith('Model · ');
-    const r=await call('choose_model',direct?'model':'profile',direct?p.model.slice(8):p.model,models.server);
-    if(r&&!r.error){models=await call('model_menu');note('Connection applied across DeskPilot.')}else note(r?.error||'Connection unavailable',true)
+  q('#startModel').options[0].text='The default model';
+  q('#startModel').onchange=async e=>{
+    const r=await apiHub('save',{...p,model:e.target.value});if(!r)return;
+    projects=[r.profile,...projects.filter(x=>x.name!==r.profile.name)];
+    show(r.profile);note('New chats in '+r.profile.name+' start with '+(r.profile.model==='Use current model'?'the default model':r.profile.model)+'. Open chats keep theirs.')
   };
   all('.cards button').forEach((b,i)=>b.onclick=()=>show(p,['Profile','Tasks','Files'][i]));
   const r=await apiHub('analyze',p);if(!r||!box.isConnected)return;
@@ -3805,10 +3838,13 @@ function reviewTitle(line){
   /* DeskPilot's own words, also in older chats. Anything but a plain count needs a look. */
   return m?["Review \u00b7 Round "+m[1]+" \u00b7 "+m[2],!/^(no findings|\d+ finding(s|\(s\))?)$/.test(m[2])]:["Automated review",false];
 }
+function keepTitle(text){
+  return text.startsWith("[Keep going:")?["Keep going \u00b7 "+(/^Work on this step now: (.+)$/m.exec(text)?.[1]||"next step"),false]:null;
+}
 function foldReviews(open,focused){
   tr.querySelectorAll(".turn.user > .user_hdr[data-review-id]").forEach(h=>{
     const turn=h.parentElement, id=h.dataset.reviewId;
-    const [title,issue]=reviewTitle(JSON.parse(h.dataset.prompt).split("\n",2)[1]||"");
+    const text=JSON.parse(h.dataset.prompt), [title,issue]=keepTitle(text)||reviewTitle(text.split("\n",2)[1]||"");
     const box=document.createElement("details"), summary=document.createElement("summary");
     box.className="review-report";box.dataset.report=id;
     box.open=open.has(id);
@@ -3826,7 +3862,7 @@ function decorate() {
     if(h.querySelector(".copyPrompt"))return;
     const b=document.createElement("button");
     b.className="copyPrompt"; b.type="button"; b.textContent="Copy";
-    b.title=h.dataset.reviewId?"Copy review":"Copy entire prompt";
+    b.title=h.dataset.reviewId?"Copy this message":"Copy entire prompt";
     b.onclick=async()=>{
       const result=await call("copy_text", JSON.parse(h.dataset.prompt));
       b.textContent=result?.ok?"Copied":"Copy failed";
@@ -3995,6 +4031,7 @@ function revealCreatedChat(id) {
 }
 
 function renderChats() {
+  if ($("chats").classList.contains("dragging")) return;      // the drop draws the list again
   if (S.chats_grouped) return renderChatsGrouped();
   return renderChatsFlat();
 }
@@ -4006,7 +4043,7 @@ function chatRow(c) {
   d.dataset.id = c.id;            /* drag reads the final order back off the DOM */
   d.dataset.group = groupKey(c);  /* drag restricts drops to the same group when grouped */
   d.innerHTML = '<div class="ctitle"></div>' +
-    '<div class="cmeta"><span class="tag"></span><span class="n"></span></div>' +
+    '<div class="cmeta"><span class="tag"></span><span class="cmodel"></span><span class="n"></span></div>' +
     '<div class="chat-acts">' +
       '<button title="Rename">\u270e</button>' +
       '<button class="exp" title="Export as Markdown">\u2913</button>' +
@@ -4047,6 +4084,9 @@ function chatRow(c) {
   }
   const tag = d.querySelector(".tag");
   if (c.project) tag.textContent = c.project; else tag.remove();
+  const model = d.querySelector(".cmodel");
+  model.textContent = (c.model || "").split("/").pop();
+  model.title = c.model || "";
   d.querySelector(".n").textContent = (c.msgs || 0) + ((c.msgs || 0) === 1 ? " msg" : " msgs");
   markRow(d,c);
   d.onclick = (e) => {
@@ -4113,10 +4153,10 @@ function renderChatsGrouped() {
   const box = $("chats");
   const list = navRows();
   pruneSelection(list);
-  if (unchanged(box, JSON.stringify([list, [...selSet], S.current, groupClosed, pendingDel && pendingDel.ids]))) return;
+  if (unchanged(box, JSON.stringify([list, S.group_order, [...selSet], S.current, groupClosed, pendingDel && pendingDel.ids]))) return;
   box.innerHTML = "";
-  /* Preserve the stored order WITHIN a group and order groups by first appearance, so turning
-     grouping on never silently re-sorts a list the user arranged. */
+  /* Preserve the stored order WITHIN a group. The groups stand as the user dragged them (S.group_order);
+     one that is not in there comes before those, by first appearance. */
   const order = [], byKey = new Map();
   for (const c of list) {
     const k = groupKey(c);
@@ -4125,7 +4165,9 @@ function renderChatsGrouped() {
   }
   /* Project-less chats last regardless of where the first one sits: a heading of "" reads as a
      rendering glitch, and the named projects are what the eye is scanning for. */
-  order.sort((a, b) => (a === "" ? 1 : 0) - (b === "" ? 1 : 0));
+  const rank = k => k === "" ? Infinity : (S.group_order || []).indexOf(k);
+  const at = new Map(order.map(k => [k, rank(k)]));
+  order.sort((a, b) => at.get(a) === at.get(b) ? 0 : at.get(a) - at.get(b));
   for (const k of order) {
     const rows = byKey.get(k) || [];
     const hdr = document.createElement("div");
@@ -4137,7 +4179,7 @@ function renderChatsGrouped() {
       '</svg><span class="cname"></span><span class="cn"></span>';
     hdr.querySelector(".cname").textContent = k || "No project";
     hdr.querySelector(".cn").textContent = String(rows.length);
-    hdr.title = (groupClosed[k] ? "Expand " : "Collapse ") + (k || "No project");
+    hdr.title = (groupClosed[k] ? "Expand " : "Collapse ") + (k || "No project") + (k ? ". Drag to move" : "");
     hdr.onclick = () => {
       groupClosed[k] = !groupClosed[k];
       renderChatsGrouped();
@@ -4291,6 +4333,8 @@ function renderTools() {
   $("toolsOffWrap").classList.toggle("on", !!S.tools_off);
   $("reviewsOffBox").checked = !!S.reviews_off;
   $("reviewsOffWrap").classList.toggle("on", !!S.reviews_off);
+  keepUI();
+  document.body.classList.toggle("no-times", S.minimal_times === false);
   $("toolsOffBar").classList.toggle("hidden", !S.tools_off);
   permissionBar();
 }
@@ -4321,19 +4365,21 @@ function liveDoing(r, running) {
   return main ? "Waiting for " + r.who : r.who + " is waiting for its model";
 }
 /* What the line says in this state of the app, or null for no line. `now` is in seconds, like the rows' times. `running` is
-   how the chat itself names the tool that runs now, such as "Running npm test…". */
-function liveLine(s, now, running) {
+   how the chat itself names the tool that runs now, such as "Running npm test…". `commands` still run in the background, and
+   nobody else is at work. */
+function liveLine(s, now, running, commands = 0) {
   const rows = (s.live || []).filter(r => r.chat === s.current), main = rows.find(r => r.kind === "chat");
   const chat = (s.chats || []).find(c => c.id === s.current), busy = !!s.busy && (chat?.running ?? true);
   const line = (text, more = [], slow = false) =>
     ({text, more: more.filter(Boolean).join(" \u00b7 "), slow, still: !busy && !rows.length});
   if (busy && chat?.pending) return line("Waiting for your answer");
+  const left = commands ? commands + " background command" + (commands === 1 ? "" : "s") + " still running" : "";
   if (s.stopped && !busy) {
-    return line("Stopped. Send a message to continue.",
-      [rows.length === 1 ? rows[0].who + " is still working" : rows.length ? rows.length + " still working" : ""]);
+    return line(s.keep ? "Stopped" : "Stopped. Send a message to continue.",
+      [rows.length === 1 ? rows[0].who + " is still working" : rows.length ? rows.length + " still working" : left]);
   }
   const r = main || (!busy && rows[0]);
-  if (!r) return busy ? line(s.stopped ? "Stopping\u2026" : running || "Working\u2026") : null;
+  if (!r) return busy ? line(s.stopped ? "Stopping\u2026" : running || "Working\u2026") : left ? line("Finished", [left]) : null;
   const age = now - r.since, silent = now - r.heard, slow = !r.doing.startsWith("run ") && (silent >= LIVE_SILENT || age >= LIVE_LONG);
   return line(s.stopped && main ? "Stopping\u2026" : liveDoing(r, running), [
     r.about, liveTime(age), r.chars ? r.chars.toLocaleString("en-US") + " characters" : "", r.note,
@@ -4397,6 +4443,8 @@ function liveLine(s, now, running) {
 .activity-hud .act-label{font-weight:550;flex:0 1 auto;max-width:calc(100% - 48px)}
 .activity-hud .act-time{flex:1 1 0;min-width:min(24ch,70%);white-space:normal}
 .activity-hud .act-pulse[hidden]{display:none}
+.live-peek{max-height:9.5em;overflow:auto;margin:0 0 6px;padding:7px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);font-size:12px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.live-peek[hidden]{display:none}
 .activity-hud[data-slow=true] :is(.act-label,.act-time){color:var(--act-gold)}
 @media(max-width:650px){.act-data{margin-inline:0;padding:7px}.act-summary:not([hidden])+.act-list{margin-left:6px;padding-left:3px}.act-call,.activity-hud{gap:5px;padding-inline:4px}}
 `;
@@ -4426,11 +4474,36 @@ function liveLine(s, now, running) {
   const hud=button("activity-hud");
   hud.hidden=true;
   hud.title="Open Activity in the Inspector";
-  hud.onclick=()=>revealPanel("shell");
+  const peek=node("pre","live-peek");
+  peek.hidden=true;peek.tabIndex=0;peek.setAttribute("aria-label","What the model is writing now");
+  let looking=false,asking=false;
+  hud.onclick=e=>{
+    if(!canLook() || e.target.closest(".ico"))return revealPanel("shell");
+    looking=!looking;showLook();
+  };
+  // Only while the main model of this chat sends something that can be read.
+  function canLook(){
+    return !!S.busy && (S.live||[]).some(r=>r.chat===S.current && r.kind==="chat" && r.chars && !r.doing.startsWith("run "));
+  }
+  function showLook(){
+    const can=canLook(), show=looking && can, cid=S.current;
+    hud.title=can?(looking?"Hide what is being written":"Show what is being written"):"Open Activity in the Inspector";
+    if(can)hud.setAttribute("aria-expanded",String(looking));else hud.removeAttribute("aria-expanded");
+    if(!show){peek.hidden=true;return}
+    if(asking)return;
+    asking=true;
+    call("writing_now",cid).then(r=>{
+      if(!looking || S.current!==cid || !r || r.error || !r.text)return;
+      const below=peek.hidden || peek.scrollTop+peek.clientHeight>=peek.scrollHeight-8;
+      peek.hidden=false;
+      if(peek.textContent!==r.text)peek.textContent=r.text;
+      if(below)peek.scrollTop=peek.scrollHeight;
+    }).finally(()=>{asking=false});
+  }
   const hudPulse=node("span","act-pulse"),hudText=node("span","act-label"),hudMore=node("span","act-time");
   hudText.setAttribute("aria-live","polite");
   hud.append(hudPulse,hudText,hudMore,icon("activity"));
-  document.querySelector(".composer-inner").prepend(hud);
+  document.querySelector(".composer-inner").prepend(hud,peek);
 
   let mode="compact",owner=null,groups=[],records=new Map(),active=null,tick=null;
   // A group remains open while the reader has explicitly opened it, even if
@@ -4672,7 +4745,7 @@ function liveLine(s, now, running) {
   function showLive(){
     updateElapsed();
     const attention=(S.panel_agents||[]).some(a=>agentActive(a) && (a.need || a.hung || a.state==="waiting_permission"));
-    const line=liveLine(S,Date.now()/1000,active?progress(active.pending)+"…":"");
+    const line=liveLine(S,Date.now()/1000,active?progress(active.pending)+"…":"",othersAtWork()?0:commandsRunning());
     const visible=!!line || attention, changed=hud.hidden===visible;
     hud.hidden=!visible;
     if(visible){
@@ -4683,6 +4756,7 @@ function liveLine(s, now, running) {
       if(hudText.textContent!==text)hudText.textContent=text;
       if(hudMore.textContent!==more)hudMore.textContent=more;
     }
+    showLook();
     if(visible!==!!tick){
       clearInterval(tick);
       tick=visible?setInterval(showLive,1000):null;
@@ -4757,6 +4831,102 @@ function liveLine(s, now, running) {
     activityDetail:key=>records.has(key)&&unchangedOwner()?fetchDetail(records.get(key)):Promise.resolve(null),
     openActivityHistory:openRecord
   });
+})();
+/* Keep going: the switch, the small window that asks for the time, and the line above the message box. The app has the rule and
+   the state (S.keep). The page only shows it, and counts the minutes. */
+const KEEP_WAITS = {answer: "waiting for your answer", review: "being reviewed", team: "agents are working", command: "waiting for a command",
+  notes: "writing handoff notes", old: "waiting for the old chat to finish", typing: "waits while you type"};
+function keepTime(s) {
+  const m = Math.floor(Math.max(0, s) / 60), h = Math.floor(m / 60);
+  return h ? h + " h" + (m % 60 ? " " + m % 60 + " min" : "") : m ? m + " min" : "less than a minute";
+}
+/* What the line says, or null for no line. `now` is in seconds. */
+function keepLine(k, now) {
+  if (!k) return null;
+  const asks = k.asks.length, on = k.state === "on";
+  const counts = [k.done + " done", asks && asks + (asks === 1 ? " question" : " questions") + " for you"];
+  if (!on) return {text: "Keep going is paused: " + k.why, more: counts.filter(Boolean).join(" \u00b7 ")};
+  const worked = k.spent + now - k.since, left = k.hours * 3600 - worked;
+  const stage = k.waits === "server" ? "the last request failed, next try " + (k.retry - now > 60
+    ? "in " + keepTime(k.retry - now) : "soon") : KEEP_WAITS[k.waits] || "";
+  return {text: ["Keep going", !k.hours ? keepTime(worked) : left > 0 ? keepTime(left) + " left" : "time is up, finishing",
+      k.look ? "checking what is still missing" : k.step].filter(Boolean).join(" \u00b7 "),
+    more: [stage, k.waits === "server" && k.error, ...counts, k.awake].filter(Boolean).join(" \u00b7 ")};
+}
+const keepUI = (() => {
+  const make = (tag, props, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e; };
+  const words = make("span", {className: "keep-text"}), more = make("span", {className: "keep-more"});
+  const button = (textContent, title, what) => make("button", {type: "button", className: "p-btn", textContent, title,
+    onclick: () => { chat = S.current; run(what()); }});
+  const more1 = button("+1 hour", "Work one hour longer", () => "more");
+  const off = button("Turn off", "An ordinary chat again", () => "off");
+  const toggle = button("", "", () => S.keep?.state === "on" ? "pause" : "go_on");
+  const bar = make("div", {className: "keep-bar", id: "keepBar", hidden: true}, make("div", {className: "keep-words"}, words, more), more1, off, toggle);
+  bar.setAttribute("role", "status");
+  document.querySelector(".composer-inner").prepend(bar);
+
+  const hours = make("select", {id: "keepHours"}, ...[[.5, "30 minutes"], [1, "1 hour"], [2, "2 hours"], [4, "4 hours"], [8, "8 hours"], [12, "12 hours"], [24, "24 hours"]].map(([value, textContent]) => make("option", {value, textContent})));
+  const notes = make("div", {id: "keepNotes"}), said = make("div", {id: "keepSaid"});
+  said.setAttribute("role", "status");
+  const cancel = make("button", {type: "button", id: "keepCancel", textContent: "Cancel"});
+  const start = make("button", {type: "button", id: "keepStart", className: "primary", textContent: "Start"});
+  const dlg = make("dialog", {id: "keepDialog", className: "hub"},
+    make("header", {}, make("strong", {className: "grow", textContent: "Keep going"})),
+    make("section", {},
+      make("p", {textContent: "The model works on this project by itself until it is finished or the time is over. It decides what to do next, and its work is reviewed as usual. If something should come first, say so in the chat before you start."}),
+      make("label", {htmlFor: "keepHours", textContent: "Work for"}), hours, notes, said),
+    make("footer", {}, make("span", {className: "grow"}), cancel, start));
+  dlg.setAttribute("aria-label", "Keep going");
+  document.body.append(dlg);
+  dlg.onkeydown = e => e.stopPropagation();
+  cancel.onclick = () => dlg.close();
+
+  let chat = "", timer = null;
+  const run = (what, ...a) => call("keep_going", what, chat, ...a).then(r => {
+    if (r && !r.error) return r;
+    said.textContent = r?.error || "DeskPilot did not answer. Try again.";
+  });
+  async function open() {
+    chat = S.current || "";
+    const r = await call("keep_going", "form", chat);
+    if (!r || r.error) return;                    // call() has said why
+    hours.value = String(r.hours);
+    if (hours.selectedIndex < 0) hours.value = "4";
+    notes.replaceChildren(...r.notes.map(textContent => make("p", {textContent})));
+    said.textContent = "";
+    if (!dlg.open) dlg.showModal();
+    hours.focus();
+  }
+  start.onclick = async () => {
+    start.disabled = true;
+    const r = await run("start", Number(hours.value));
+    start.disabled = false;
+    if (r) dlg.close();
+  };
+  $("keepBox").onchange = e => {
+    const on = e.target.checked;
+    e.target.checked = S.keep?.state === "on";
+    if (!on || S.keep) toggle.onclick(); else open();
+  };
+
+  function line() {
+    const l = keepLine(S.keep, Date.now() / 1000);
+    bar.hidden = !l;
+    if (l && words.textContent !== l.text) words.textContent = l.text;
+    if (l && more.textContent !== l.more) more.textContent = l.more;
+  }
+  return function show() {
+    const on = S.keep?.state === "on";
+    $("keepBox").checked = on;
+    $("keepWrap").classList.toggle("on", on);
+    toggle.textContent = on ? "Pause" : "Go on";
+    toggle.title = on ? "What runs now may finish. Nothing new starts after it" : "Work on";
+    more1.hidden = !on || !S.keep.hours;
+    off.hidden = on;
+    line();
+    clearInterval(timer);
+    timer = on ? setInterval(line, 5000) : null;
+  };
 })();
 /* ---- chrome -------------------------------------------------------------- */
 
@@ -5583,9 +5753,11 @@ function planHtml() {
   const done = todos.filter((t) => t.done).length, next = todos.findIndex((t) => !t.done);
   const more = (what, open, label) => '<button class="pl-more" data-more="' + what + '" aria-expanded="'
     + open + '">' + (open ? "\u25be " : "\u25b8 ") + pEsc(label) + "</button>";
+  const asks = Object.fromEntries(S.keep?.asks || []);
   const step = (t, i) => '<div class="pl-item' + (t.done ? ' done' : (i === next ? ' now' : '')) + '">'
     + '<span class="tick">' + (t.done ? '\u2713' : (i === next ? '\u25b6' : '\u25cb')) + '</span>'
-    + '<span class="txt">' + pEsc(t.text) + '</span></div>';
+    + '<span class="txt">' + pEsc(t.text) + (asks[t.text] ? '<div class="p-note">Needs you: ' + pEsc(asks[t.text]) + '</div>' : '')
+    + '</span></div>';
   if (todos.length) {
     h += '<div class="pl-head"><span class="pl-title">' + pEsc(S.plan_title || "Checklist")
       + '</span><span class="pl-sub">' + done + ' of ' + todos.length + ' done</span></div>'
@@ -5753,6 +5925,14 @@ function agentFetch() {
    changes they read (they are not team members), each with what it found and its own bill. The
    findings themselves are the review part of the report, shown here on their own. */
 /* at work, waiting for someone, or being reviewed: what the Agents tab shows unfolded, and counts */
+/* Commands of this chat that run in the background, and whether anybody works besides the turn itself. */
+function commandsRunning() {
+  return (S.panel_bg || []).filter(x => x.running || x.state === "running").length;
+}
+function othersAtWork() {
+  return !!S.workflow || (S.panel_agents || []).some(agentActive)
+    || (S.live || []).some(r => r.chat === S.current);                    // such as handoff notes, which no turn is running for
+}
 function agentActive(x) {
   return !!(x.live || x.hung || x.need || x.state === 'running' || x.state === 'queued'
     || x.state === 'waiting_on_lead' || x.state === 'waiting_permission'
@@ -6825,10 +7005,12 @@ function renderChrome() {
     $(id).setAttribute("aria-pressed", String(on));
   }
   $("stop").classList.toggle("hidden", !S.busy);
-  const extraWork = !!S.workflow || (S.panel_bg || []).some(x=>x.running || x.state==="running")
-    || (S.panel_agents || []).some(agentActive) || (S.panel_agents || []).some(x=>/^reviewing/.test(x.review||""))
-    || (S.live || []).some(r=>r.chat===S.current);                       // such as handoff notes, which no turn is running for
-  $("stopAll").classList.toggle("hidden", !S.current || !(extraWork || (S.busy && (S.chats||[]).some(x=>x.id===S.current && x.running))));
+  const working = othersAtWork() || (S.busy && (S.chats||[]).some(x=>x.id===S.current && x.running)), commands = commandsRunning();
+  const stopAll = $("stopAll");
+  stopAll.classList.toggle("hidden", !S.current || !(working || commands));
+  stopAll.textContent = working || !commands ? "Stop All" : commands === 1 ? "Stop command" : "Stop commands";
+  stopAll.title = working || !commands ? "Stop this chat's turn, agents, reviews, handoff notes, workflow and background commands"
+    : "Nobody is working. This ends what still runs in the background, such as an app that was started for you.";
   if(!S.busy)$("stop").textContent="Stop";
   $("stop").title="Stop this turn. Separate agents and background commands have their own Stop controls.";
   const activeShell = S.busy && (S.panel_live || []).find(x => x.state === "running" && x.move);
@@ -6957,6 +7139,7 @@ function call(name, ...args) {
   catch (e) { toast(String(e)); return Promise.resolve(null); }
   return Promise.resolve(response).then(r => {
     if (r && r.error) toast(r.error + (r.trace ? "\n" + r.trace : ""));
+    if (r && !r.error && r.chats && pressHeld) delete pressHeld.chrome;       // older than this answer
     if (r && !r.error && r.chats) { S = Object.assign({}, S, r); renderChrome(); }
     if (r && typeof r.html === "string") setTranscript(r.html);
     return r;
@@ -7029,7 +7212,8 @@ window.dpEvent = function (e) {
     putDraft(draft);ta.focus();toast('Added to your draft. Review before sending.');return
   }
   if (e.kind === "toast") return showToast(e.payload);
-  if (e.kind === "dismissWorkflow") {
+  if (e.kind === "dismiss") {                // nobody waits for the answer any more
+    if (String(modalKey) === String(e.payload.key)) closeModal();
     document.querySelectorAll("dialog.wfApproval").forEach(d=>{
       if(d.dataset.key===String(e.payload.key)) d.remove();
     });
@@ -7157,10 +7341,14 @@ function showModal(p) {
   if (needsText) setTimeout(() => inp.focus(), 30);
 }
 
-function answer(v) {
+function closeModal() {
   $("modal").classList.add("hidden");
   const k = modalKey; modalKey = null;
   if(resumeProjects){resumeProjects=false;$('hub').showModal()}
+  return k;
+}
+function answer(v) {
+  const k = closeModal();
   const a = api();
   if (a && k) a.dialog_answer(k, v);
 }
@@ -7363,17 +7551,14 @@ function autosize() {
   ta.style.height = Math.min(textMax(), Math.max(floor, ta.scrollHeight)) + "px";
 }
 ta.addEventListener("input", autosize);
-/* Agent-team Batch D: tell the app the user is typing, so auto-wake never starts a lead turn over
-   a half-written message. At most one bridge call per 2 s, but a change between empty and
-   non-empty is reported at once. Sending clears the flag app-side. */
-let typedAt = 0, typedNonEmpty = false;
+/* Agent-team Batch D: tell the app the user is typing, so no turn starts by itself meanwhile. At most one bridge call per 2 s. */
+let typedAt = 0;
 ta.addEventListener("input", () => {
   draftLater();
-  const ne = !!ta.value.trim();
   const now = Date.now();
-  if (ne !== typedNonEmpty || now - typedAt > 2000) {
-    typedAt = now; typedNonEmpty = ne;
-    call("composer_typing", ne);
+  if (now - typedAt > 2000) {
+    typedAt = now;
+    call("composer_typing");
   }
 });
 ta.addEventListener("keydown", (e) => {
@@ -7927,20 +8112,28 @@ $("selDel").onclick = () => {
       if (e.target.closest(".chatrow")) e.preventDefault();
       return;
     }
-    if(navFilter||S.chats.some(c=>pref.pins.includes(c.id)))return;
+    const head = e.target.closest(".cgroup");
+    if (head && head.dataset.group) {                    // a project with all its chats. "No project" stays last
+      drag = { group: head.dataset.group, el: head, y0: e.clientY, active: false };
+      e.preventDefault();
+      return;
+    }
     const row = e.target.closest(".chatrow");
     if (!row || !$("chats").contains(row)) return;
     if (e.target.closest(".chat-acts")) return;          // ✎ / ✕ stay clickable
-    if ($("search").value.trim()) return;                // filtered: rows != order[]
     drag = { id: row.dataset.id, el: row, y0: e.clientY, active: false };
     e.preventDefault();                                  // no text selection while dragging
   });
 
   window.addEventListener("mousemove", (e) => {
     if (!drag) return;
+    if (!(e.buttons & 1)) { endDrag(false); return; }    // let go where the page could not see it
     edgeY = e.clientY;                                 // the rAF loop reads this, not e
     if (!drag.active) {
       if (Math.abs(e.clientY - drag.y0) < 6) return;     // still a plain click (Tk: same 6px)
+      drag.el = [...$("chats").querySelectorAll(drag.group ? ".cgroup" : ".chatrow")]
+        .find((r) => drag.group ? r.dataset.group === drag.group : r.dataset.id === drag.id);
+      if (!drag.el) { drag = null; return; }             // the list was drawn again since the press, and the chat is gone
       drag.active = true;
       drag.el.classList.add("dragging");
       $("chats").classList.add("dragging");
@@ -7958,22 +8151,39 @@ $("selDel").onclick = () => {
      insertion point must be recomputed or the row lands where the pointer used to be. */
   function placeAt(clientY) {
     const box = $("chats");
+    if (drag.group) { placeGroupAt(box, clientY); return; }
     /* When grouped, only rows in the dragged row's own group are drop candidates. Not a
        safety measure - grouping is a view over chat["project"] and reordering cannot change
        which project memory is injected - but a row dropped into another section would be
        moved back by the next render, which reads as the app ignoring you. */
-    const same = (r) => !S.chats_grouped || r.dataset.group === drag.el.dataset.group;
+    const pinned = (r) => pref.pins.includes(r.dataset.id);          // pinned chats stay at the top, among themselves
+    const same = (r) => (!S.chats_grouped || r.dataset.group === drag.el.dataset.group) && pinned(r) === pinned(drag.el);
     const cand = [...box.querySelectorAll(".chatrow:not(.dragging)")].filter(same);
     const after = cand.find((r) => {
       const b = r.getBoundingClientRect();
       return clientY < b.top + b.height / 2;
     });
-    if (after) { box.insertBefore(drag.el, after); return; }
+    if (after) { box.insertBefore(drag.el, after); drag.by = [after.dataset.id, false]; return; }
     const last = cand[cand.length - 1];
-    if (last) { box.insertBefore(drag.el, last.nextSibling); return; }
+    if (last) { box.insertBefore(drag.el, last.nextSibling); drag.by = [last.dataset.id, true]; return; }
     /* No same-group candidate at all: the dragged row is alone in its group. Leave it where
        it is rather than appending it under another project's header, which the next render
        would undo. */
+  }
+
+  /* A group is its heading and the rows under it. It goes before the first other group whose middle is below the pointer. */
+  function placeGroupAt(box, clientY) {
+    const part = (k) => [...box.children].filter((x) => x.dataset.group === k);
+    const others = [...box.querySelectorAll(".cgroup")].map((h) => h.dataset.group).filter((k) => k && k !== drag.group);
+    if (!others.length) return;
+    const next = others.find((k) => {
+      const all = part(k), top = all[0].getBoundingClientRect().top, end = all[all.length - 1].getBoundingClientRect().bottom;
+      return clientY < (top + end) / 2;
+    });
+    const mine = part(drag.group), last = part(others[others.length - 1]);
+    const before = next === undefined ? last[last.length - 1].nextSibling : part(next)[0];
+    if (mine[mine.length - 1].nextSibling !== before && !mine.includes(before)) for (const x of mine) box.insertBefore(x, before);
+    drag.by = next === undefined ? [others[others.length - 1], true] : [next, false];
   }
 
   /* Edge auto-scroll. #chats IS the scroller (.chatlist{flex:1; overflow-y:auto}) - an
@@ -8002,22 +8212,27 @@ $("selDel").onclick = () => {
     edgeRaf = requestAnimationFrame(edgeScrollStep);
   }
 
-  window.addEventListener("mouseup", () => {
+  window.addEventListener("mouseup", () => endDrag(true));
+  window.addEventListener("blur", () => endDrag(false));
+
+  function endDrag(released) {
     if (!drag) return;
     const wasDrag = drag.active;
     edgeY = null;
     if (edgeRaf) { cancelAnimationFrame(edgeRaf); edgeRaf = 0; }
     if (wasDrag) {
-      swallowNextClick = true;
-      $("chats").addEventListener("click", eatOneClick, {capture: true});
+      if (released) {                                    // a click follows the release
+        swallowNextClick = true;
+        $("chats").addEventListener("click", eatOneClick, {capture: true});
+      }
       $("chats")._sig = "";                              // the rows were moved by hand
       drag.el.classList.remove("dragging");
       $("chats").classList.remove("dragging");
-      const ids = [...$("chats").querySelectorAll(".chatrow")].map((r) => r.dataset.id);
-      call("set_chat_order", ids);                       // validated server-side, saved once
+      if (drag.by) (drag.group ? call("place_group", drag.group, ...drag.by) : call("place_chat", drag.id, ...drag.by)).then(renderChats);   // saved once
+      else renderChats();
     }
     drag = null;
-  });
+  }
 $("settings").onclick = () => call("open_settings");
 $("search").oninput = (e) => call("search", e.target.value);
 $("search").onkeydown = (e) => {
@@ -8880,18 +9095,51 @@ const workspaceDesk=(()=>{
   }
  }
  const alertBox=document.createElement('div');
- alertBox.id='replyAlert';alertBox.hidden=true;alertBox.setAttribute('role','status');
+ alertBox.id='replyAlert';alertBox.hidden=true;alertBox.setAttribute('role','status');alertBox.title='Drag to move';
  alertBox.innerHTML='<strong></strong><button class="dbtn">Open chat</button><button class="dbtn" aria-label="Dismiss reply alert">\u00d7</button>';
  document.body.append(alertBox);
- let known=null,showing=null;
- alertBox.lastChild.onclick=()=>{alertBox.hidden=true;showing=null};
+ /* Goes by itself after 5 seconds, but not while the mouse or the keyboard is on it, during a drag or in a minimized window. */
+ let known=null,showing=null,leaving=0,over=false,grab=null,moved=null;
+ const hideAlert=()=>{clearTimeout(leaving);alertBox.hidden=true;showing=grab=null;over=false};
+ const leaveSoon=()=>{clearTimeout(leaving);leaving=setTimeout(()=>over||grab||document.hidden||alertBox.contains(document.activeElement)?leaveSoon():hideAlert(),5000)};
+ /* Where it was dragged to, else at the top of the chat, beside the Inspector and its tabs. Always inside the window. */
+ const placeAlert=()=>{
+  if(alertBox.hidden)return;
+  const chat=document.querySelector('.transcript-wrap').getBoundingClientRect(),s=alertBox.style;
+  s.maxWidth=Math.max(220,Math.min(470,chat.width-36))+'px';
+  const w=alertBox.offsetWidth,h=alertBox.offsetHeight,[x,y]=moved||S.reply_at||[chat.right-w-18,chat.top+12];
+  s.left=Math.max(6,Math.min(innerWidth-w-6,x))+'px';s.top=Math.max(6,Math.min(innerHeight-h-6,y))+'px';
+ };
+ addEventListener('resize',placeAlert);
+ alertBox.onpointerenter=()=>{over=true};
+ alertBox.onpointerleave=()=>{over=false;if(showing)leaveSoon()};
+ alertBox.onpointerdown=e=>{
+  if(e.button||e.target.closest('button'))return;
+  const r=alertBox.getBoundingClientRect();
+  grab={x:e.clientX,y:e.clientY,dx:e.clientX-r.left,dy:e.clientY-r.top,far:false};
+  try{alertBox.setPointerCapture(e.pointerId)}catch{ /* already released */ }
+  e.preventDefault();
+ };
+ alertBox.onpointermove=e=>{
+  if(!grab||!(grab.far||=Math.hypot(e.clientX-grab.x,e.clientY-grab.y)>3))return;
+  moved=[e.clientX-grab.dx,e.clientY-grab.dy];placeAlert();
+ };
+ alertBox.onpointerup=alertBox.onpointercancel=alertBox.onlostpointercapture=()=>{
+  if(!grab)return;
+  const {far}=grab;grab=null;leaveSoon();
+  if(far){const r=alertBox.getBoundingClientRect();moved=[Math.round(r.left),Math.round(r.top)];call('set_reply_alert',...moved)}
+ };
+ alertBox.lastChild.onclick=hideAlert;
  alertBox.querySelector('button').onclick=()=>{if(showing)call('select_chat',showing.cid)};
  function replyStatus(rows){
   const fresh=known&&rows.find(x=>!known.has(x.id)&&x.cid!==S.current);
   known=new Set(rows.map(x=>x.id));
   showing=fresh||rows.find(x=>x.id===showing?.id&&x.cid!==S.current);
-  alertBox.hidden=!showing;
-  if(showing)alertBox.firstChild.textContent='Reply ready in '+showing.title;
+  if(!showing)return hideAlert();
+  if(fresh)leaveSoon();
+  alertBox.hidden=false;
+  alertBox.firstChild.textContent='Reply ready in '+showing.title;
+  placeAlert();
  }
  window.productivityRefresh=()=>{
   const {unread=0,waiting=0}=S.productivity||{};
@@ -9966,6 +10214,153 @@ window.openPlanCacheTest=refresh=>{
   // `wheel` fires only on real user input, which is the case where a floating menu should go away.
   addEventListener("wheel", hideMenu, {passive: true});
   addEventListener("blur", hideMenu);
+})();
+/* Every <select> opens a list that the page draws. The window library's own list opened over its field on Linux, and
+   letting go of the mouse then picked the entry under the pointer. The <select> keeps the value and sends its events,
+   so the code around it does not know the difference. The list is a dialog, because only the top layer is never cut
+   off by the dialog that the field is in. Its styles are here, so that every window that loads this file has it. */
+(function () {
+  const css = document.createElement("style");
+  css.textContent =
+    "dialog.selectMenu{position:fixed;inset:auto;margin:0;box-sizing:border-box;padding:4px;overflow:auto;outline:0;" +
+    "background:var(--surface3,var(--bg-input,#272d37));color:var(--text,#eef2fa);" +
+    "border:1px solid var(--border,#495260);border-radius:8px;box-shadow:0 8px 22px rgba(0,0,0,.45)}" +
+    "dialog.selectMenu::backdrop{background:transparent}" +
+    "dialog.selectMenu div{padding:5px 10px;border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.2em}" +
+    "dialog.selectMenu [role=option]{cursor:pointer}" +
+    "dialog.selectMenu .at{background:var(--surface2,#394357);color:var(--accent,#90bcff)}" +
+    "dialog.selectMenu [aria-selected=true]{font-weight:600}" +
+    "dialog.selectMenu [aria-disabled=true]{opacity:.5;cursor:default}" +
+    "dialog.selectMenu .group{font-weight:600;opacity:.7}";
+  document.head.appendChild(css);
+
+  const menu = document.createElement("dialog");
+  menu.className = "selectMenu";
+  menu.tabIndex = -1;
+  menu.setAttribute("role", "listbox");
+  document.body.appendChild(menu);
+  let field = null, at = null, pressed = null, typed = "", typedAt = 0;
+
+  const dropDown = (e) => {
+    const s = e.target.closest?.("select");
+    return s && !s.disabled && !s.multiple && s.size < 2 ? s : null;
+  };
+  const rows = () => [...menu.querySelectorAll("[role=option]:not([aria-disabled])")];
+
+  function mark(row, scroll) {
+    if (!row) return;
+    at?.classList.remove("at");
+    at = row;
+    at.classList.add("at");
+    menu.setAttribute("aria-activedescendant", at.id);
+    if (scroll) at.scrollIntoView({ block: "nearest" });
+  }
+
+  function open(select) {
+    field = select;
+    at = null;
+    typed = "";
+    menu.replaceChildren();
+    menu.setAttribute("aria-label", select.getAttribute("aria-label") || select.labels?.[0]?.textContent.trim() || select.title || "Choices");
+    let group = null;
+    [...select.options].forEach((o, i) => {
+      if (o.hidden) return;
+      const parent = o.parentElement.localName === "optgroup" ? o.parentElement : null;
+      if (parent && parent !== group) {
+        const head = document.createElement("div");
+        head.className = "group";
+        head.textContent = parent.label;
+        menu.appendChild(head);
+      }
+      group = parent;
+      const row = document.createElement("div");
+      row.id = "selectMenu" + i;
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(i === select.selectedIndex));
+      if (o.disabled || parent?.disabled) row.setAttribute("aria-disabled", "true");
+      row.dataset.value = o.value;
+      row.dataset.index = i;
+      row.textContent = o.label;
+      row.title = o.title;
+      menu.appendChild(row);
+    });
+    const f = select.getBoundingClientRect(), gap = 3, edge = 6;
+    const below = innerHeight - f.bottom - gap - edge, above = f.top - gap - edge;
+    menu.style.font = getComputedStyle(select).font;
+    menu.style.minWidth = Math.min(f.width, innerWidth - 2 * edge) + "px";
+    menu.style.maxWidth = Math.max(Math.min(420, innerWidth - 2 * edge), Math.min(f.width, innerWidth - 2 * edge)) + "px";
+    menu.style.maxHeight = "none";
+    menu.style.left = menu.style.top = "0";
+    menu.showModal();
+    menu.focus();
+    const up = menu.offsetHeight > below && above > below;
+    menu.style.maxHeight = Math.max(60, Math.min(420, up ? above : below)) + "px";
+    menu.style.top = (up ? f.top - gap - menu.offsetHeight : f.bottom + gap) + "px";
+    menu.style.left = Math.max(edge, Math.min(f.left, innerWidth - menu.offsetWidth - edge)) + "px";
+    mark(menu.querySelector("[aria-selected=true]:not([aria-disabled])") || rows()[0], true);
+  }
+
+  function pick(row) {
+    const select = field, i = Number(row.dataset.index);
+    menu.close();
+    // The page may have drawn the field anew while the list was open. Then nobody listens to this one.
+    if (!select.isConnected || select.selectedIndex === i || select.options[i]?.value !== row.dataset.value) return;
+    select.selectedIndex = i;
+    for (const kind of ["input", "change"]) select.dispatchEvent(new Event(kind, { bubbles: true }));
+  }
+
+  // The library opens its list when the button goes down. Ours opens with the click, after it was let go.
+  window.addEventListener("mousedown", (e) => {
+    const s = e.button === 0 && dropDown(e);
+    pressed = s || null;
+    if (s) { e.preventDefault(); s.focus(); }
+  }, true);
+  window.addEventListener("click", (e) => {
+    const s = e.button === 0 && dropDown(e);
+    if (s && s === pressed) open(s);            // a click on the field's label only goes to the field
+    pressed = null;
+  }, true);
+
+  menu.addEventListener("mousedown", (e) => {
+    const r = menu.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) menu.close();
+    else e.preventDefault();
+  });
+  menu.addEventListener("mousemove", (e) => {
+    const row = e.target.closest("[role=option]:not([aria-disabled])");
+    if (row && row !== at) mark(row, false);
+  });
+  menu.addEventListener("click", (e) => {
+    const row = e.target.closest("[role=option]:not([aria-disabled])");
+    if (row) pick(row);
+  });
+  window.addEventListener("resize", () => menu.open && menu.close());
+
+  window.addEventListener("keydown", (e) => {
+    if (!menu.open) {
+      const s = dropDown(e);
+      if (s && !e.ctrlKey && !e.metaKey && (e.key === " " || e.key === "F4" || (e.altKey && /^Arrow(Up|Down)$/.test(e.key)))) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!e.repeat) open(s);
+      }
+      return;
+    }
+    // Nothing behind the list may act on its keys.
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const all = rows(), i = all.indexOf(at), now = Date.now();
+    if (now - typedAt >= 900) typed = "";
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1, PageDown: i + 8, PageUp: i - 8 }[e.key];
+    if (to !== undefined) mark(all[Math.max(0, Math.min(all.length - 1, to))], true);
+    else if (["Escape", "Tab", "F4"].includes(e.key)) menu.close();
+    else if (e.key === "Enter" || (e.key === " " && !typed)) { if (at && !e.repeat) pick(at); }
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      typed += e.key.toLowerCase();
+      typedAt = now;
+      mark(all.find((row) => row.textContent.trim().toLowerCase().startsWith(typed)), true);
+    }
+  }, true);
 })();
 </script>
 </body>

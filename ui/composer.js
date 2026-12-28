@@ -43,17 +43,14 @@ function autosize() {
   ta.style.height = Math.min(textMax(), Math.max(floor, ta.scrollHeight)) + "px";
 }
 ta.addEventListener("input", autosize);
-/* Agent-team Batch D: tell the app the user is typing, so auto-wake never starts a lead turn over
-   a half-written message. At most one bridge call per 2 s, but a change between empty and
-   non-empty is reported at once. Sending clears the flag app-side. */
-let typedAt = 0, typedNonEmpty = false;
+/* Agent-team Batch D: tell the app the user is typing, so no turn starts by itself meanwhile. At most one bridge call per 2 s. */
+let typedAt = 0;
 ta.addEventListener("input", () => {
   draftLater();
-  const ne = !!ta.value.trim();
   const now = Date.now();
-  if (ne !== typedNonEmpty || now - typedAt > 2000) {
-    typedAt = now; typedNonEmpty = ne;
-    call("composer_typing", ne);
+  if (now - typedAt > 2000) {
+    typedAt = now;
+    call("composer_typing");
   }
 });
 ta.addEventListener("keydown", (e) => {
@@ -607,20 +604,28 @@ $("selDel").onclick = () => {
       if (e.target.closest(".chatrow")) e.preventDefault();
       return;
     }
-    if(navFilter||S.chats.some(c=>pref.pins.includes(c.id)))return;
+    const head = e.target.closest(".cgroup");
+    if (head && head.dataset.group) {                    // a project with all its chats. "No project" stays last
+      drag = { group: head.dataset.group, el: head, y0: e.clientY, active: false };
+      e.preventDefault();
+      return;
+    }
     const row = e.target.closest(".chatrow");
     if (!row || !$("chats").contains(row)) return;
     if (e.target.closest(".chat-acts")) return;          // ✎ / ✕ stay clickable
-    if ($("search").value.trim()) return;                // filtered: rows != order[]
     drag = { id: row.dataset.id, el: row, y0: e.clientY, active: false };
     e.preventDefault();                                  // no text selection while dragging
   });
 
   window.addEventListener("mousemove", (e) => {
     if (!drag) return;
+    if (!(e.buttons & 1)) { endDrag(false); return; }    // let go where the page could not see it
     edgeY = e.clientY;                                 // the rAF loop reads this, not e
     if (!drag.active) {
       if (Math.abs(e.clientY - drag.y0) < 6) return;     // still a plain click (Tk: same 6px)
+      drag.el = [...$("chats").querySelectorAll(drag.group ? ".cgroup" : ".chatrow")]
+        .find((r) => drag.group ? r.dataset.group === drag.group : r.dataset.id === drag.id);
+      if (!drag.el) { drag = null; return; }             // the list was drawn again since the press, and the chat is gone
       drag.active = true;
       drag.el.classList.add("dragging");
       $("chats").classList.add("dragging");
@@ -638,22 +643,39 @@ $("selDel").onclick = () => {
      insertion point must be recomputed or the row lands where the pointer used to be. */
   function placeAt(clientY) {
     const box = $("chats");
+    if (drag.group) { placeGroupAt(box, clientY); return; }
     /* When grouped, only rows in the dragged row's own group are drop candidates. Not a
        safety measure - grouping is a view over chat["project"] and reordering cannot change
        which project memory is injected - but a row dropped into another section would be
        moved back by the next render, which reads as the app ignoring you. */
-    const same = (r) => !S.chats_grouped || r.dataset.group === drag.el.dataset.group;
+    const pinned = (r) => pref.pins.includes(r.dataset.id);          // pinned chats stay at the top, among themselves
+    const same = (r) => (!S.chats_grouped || r.dataset.group === drag.el.dataset.group) && pinned(r) === pinned(drag.el);
     const cand = [...box.querySelectorAll(".chatrow:not(.dragging)")].filter(same);
     const after = cand.find((r) => {
       const b = r.getBoundingClientRect();
       return clientY < b.top + b.height / 2;
     });
-    if (after) { box.insertBefore(drag.el, after); return; }
+    if (after) { box.insertBefore(drag.el, after); drag.by = [after.dataset.id, false]; return; }
     const last = cand[cand.length - 1];
-    if (last) { box.insertBefore(drag.el, last.nextSibling); return; }
+    if (last) { box.insertBefore(drag.el, last.nextSibling); drag.by = [last.dataset.id, true]; return; }
     /* No same-group candidate at all: the dragged row is alone in its group. Leave it where
        it is rather than appending it under another project's header, which the next render
        would undo. */
+  }
+
+  /* A group is its heading and the rows under it. It goes before the first other group whose middle is below the pointer. */
+  function placeGroupAt(box, clientY) {
+    const part = (k) => [...box.children].filter((x) => x.dataset.group === k);
+    const others = [...box.querySelectorAll(".cgroup")].map((h) => h.dataset.group).filter((k) => k && k !== drag.group);
+    if (!others.length) return;
+    const next = others.find((k) => {
+      const all = part(k), top = all[0].getBoundingClientRect().top, end = all[all.length - 1].getBoundingClientRect().bottom;
+      return clientY < (top + end) / 2;
+    });
+    const mine = part(drag.group), last = part(others[others.length - 1]);
+    const before = next === undefined ? last[last.length - 1].nextSibling : part(next)[0];
+    if (mine[mine.length - 1].nextSibling !== before && !mine.includes(before)) for (const x of mine) box.insertBefore(x, before);
+    drag.by = next === undefined ? [others[others.length - 1], true] : [next, false];
   }
 
   /* Edge auto-scroll. #chats IS the scroller (.chatlist{flex:1; overflow-y:auto}) - an
@@ -682,22 +704,27 @@ $("selDel").onclick = () => {
     edgeRaf = requestAnimationFrame(edgeScrollStep);
   }
 
-  window.addEventListener("mouseup", () => {
+  window.addEventListener("mouseup", () => endDrag(true));
+  window.addEventListener("blur", () => endDrag(false));
+
+  function endDrag(released) {
     if (!drag) return;
     const wasDrag = drag.active;
     edgeY = null;
     if (edgeRaf) { cancelAnimationFrame(edgeRaf); edgeRaf = 0; }
     if (wasDrag) {
-      swallowNextClick = true;
-      $("chats").addEventListener("click", eatOneClick, {capture: true});
+      if (released) {                                    // a click follows the release
+        swallowNextClick = true;
+        $("chats").addEventListener("click", eatOneClick, {capture: true});
+      }
       $("chats")._sig = "";                              // the rows were moved by hand
       drag.el.classList.remove("dragging");
       $("chats").classList.remove("dragging");
-      const ids = [...$("chats").querySelectorAll(".chatrow")].map((r) => r.dataset.id);
-      call("set_chat_order", ids);                       // validated server-side, saved once
+      if (drag.by) (drag.group ? call("place_group", drag.group, ...drag.by) : call("place_chat", drag.id, ...drag.by)).then(renderChats);   // saved once
+      else renderChats();
     }
     drag = null;
-  });
+  }
 $("settings").onclick = () => call("open_settings");
 $("search").oninput = (e) => call("search", e.target.value);
 $("search").onkeydown = (e) => {

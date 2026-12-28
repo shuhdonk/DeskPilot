@@ -424,7 +424,7 @@ async function saveDraft(id) {
   }
   if (state.drafts[id] === d) delete state.drafts[id];
   if (kind === "conn" || kind === "consult") {
-    state.conns = res; state.team = null;
+    takeConns(res); state.team = null;
     if (kind === "consult") state.consultOpen = false; else state.connModels = null;
   }
   if (kind === "ep") { state.endpoints = res; state.team = null; }
@@ -656,6 +656,17 @@ function fieldEl(f) {
     menu.className="txt";
     menu.style.maxWidth="100%";
     for(const [v,label] of f.choices)menu.add(new Option(label,v));
+    if(f.connections) {
+      const saved=document.createElement("optgroup"), now=state.values[f.key];
+      saved.label="Saved connections";
+      for(const c of state.conns?.connections || [])if(c.model_name&&c.server_url)saved.append(new Option(c.name,"use:"+c.name));
+      if(saved.children.length)menu.append(saved);
+      if(String(now).startsWith("use:")&&![...menu.options].some(o=>o.value===now)) {
+        const same=[...menu.options].find(o=>o.value.toLowerCase()===now.toLowerCase());
+        if(same)same.value=now; else menu.add(new Option(now.slice(4)+(state.conns?" (gone)":""),now));
+      }
+      if(!state.conns)loadConns().then(render,()=>{});
+    }
     fc.appendChild(typed(menu));
     if(menu.selectedIndex<0)menu.value=f.default;
     menu.onchange=menu.oninput;
@@ -1017,6 +1028,12 @@ el("search").addEventListener("input", (e) => {
 async function loadConns() {
   const r = await api().connections_list();
   if (!r || !r.ok || !r.connections) throw new Error("no list");
+  return takeConns(r);
+}
+/* A renamed connection is still the reviewer that was chosen, also in a field that is on screen. */
+function takeConns(r) {
+  for (const [k, v] of Object.entries(r.reviewers || {}))
+    if (state.values[k] === state.saved[k]) state.values[k] = state.saved[k] = v;
   return (state.conns = r);
 }
 async function loadTeam() {
@@ -1076,7 +1093,7 @@ async function connAction(call, retest) {
   try { r = await call(); } catch (e) { r = { ok: false, message: "Could not reach the app: " + e }; }
   const ok = !!(r && r.ok);
   if (ok) {
-    state.conns = r;
+    takeConns(r);
     state.team = null;
     if (retest) state.test = null;
     render();
@@ -1201,7 +1218,7 @@ async function planPanel(box,action="status",account=planSelection,model=""){
     result=await run(action);
     if(!result.ok)throw Error(result.message||Object.values(result.errors||{})[0]||"Check ChatGPT access.");
     if(action==="save"||action==="agent"){
-      if(action==="save")state.conns=result;
+      if(action==="save")takeConns(result);
       state.team=null; state.endpoints=null;
       render();
       setStatus(action==="save"?"Saved. Choose Use below for main chat or select it in Consultant or Workflows.":"ChatGPT agent endpoint saved in Subagents.","ok");

@@ -7,6 +7,7 @@ function call(name, ...args) {
   catch (e) { toast(String(e)); return Promise.resolve(null); }
   return Promise.resolve(response).then(r => {
     if (r && r.error) toast(r.error + (r.trace ? "\n" + r.trace : ""));
+    if (r && !r.error && r.chats && pressHeld) delete pressHeld.chrome;       // older than this answer
     if (r && !r.error && r.chats) { S = Object.assign({}, S, r); renderChrome(); }
     if (r && typeof r.html === "string") setTranscript(r.html);
     return r;
@@ -79,7 +80,8 @@ window.dpEvent = function (e) {
     putDraft(draft);ta.focus();toast('Added to your draft. Review before sending.');return
   }
   if (e.kind === "toast") return showToast(e.payload);
-  if (e.kind === "dismissWorkflow") {
+  if (e.kind === "dismiss") {                // nobody waits for the answer any more
+    if (String(modalKey) === String(e.payload.key)) closeModal();
     document.querySelectorAll("dialog.wfApproval").forEach(d=>{
       if(d.dataset.key===String(e.payload.key)) d.remove();
     });
@@ -207,10 +209,14 @@ function showModal(p) {
   if (needsText) setTimeout(() => inp.focus(), 30);
 }
 
-function answer(v) {
+function closeModal() {
   $("modal").classList.add("hidden");
   const k = modalKey; modalKey = null;
   if(resumeProjects){resumeProjects=false;$('hub').showModal()}
+  return k;
+}
+function answer(v) {
+  const k = closeModal();
   const a = api();
   if (a && k) a.dialog_answer(k, v);
 }
