@@ -19,6 +19,7 @@
 - **Automatic reviews** — Up to three reviewers check project changes. Each one can be any of your saved connections or Claude Code. You can limit the review rounds.
 - **Reviewers remember** — In later rounds they know what was found before and how your main model answered. After three rounds with bugs or risks, the main model is told to look for a simpler solution.
 - **Findings in full** — Reviewers fill in a short form. Your main model gets every finding in the reviewer’s own words, along with anything the reviewer could not check.
+- **Reviewers can run your tests** — They work in a private copy and can install your project’s packages there again, without downloading anything.
 - **Reviews off** — Turn reviews off for a single chat with one checkbox. Small standalone scripts do not start a review.
 - **Live status** — One line shows which model is working, on what and for how long. After Stop, no model or reviewer starts until you send a message.
 - **Manual reviews** — Rerun the latest captured edits in the current chat session, even after the automatic limit.
@@ -114,7 +115,7 @@ Set individual tool permissions to **Allow**, **Ask** or **Off**. Available tool
 | Files | List folders, search files, read text and PDFs, write files, apply exact edits and revert tracked changes |
 | Execution | JavaScript, shell commands, background jobs and process monitoring |
 | Desktop | Screenshots and clipboard access |
-| Voice and images | Whisper dictation, audio transcription, replies read aloud with the included Kokoro voice, and local FLUX or SDXL image generation |
+| Voice and images | dictation into the message box with a local Whisper model, audio transcription, replies read aloud with the included Kokoro voice, and local FLUX or SDXL image generation |
 | Planning | Clarifying questions, plans, approvals and task lists |
 | Collaboration | Expert consultations, delegation, agent messages, team notes and workflow management |
 | Extensions | Model Context Protocol (MCP) tools, resources and prompts, plus reusable `SKILL.md` instructions |

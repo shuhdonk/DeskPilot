@@ -134,7 +134,8 @@ CPU dictation works out of the box. A GPU is faster and more accurate:
 pip install nvidia-cublas-cu12
 ```
 
-That's all on Windows — cuDNN ships inside `ctranslate2`.
+That's all on Windows — cuDNN ships inside `ctranslate2`. While you dictate, the line above the
+message box shows **GPU** or **CPU**. The first time, DeskPilot downloads the speech model.
 
 ### Node.js
 

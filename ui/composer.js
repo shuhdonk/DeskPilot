@@ -502,6 +502,26 @@ function putDraft(d) {
   $("recoverDraft").classList.toggle("hidden", !failedDrafts.has(S.current));
   ta.dispatchEvent(new Event("input"));
 }
+/* A dictated phrase, for the end of the draft of the chat where dictation was started. The app sends it again until this returns true. */
+let lastDictated = 0;
+function dictated({cid, text, n}) {
+  if (!sessionClient) return false;       // the saved drafts are not back yet, and they would replace it
+  if (n === lastDictated) return true;
+  lastDictated = n;
+  const join = old => (old && !/\s$/.test(old) ? " " : "") + text;
+  if (cid && cid !== S.current) {
+    const draft = chatDrafts.get(cid) || {text: "", quotes: [], edit: null};
+    draft.text += join(draft.text);
+    chatDrafts.set(cid, draft);
+    queueDraft();
+  } else {
+    const end = ta.value.length, follow = ta.selectionStart === end;
+    ta.setRangeText(join(ta.value), end, end, follow ? "end" : "preserve");
+    ta.dispatchEvent(new Event("input"));
+    if (follow) ta.scrollTop = ta.scrollHeight;
+  }
+  return true;
+}
 $("recoverDraft").onclick = () => {
   const queue = failedDrafts.get(S.current);
   if (!queue || !queue.length) return;

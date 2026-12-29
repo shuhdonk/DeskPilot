@@ -79,6 +79,7 @@ window.dpEvent = function (e) {
     draft.text+=(draft.text?'\n\n':'')+text;
     putDraft(draft);ta.focus();toast('Added to your draft. Review before sending.');return
   }
+  if (e.kind === "dictated") return dictated(e.payload);
   if (e.kind === "toast") return showToast(e.payload);
   if (e.kind === "dismiss") {                // nobody waits for the answer any more
     if (String(modalKey) === String(e.payload.key)) closeModal();

@@ -132,6 +132,7 @@ class WebApp(app.DeskpilotApp):
         # get("1.0","end-1c") and clears it with delete("1.0","end"), which is exactly
         # the API TranscriptBuffer implements and has been tested against real Tk.
         self.input_text = TranscriptBuffer(app=self)
+        self._phrases_sent = 0
         self.chat_list = ListboxShim(self)
         self.chat_search = EntryShim(self)
         self.chat_search_hits = FrameShim("Frame", self)
@@ -458,6 +459,25 @@ class WebApp(app.DeskpilotApp):
     def _refresh_perm_colors(self) -> None:
         self._chrome_dirty = True
 
+    def _dictation_changed(self) -> None:
+        self._on_chat_state_change()
+
+    def _dictated(self, chat: str, text: str) -> None:
+        """A phrase for the draft of the chat where dictation was started. The page has the drafts, and it answers when it has the words."""
+        if chat and chat not in self.chats["chats"]:
+            raise RuntimeError("the chat was deleted")
+        self._phrases_sent += 1             # the same number again: the page has these words already
+        event = "window.dpEvent(%s)" % json.dumps(dict(kind="dictated", payload=dict(cid=chat, text=text, n=self._phrases_sent)), ensure_ascii=False)
+        for left in range(DICTATED_TRIES, 0, -1):
+            try:
+                if self._win.evaluate_js(event) is True:
+                    return
+            except Exception:                           # it is loading, or closing
+                pass
+            if left > 1:
+                time.sleep(.25)
+        raise RuntimeError("the window did not take the words: " + text)
+
     def _on_chat_state_change(self) -> None:
         """A chat's sidebar state (running / pending / finished) just changed.
 
@@ -591,7 +611,8 @@ class WebApp(app.DeskpilotApp):
             "ui_font_size": _font_int(self.settings, "ui_font_size", 12),
             "chat_font_size": _font_int(self.settings, "chat_font_size", 13),
             "attachments": [str(p) for p in (self._attachments or [])],
-            "mic_on": bool(getattr(self, "_mic_active", False)),
+            "mic_on": bool(self._ear and self._ear.on()),
+            "dictation": self._dictation_view(),
             "tts_on": bool(self.settings.get("tts_enabled", False)),
             "aloud": self._aloud_view(),
             "send_text": str(self.send_btn.opts.get("text", "Send")),
@@ -1301,7 +1322,7 @@ class WebApp(app.DeskpilotApp):
         # The browser owns scrolling and JS decides whether to follow the tail.
         return None
 
-    def _see_input(self) -> None:
+    def _see_input(self, where: str = "insert") -> None:
         return None
 
     def _set_sidebar_visible(self, visible: bool = True, save: bool = True) -> None:
@@ -1494,6 +1515,7 @@ ATTACH_DATA_MAX = 25 * 1024 * 1024
 
 
 # v1.2.164: the most toasts held while the window cannot be reached; the oldest go first.
+DICTATED_TRIES = 20        # a phrase waits this many quarter seconds for a page that is loading
 TOAST_QUEUE_MAX = 50
 
 
@@ -2903,11 +2925,10 @@ class Api:
         r = self._call(go)
         return self._state_or(r)
 
-    def mic(self) -> dict:
-        """Dictation. The app's own toggle_mic does everything; it only touches the mic
-        button shim and the status label, both of which exist here."""
+    def mic(self, what: str = "") -> dict:
+        """Dictation: the button turns it on and off, "close" hides why it failed."""
         def go():
-            self.w.toggle_mic()
+            self.w.toggle_mic(str(what))
             self.w._chrome_dirty = True
         r = self._call(go)
         return self._state_or(r)

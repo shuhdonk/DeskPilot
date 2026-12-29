@@ -221,7 +221,7 @@ _WHISPER_MODEL = None           # loaded singleton (preloaded at mic start, or l
 _WHISPER_LOCK = threading.Lock()   # guards the load so preload + first phrase can't double-load
 WHISPER_MODEL_NAME = "large-v3-turbo"   # GPU model: ~3x more accurate than base.en AND faster on a GPU
 WHISPER_CPU_MODEL_NAME = "base.en"      # CPU model: large-v3-turbo is far too heavy to load/run on CPU
-_WHISPER_DEVICE_LABEL = "local"         # set once loaded: "GPU" / "CPU" (shown in the mic status)
+_WHISPER_DEVICE_LABEL = "local"         # set once loaded: "GPU" / "CPU" (named by transcribe_audio)
 
 def _ensure_cublas_on_path() -> bool:
     """Make cuBLAS findable by ctranslate2; True only if it was located.
@@ -381,16 +381,6 @@ def _whisper_model():
                     device = "cpu"
                 _WHISPER_DEVICE_LABEL = "GPU" if device == "cuda" else "CPU"
     return _WHISPER_MODEL
-
-def _whisper_preload() -> None:
-    """Background preload of the Whisper model (called when dictation starts).
-
-    Runs on its own daemon thread so the microphone opens immediately; the
-    first phrase just waits for this load to finish. If the preload fails, the
-    first phrase retries the load and surfaces the error as before."""
-    if WhisperModel is None or _WHISPER_MODEL is not None:
-        return
-    threading.Thread(target=_whisper_model, daemon=True).start()
 
 VOICE_MODELS = "kokoro-v0_19.onnx", "kokoro-v1.0.int8.onnx", "kokoro-v1.0.onnx"
 VOICES = "voices-v1.0.bin", "af_heart.json"
@@ -1648,13 +1638,14 @@ import lead_acceptance as leadqa
 
 import command_schedule as schedule
 
-VERSION    = "1.11.0"
+VERSION    = "1.12.0"
 import chatgpt_plan as plan
 import claude_code
 import project_folder
 import temp_files
 import keep_going as keep
 import read_aloud
+import dictation
 import loops
 import model_call
 import connection
@@ -11766,6 +11757,14 @@ def review_silence(settings: Any) -> int:
     return _whole_setting(settings, "reply_silence_min", REPLY_SILENCE_DEFAULT) * 60 or AGENT_REVIEW_TIMEOUT_S
 
 
+REVIEW_COPY_LACKS = (            # _make_filtered_copy, in a reviewer's words
+    "The copy lacks the project's installed packages (such as node_modules or .venv), its build output (such as dist or target) and "
+    "whatever .gitignore names. Missing packages and build output are no finding: the real project has them. When a test that matters for "
+    "this change needs them, get them yourself: install offline with the project's own package manager, which takes them from its cache on "
+    "this computer (npm ci --offline, for example), and run the project's build. Install only in a folder of the copy that has its own lock "
+    "file, because a package manager otherwise takes the nearest folder above, which is outside the copy and real. For Python, install only "
+    "into a new environment inside the copy. Do this once, and download nothing. A test that still cannot run belongs under not_visible, "
+    "with the error.")
 REVIEW_SHELL_S, REVIEW_SHELL_MAX_S = 180, 600      # a reviewer's command: by default, and at most. The longest useful one in
 #                                       226 saved reviews took 89 seconds; those that hung held up a review for 10 minutes.
 AGENT_REVIEW_RESULT_MAX = 12000       # one tool result gets at least this much room; see _review_tool
@@ -20330,9 +20329,6 @@ class DeskpilotApp(_OwnModel, turns.Works):
         self._attachments: List[Path] = []
         self._chat_drafts = {}
         self._perm_combos: Dict[str, tuple] = {}   # tool -> (chip label, state) - name kept for the UI tests
-        self._mic_active = False
-        self._mic_phrases = 0          # phrases transcribed this session (shown in the status line)
-        self._mic_stop = threading.Event()   # set => stop continuous dictation
         # v1.1.45 (#4b): chat_id -> id of the turn currently running, so all tool
         # calls of one user prompt share one checkpoint namespace. In-memory only:
         # a restart starts a fresh turn, and the manifest of the previous run keeps
@@ -20347,7 +20343,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         # tool call, so it never needs a lock and the main thread never touches it.
         self._pending_mcp_images: List[dict] = []
         self._reader: Optional[read_aloud.Reader] = None
-        self._stt_thread: Optional[threading.Thread] = None
+        self._ear: Optional[dictation.Dictation] = None
         self._ui_queue = queue.Queue()   # thread-safe handoff: worker threads -> UI
         # v1.2.123: coalescing slots for idempotent callbacks. Maps key -> the
         # wrapper currently queued for that key, so a newer value REPLACES an older
@@ -26100,13 +26096,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
 
     def send_message(self) -> bool:
         """True only when a turn or steering queue accepted the message."""
-        # If dictation is running, stop it and wait briefly for the last captured
-        # phrase to land in the input box before reading + sending.
-        if self._mic_active:
-            self._stop_mic("Dictation stopped")
-            t = self._stt_thread
-            if t is not None and t.is_alive():
-                t.join(timeout=3)
+        if self._ear is not None and self._ear.on() and self._ear.now()["chat"] == (self.current_chat_id or ""):
+            self._ear.stop()            # what is still being written lands in the empty box
         if not _openai_available():
             return False
         raw = self.input_text.get("1.0", "end-1c").strip()
@@ -30690,7 +30681,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         example = dict(python_inline=True, command=("py -3.12" if windows else "python3") + " -B -c\nimport sys\nprint(sys.version)")
         lines = ["", "", "# Your private copy for commands", run_ws,
                  "Commands start there. Use relative paths, and never copy anything from the live project or the review folder. The read "
-                 "tools start somewhere else. Call an installed runtime by its name. If a test cannot run here, list it under not_visible."]
+                 "tools start somewhere else. Call an installed runtime by its name.", REVIEW_COPY_LACKS]
         lines.append("A command is ended after %d seconds. If a test needs longer, give run_shell a timeout of up to %d."
                      % (REVIEW_SHELL_S, REVIEW_SHELL_MAX_S))
         if windows:
@@ -30731,8 +30722,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
             lines.append("The copy starts at the workspace root, and the project is in its folder %r." % prefix)
         lines.append("You cannot open files anywhere else. Your tools are %s." % (", ".join(tools + ["Bash"] * bool(rules)) or "none"))
         if rules:
-            lines.append("Commands start in your current folder. One that names the real project is refused. If a test cannot run here, list it "
-                         "under not_visible." + ("" if gate == "allow" else " The user allows only commands that start with one of these: " +
+            lines.append("Commands start in your current folder. One that names the real project is refused. " + REVIEW_COPY_LACKS + ("" if gate == "allow" else " The user allows only commands that start with one of these: " +
                                                  ", ".join(r[5:-3] for r in rules)))
         lines.append("There is no submit_review here: hand in the same report as your structured output, once, when you are done.")
         return "\n".join(lines), dict(folder=folder, folders=folders, tools=tools + ["Bash"] * bool(rules), allowed=rules, denied=denied)
@@ -40068,158 +40058,68 @@ class DeskpilotApp(_OwnModel, turns.Works):
         if self.settings.get("tts_enabled"):
             self._aloud().add(text)
 
-    def _mic_status(self) -> str:
-        """Status-line text while dictation is active.
+    def _dictation(self) -> dictation.Dictation:
+        """What turns speech into text."""
+        if self._ear is None:
+            def microphone():
+                try:
+                    return _open_microphone()
+                except AttributeError as e:             # SpeechRecognition's way to say that PyAudio is missing
+                    raise RuntimeError("a part of DeskPilot is missing: PyAudio, or PortAudio which it needs") from e
 
-        Always names the engine AND the device (GPU/CPU) so the device is
-        verifiable at a glance. Dictated text is deliberately NOT echoed here -
-        it already lands in the input box, and echoing it hid the device label.
-        A phrase count gives per-phrase feedback without stealing the label.
-        """
-        if WhisperModel is not None:
-            # The device label is only known once the model has actually loaded;
-            # before that it is the placeholder "local", which would read as the
-            # redundant "local Whisper (local)" - omit it until it is GPU/CPU.
-            dev = _WHISPER_DEVICE_LABEL if _WHISPER_DEVICE_LABEL in ("GPU", "CPU") else None
-            eng = "local Whisper" + (f" ({dev})" if dev else "")
-        else:
-            eng = "Google (cloud)"
-        n = ""
-        if self._mic_phrases:
-            n = f" \u00b7 {self._mic_phrases} phrase{'' if self._mic_phrases == 1 else 's'}"
-        return (f"\U0001F3A4 Listening via {eng}{n}\u2026 speak freely; "
-                f"hit Send (or click the mic) to stop")
+            def hear(raw, rate):
+                audio = sr.AudioData(raw, rate, 2)
+                if WhisperModel is not None:
+                    return whisper_transcribe_local(audio.get_wav_data())
+                google = sr.Recognizer()
+                google.operation_timeout = 30                   # seconds; it would wait for ever, and every later phrase with it
+                try:
+                    return google.recognize_google(audio)
+                except sr.UnknownValueError:
+                    return ""
 
-    def toggle_mic(self) -> None:
-        """Toggle continuous dictation.
+            def load():
+                if sr is None:
+                    raise RuntimeError("a part of DeskPilot is missing: SpeechRecognition")
+                if WhisperModel is not None:
+                    _whisper_model()
+            self._ear = dictation.Dictation(load, microphone, hear, self._dictated, self._dictation_changed)
+        return self._ear
 
-        While active the microphone stays open and every completed phrase is
-        transcribed live into the input box; it stops when Send is pressed or
-        the mic button is clicked again, so multi-sentence speech is never cut
-        off mid-thought.
-        """
-        if sr is None:
-            self._set_status("🎤 Dictation unavailable — pip install SpeechRecognition PyAudio")
-            return
-        if self._mic_active:
-            self._stop_mic("Dictation stopped")
-            return
-        self._mic_stop.clear()
-        self._mic_active = True
-        self._mic_phrases = 0
-        try:
-            self.mic_btn.configure(bg=COL["accent"], fg="#FFFFFF")
-        except tk.TclError:
-            pass
-        self._set_status(self._mic_status())
-        if WhisperModel is not None and _WHISPER_MODEL is None:
-            # Preload the local model in the background so the first phrase isn't
-            # delayed by the one-time load; the worker waits for it to finish.
-            _whisper_preload()
-            self._set_status("🎤 Loading local Whisper model…")
-        self._stt_thread = threading.Thread(target=self._stt_worker, daemon=True)
-        self._stt_thread.start()
+    def _dictation_view(self) -> Optional[dict]:
+        """For the line above the message box. None: it is off."""
+        now = self._ear.now() if self._ear else None
+        return dict(now, engine="Google" if WhisperModel is None else _WHISPER_DEVICE_LABEL) if now else None
 
-    def _stop_mic(self, status_msg: str) -> None:
-        """Stop continuous dictation; transcribed text stays in the input box."""
-        self._mic_active = False
-        self._mic_stop.set()
-        try:
-            self.mic_btn.configure(bg=COL["bg_raised"], fg=COL["text"])
-        except tk.TclError:
-            pass
-        self._set_status(f"🎤 {status_msg}")
+    def toggle_mic(self, what: str = "") -> None:
+        """MAIN THREAD. The microphone button, and "close" for the line that says why it failed."""
+        ear = self._dictation()
+        if what == "close":
+            ear.clear()
+        elif ear.on():
+            ear.stop()
+        elif what != "stop":
+            ear.start(self.current_chat_id or "")
 
-    def _stt_insert(self, text: str) -> None:
-        """Append a transcribed phrase to the input box (UI thread)."""
-        try:
-            existing = self.input_text.get("1.0", "end-1c")
-            prefix = "" if not existing else (" " if not existing.endswith((" ", "\n")) else "")
-            self.input_text.insert("end-1c", prefix + text)
-            self._see_input("end")      # keep the newest dictated phrase visible
-            self._spell_schedule()      # dictation arrives with no KeyRelease
-            self._mic_phrases += 1
-            self._set_status(self._mic_status())
-        except tk.TclError:
-            pass
-
-    def _stt_worker(self) -> None:
-        """Continuous dictation loop (background thread).
-
-        Keeps the mic open until stopped. Each time a pause ends a phrase it is
-        transcribed and appended to the input box, so long speech keeps going;
-        Recognition is local-first: faster-whisper when installed (audio stays on
-        this machine), otherwise Google's cloud STT.
-        silence alone never closes the microphone.
-        """
-        try:
-            rec = sr.Recognizer()
-            mic = _open_microphone()   # falls back to first real capture device
-            mic.__enter__()
-            if getattr(mic, "stream", None) is None:
-                raise OSError("could not open the microphone stream (no usable audio input in this session)")
-            src = mic
-            if WhisperModel is not None:
-                # Block until the background preload (started in toggle_mic) has
-                # finished, so the first phrase isn't delayed by the model load.
-                # If the preload failed, this performs the load here instead and
-                # any error surfaces on the first phrase as before.
-                _whisper_model()
-                if self._mic_active:
-                    # Preload done - restore the listening status (the bar showed
-                    # "Loading local Whisper model…" while we waited). This is the
-                    # first point at which the GPU/CPU label is known.
-                    self._post(lambda: self._set_status(self._mic_status()))
+    def _dictation_changed(self) -> None:
+        """ANY THREAD. It listens, writes, is off or failed."""
+        def show():
+            now = self._ear.now()
             try:
-                while not self._mic_stop.is_set():
-                    try:
-                        audio = rec.listen(src, timeout=5, phrase_time_limit=30)
-                    except Exception as e:
-                        if "WaitTimeout" in type(e).__name__:
-                            continue        # silence — keep listening until stopped
-                        raise
-                    if self._mic_stop.is_set():
-                        break
-                    try:
-                        if WhisperModel is not None:
-                            text = whisper_transcribe_local(audio.get_wav_data())
-                            if not text:
-                                continue    # silence / unintelligible - keep listening
-                        else:
-                            text = rec.recognize_google(audio)
-                    except sr.UnknownValueError:
-                        continue            # couldn't understand it — keep listening
-                    except sr.RequestError as e:
-                        self._post(lambda m=str(e): self._set_status(f"🎤 Dictation error (network?): {m}"))
-                        return              # Google unreachable — no point continuing
-                    except Exception as e:   # local engine failure (model download/load/decode)
-                        self._post(lambda m=str(e): self._set_status(f"Dictation error: {m}"))
-                        return              # retrying won't help; user can restart the mic
-                    if not self._mic_active:
-                        break               # stopped while transcribing; discard tail
-                    self._post(lambda t=text: self._stt_insert(t))
-            finally:
-                try:
-                    mic.__exit__(None, None, None)
-                except Exception:
-                    pass   # SR's __exit__ crashes if the stream never opened; harmless here
-        except Exception as e:
-            if "WaitTimeout" not in type(e).__name__:
-                _sm = str(e)
-                if "pyaudio" in _sm.lower():
-                    _sm = ("Dictation needs PyAudio, which is not available in this build "
-                           "(pip install pyaudio; compiled exe: rebuild with --hidden-import pyaudio)")
-                self._post(lambda m=_sm: self._set_status("\U0001F3A4 " + m))
-        finally:
-            self._mic_active = False
+                self.mic_btn.configure(bg=COL["accent"] if self._ear.on() else COL["bg_raised"], fg="#FFFFFF" if self._ear.on() else COL["text"])
+            except tk.TclError:
+                pass
+            self._set_status("\U0001F3A4 " + (now["error"] or "Dictation: " + now["state"] if now else "Dictation is off"))
+        self._post(show)
 
-            def _reset_btn():
-                try:
-                    self.mic_btn.configure(bg=COL["bg_raised"], fg=COL["text"])
-                except tk.TclError:
-                    pass
-
-            self._post(_reset_btn)   # Tk calls must happen on the UI thread
+    def _dictated(self, chat: str, text: str) -> None:
+        """ANY THREAD. A phrase for the message box. This window has one box for all chats."""
+        def put():
+            typed = self.input_text.get("1.0", "end-1c")
+            self.input_text.insert("end-1c", (" " if typed and not typed[-1].isspace() else "") + text)
+            self._see_input("end")
+            self._spell_schedule()      # dictation arrives with no KeyRelease
+        self._post(put)
 
     # ════════════════════════════════════════════════════════════════════
     #  SETTINGS DIALOG
@@ -43505,7 +43405,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
                     pass
         except tk.TclError:
             pass
-        self._mic_stop.set()          # release the microphone if dictation was running
+        if self._ear is not None:
+            self._ear.clear()         # release the microphone
         self.aloud("stop")
         self._close_mcp_servers()     # terminate MCP server subprocesses
         # Batch 10 (A4): background shells. Same reason as MCP - these are OS processes we

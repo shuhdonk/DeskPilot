@@ -784,6 +784,7 @@ function renderTools() {
   $("reviewsOffWrap").classList.toggle("on", !!S.reviews_off);
   keepUI();
   aloudShow();
+  dictationShow();
   document.body.classList.toggle("no-times", S.minimal_times === false);
   $("toolsOffBar").classList.toggle("hidden", !S.tools_off);
   permissionBar();

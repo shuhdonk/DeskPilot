@@ -1086,8 +1086,8 @@ header.topbar, aside.sidebar, .composer-wrap, .controls, .sash{
 .keep-text{font-weight:550}
 .keep-more{color:var(--dim)}
 .keep-bar .p-btn{flex:none}
-#aloudBar.bad{border-left-color:var(--danger)}
-#aloudBar.bad .keep-text{white-space:normal;overflow-wrap:anywhere;font-weight:400}
+#aloudBar.bad,#dictationBar.bad{border-left-color:var(--danger)}
+#aloudBar.bad .keep-text,#dictationBar .keep-text{white-space:normal;overflow-wrap:anywhere;font-weight:400}
 #aloudSpeed{flex:none;font:inherit;padding:3px 6px;border:1px solid var(--border);border-radius:7px;background:var(--bg);color:var(--text)}
 #aloudBar [hidden]{display:none}
 .tools-off-bar span{flex:1 1 auto}
@@ -4339,6 +4339,7 @@ function renderTools() {
   $("reviewsOffWrap").classList.toggle("on", !!S.reviews_off);
   keepUI();
   aloudShow();
+  dictationShow();
   document.body.classList.toggle("no-times", S.minimal_times === false);
   $("toolsOffBar").classList.toggle("hidden", !S.tools_off);
   permissionBar();
@@ -4958,6 +4959,33 @@ const aloudShow = (() => {
     skip.hidden = !!bad || !a.waiting;
     stop.textContent = bad ? "Close" : "Stop";
     stop.title = bad ? "Hide this" : "Stop reading. The next new reply is read again";
+  };
+})();
+/* Dictation: the line above the message box while the app listens, or why it cannot. The app has the state (S.dictation). */
+const dictationShow = (() => {
+  const make = (tag, props, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e; };
+  const words = make("span", {className: "keep-text"});
+  const button = make("button", {type: "button", className: "p-btn", onclick: () => call("mic", ["loading", "listening", "silent"].includes(S.dictation?.state) ? "stop" : "close")});
+  const bar = make("div", {className: "keep-bar", id: "dictationBar", hidden: true}, make("div", {className: "keep-words"}, words), button);
+  bar.setAttribute("role", "status");
+  document.querySelector(".composer-inner").prepend(bar);
+  const says = {
+    loading: "Getting dictation ready. The first time, it downloads the speech model, which can take a while.",
+    listening: "Your words appear after each pause.",
+    silent: "No sound from the microphone right now. If you’re speaking, check that it isn’t muted.",
+    writing: "Writing your last words…"
+  };
+  return function show() {
+    const d = S.dictation, bad = d?.error || "";
+    bar.hidden = !d;
+    bar.classList.toggle("bad", !!bad);
+    if (!d) return;
+    const there = d.chat && d.chat !== S.current ? (S.chats || []).find(c => c.id === d.chat)?.title || "another chat" : "";
+    const text = bad ? "Dictation does not work: " + bad
+      : (d.state === "listening" ? "Listening (" + d.engine + "). " : "") + says[d.state] + (there ? " They go to “" + there + "”." : "") + (d.engine === "Google" ? " Google turns your speech into text, because the speech model is missing." : "");
+    if (words.textContent !== text) words.textContent = text;
+    button.textContent = bad || d.state === "writing" ? "Close" : "Stop";
+    button.title = bad ? "Hide this" : "Turn dictation off";
   };
 })();
 /* ---- chrome -------------------------------------------------------------- */
@@ -7243,6 +7271,7 @@ window.dpEvent = function (e) {
     draft.text+=(draft.text?'\n\n':'')+text;
     putDraft(draft);ta.focus();toast('Added to your draft. Review before sending.');return
   }
+  if (e.kind === "dictated") return dictated(e.payload);
   if (e.kind === "toast") return showToast(e.payload);
   if (e.kind === "dismiss") {                // nobody waits for the answer any more
     if (String(modalKey) === String(e.payload.key)) closeModal();
@@ -8041,6 +8070,26 @@ function putDraft(d) {
   renderQuotes(); renderEditBar(); renderAttachments(); autosize();
   $("recoverDraft").classList.toggle("hidden", !failedDrafts.has(S.current));
   ta.dispatchEvent(new Event("input"));
+}
+/* A dictated phrase, for the end of the draft of the chat where dictation was started. The app sends it again until this returns true. */
+let lastDictated = 0;
+function dictated({cid, text, n}) {
+  if (!sessionClient) return false;       // the saved drafts are not back yet, and they would replace it
+  if (n === lastDictated) return true;
+  lastDictated = n;
+  const join = old => (old && !/\s$/.test(old) ? " " : "") + text;
+  if (cid && cid !== S.current) {
+    const draft = chatDrafts.get(cid) || {text: "", quotes: [], edit: null};
+    draft.text += join(draft.text);
+    chatDrafts.set(cid, draft);
+    queueDraft();
+  } else {
+    const end = ta.value.length, follow = ta.selectionStart === end;
+    ta.setRangeText(join(ta.value), end, end, follow ? "end" : "preserve");
+    ta.dispatchEvent(new Event("input"));
+    if (follow) ta.scrollTop = ta.scrollHeight;
+  }
+  return true;
 }
 $("recoverDraft").onclick = () => {
   const queue = failedDrafts.get(S.current);
