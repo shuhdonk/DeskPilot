@@ -100,9 +100,54 @@ def _line(value):
     return "" if value is None else json.dumps(value)
 
 
-def _lines(value):
+def _listed(value):
     value = _unpacked(value) or []               # some models write false or 0 for an empty list
-    return [x for x in map(_line, value if isinstance(value, list) else [value]) if x.strip()]
+    return value if isinstance(value, list) else [value]
+
+
+def _lines(value):
+    return [x for x in map(_line, _listed(value)) if x.strip()]
+
+
+def _once(pairs):
+    if len(dict(pairs)) < len(pairs):
+        raise ValueError("a name is there twice")
+    return dict(pairs)
+
+
+def _held(name, text, known):
+    """The fields that `text`, written into the field `name`, really holds: its own and the ones after it. {} if it is just text."""
+    if isinstance(text, str) and any('"%s"' % k in text for k in known):
+        for start in ('{"%s": ', '{"%s": ["'):
+            for end in ("", "}", '"]}'):
+                try:
+                    held = json.loads(start % name + text + end, strict=False, object_pairs_hook=_once)
+                except (ValueError, RecursionError):
+                    continue
+                if len(held) > 1 and set(held) <= set(known):
+                    return held
+    return {}
+
+
+def _in_place(data, known):
+    """The form with every field in its own place. Some models write the rest of the form into one of its fields, as text."""
+    out = dict(data)
+    for name in known:
+        value = out.get(name)
+        parts = value if isinstance(value, list) else [value]
+        held = [_held(name, part, known) for part in parts]
+        if not any(held):
+            continue
+        out[name] = held[0][name] if parts is not value else [
+            x for part, h in zip(parts, held) for x in (_listed(h[name]) if h else [part])]
+        for k, v in [kv for h in held for kv in h.items() if kv[0] != name]:
+            if k not in out:
+                out[k] = v
+            elif k != "all_code_checked":
+                out[k] = _listed(out[k]) + _listed(v)
+            elif str(out[k]).strip().lower() != str(v).strip().lower():
+                out[k] = False                   # it said both
+    return out
 
 
 def _more(data, known):
@@ -130,11 +175,12 @@ def read_form(raw):
                 raise ValueError("it is not valid JSON: %s" % str(e)[:200]) from None
     if not isinstance(data, dict):
         raise ValueError("it is not a JSON object")
+    known = ("findings", "all_code_checked", "not_checked", "not_visible", "checked", "notes")
+    data = _in_place(data, known)
     found = _unpacked(data.get("findings"))
     found = [found] if isinstance(found, dict) else found
     if not isinstance(found, list):
         raise ValueError("`findings` has to be a list. Send an empty list if nothing is wrong")
-    known = ("findings", "all_code_checked", "not_checked", "not_visible", "checked", "notes")
     said = str(data.get("all_code_checked")).strip().lower()
     return dict(findings=[f for f in map(_finding, found) if any(f.values())], all_checked={"true": "yes", "false": "no"}.get(said, ""),
                 notes=_lines(data.get("notes")) + _more(data, known),
@@ -529,9 +575,48 @@ def _shortened(text, most):
     return text if len(text) <= most else text[:most] + "\n[... cut here]"
 
 
-def _parts(review, most=None):
+NEAR = 15                               # two findings no more than this many lines apart are about the same place
+
+
+def _place(finding):
+    """(file, line) of a finding, or None if it names no line."""
+    m = re.match(r"(.+?):(\d{1,7})(?!\d)", finding["location"].lstrip(" \t\r\n`'\"(")[:500])
+    return m and (m[1].replace("\\", "/").removeprefix("./").casefold(), int(m[2]))
+
+
+def _same_place(a, b):
+    return bool(a and b) and abs(a[1] - b[1]) <= NEAR and (a[0] == b[0] or a[0].endswith("/" + b[0]) or b[0].endswith("/" + a[0]))
+
+
+def _together(reviews):
+    """The findings of each review as text. Where several reviewers point at the same place, the first one's section has them all,
+    each under its reviewer's name and in its words. Whether it is one problem is for the main model to say."""
+    places = [[_place(f) if r["state"] == "finished" else None for f in r["findings"]] for r in reviews]
+    rows, shown = [], set()
+    for i, review in enumerate(reviews):
+        groups, alone = [], []
+        for k, f in enumerate(review["findings"]):
+            if (i, k) in shown:
+                continue
+            others = [(j, n) for j in range(i + 1, len(reviews)) for n, at in enumerate(places[j])
+                      if (j, n) not in shown and _same_place(places[i][k], at)]
+            if not others:
+                alone.append(_found(f))
+                continue
+            shown.update(others)
+            names = list(dict.fromkeys(reviews[j]["name"] for j, _ in [(i, k), *others]))
+            groups.append("%s and %s point at the same place. Check whether it is one problem:" % (", ".join(names[:-1]), names[-1]))
+            groups += ["%s:\n%s" % (reviews[j]["name"], _found(reviews[j]["findings"][n])) for j, n in [(i, k), *others]]
+        if groups and alone:
+            groups.append("Only from %s:" % review["name"])
+        moved = sum((i, k) in shown for k in range(len(review["findings"])))
+        rows.append(groups + alone + (["(%s of this reviewer above, together with another reviewer's.)" % _n(moved, "finding")] if moved else []))
+    return rows
+
+
+def _parts(review, most=None, rows=None):
     """One review as text: strings that always stay, and (title, lines) that can be shortened. Of an answer in its own words
-    and of a report that could not be used, `most` characters stay."""
+    and of a report that could not be used, `most` characters stay. `rows`: its findings as text, if that is known already."""
     def words(text):
         return text if most is None or len(text) <= most else text[:most] + "\n[... cut here. The full review file has the rest.]"
     yield "## %s (%s) - %s%s" % (review["name"], review["where"], "had no tools, so it was given the changes inline - " if review["inline"] else "",
@@ -547,7 +632,7 @@ def _parts(review, most=None):
         if review["said"]:
             yield "While it was checking it wrote:", review["said"].splitlines()
         return
-    yield from map(_found, review["findings"])
+    yield from map(_found, review["findings"]) if rows is None else rows
     if review["unread"]:
         yield "Before this report it sent another one that could not be used. Look for findings in it yourself:\n" + words(review["unread"])
     yield "%s It made %s." % ({"yes": "It says it checked all of the code.", "no": "It says it did not check all of the code."}.get(
@@ -572,6 +657,8 @@ def body(review):
 _NEXT = {
     "main": "These findings are about YOUR OWN edits. A finding can be wrong: check each one against the code as it is NOW before you change "
             "anything, fix the real ones, and say which you rejected and why. Tell the user what you changed because of the review.",
+    "fix": "For each fix, look at what else uses the code or the data that you change, and test that too before you end your turn. Many of "
+           "the problems that a later round finds come from the fixes of the round before.",
     "again": "Three or more review rounds of this work have now found bugs or risks. So step back before you patch again: what do the findings "
              "have in common, and does the design itself cause them? Prefer a simpler design or less code to one more guard. If a case is so "
              "rare that guarding against it costs more than it gives, you may leave it and tell the user. Never leave a problem with security, "
@@ -585,7 +672,7 @@ def section(reviews, round, kind="changes", note="", room=0, again=False):
     """All reviews as text for the main model, the findings of each reviewer first. With `room`, what was checked and the
     remarks are shortened to about that many characters in all. Findings never are. `again`: this is at least the third round that
     found something serious."""
-    parts = [[*_parts(r, OWN_WORDS_MAX if room else None)] for r in reviews]
+    parts = [[*_parts(r, OWN_WORDS_MAX if room else None, rows)] for r, rows in zip(reviews, _together(reviews))]
     after = []
     bad = sum(r["state"] == "failed" for r in reviews)
     if bad:
@@ -595,6 +682,8 @@ def section(reviews, round, kind="changes", note="", room=0, again=False):
         after.append("(%s)" % note)
     if kind == "changes" and bad < len(reviews) or any(map(news, reviews)):
         after.append(_NEXT[kind])
+        if kind == "main" and any(r["state"] == "own_words" or r["unread"] or serious([r]) for r in reviews):
+            after.append(_NEXT["fix"])
         if again:
             after.append(_NEXT["again"])
     head = "# Review (round %s) - the reviewers only report; nothing was changed" % round

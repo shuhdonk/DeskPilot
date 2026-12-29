@@ -112,7 +112,7 @@ import uuid
 import webbrowser
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import tkinter as tk
@@ -1638,7 +1638,7 @@ import lead_acceptance as leadqa
 
 import command_schedule as schedule
 
-VERSION    = "1.12.0"
+VERSION    = "1.13.1"
 import chatgpt_plan as plan
 import claude_code
 import project_folder
@@ -1656,6 +1656,7 @@ import turns
 from model_call import (
     THINK_LABEL, _REVIEW_WINDOW_ERROR, _reasoning_text_of, _usage_dict, clamp_thinking_body, is_anthropic_url,
     is_context_overflow_error, is_router_url, known_reasoning_tiers)
+import review_series
 import reviewer
 import usage_meter
 # What the UI shows. VERSION itself must stay a bare dotted number: it goes on
@@ -13179,6 +13180,8 @@ MAIN_REVIEW_KEEP = 30                     # newest review folders kept; older on
 MAIN_REVIEW_MAX_FILES = 100000             # a project with more files (after filtering) is not mirrored
 MAIN_REVIEW_MAX_MB = 300                  # excess text is tracked by metadata only
 MAIN_REVIEW_FILE_MAX_MB = 25              # a bigger file is tracked (listed) but never copied
+# The files that are not text in a reviewer's private copy: bytes of one, bytes of all, and how many. The smallest ones first.
+REVIEW_COPY_FILE_MAX, REVIEW_COPY_FILES_MAX, REVIEW_COPY_FILES_N = 5_000_000, 50_000_000, 2000
 MAIN_REVIEW_MAX_CHANGED = 200             # files listed in one review; the rest are counted
 MAIN_REVIEW_DIFF_PROMPT_MAX = 40000       # characters of diff put in the reviewer's prompt
 MAIN_REVIEW_DELIVER_MAX = 12000           # characters of findings handed to the main model
@@ -13194,6 +13197,11 @@ MAIN_REVIEW_START_GRACE_S = 120           # a slot taken but its thread not star
 MAIN_REVIEW_NO_SYNC_TOOLS = frozenset(PLAN_ALLOWED_TOOLS) | frozenset(
     {"delegate_task", "check_agents", "message_agent", "stop_agent", "ask_user_question",
      "write_plan", "exit_plan_mode", "processes"})
+
+
+# What a continued session takes over from the chat before it.
+CARRIED = ("temperature", "thinking", "model", "project", "studio", "studio_tools",
+           "plan", "plan_doc", "todos", "reviews_off", review_series.FIELD)
 
 
 def reviews_off(chat: Any) -> bool:
@@ -13688,7 +13696,7 @@ class MainReviewMirror:
     def scratch(self, dest: Path, review_dir: Path, changes: List[dict], *, prefix: str = "") -> bool:
         """A throwaway copy of the project's text as the turn left it, for a reviewer's commands:
         the mirror (the tree before the turn), with the turn's after/ files laid over it and its
-        deleted files removed. Binary files are not in it. A change's `kept` is its name in after/,
+        deleted files removed. `others` adds files that are not text. A change's `kept` is its name in after/,
         if that is another. False when it could not be made."""
         with self.lock:
             try:
@@ -13721,6 +13729,53 @@ class MainReviewMirror:
                 return True
             except Exception:
                 return False
+
+    def others(self, dest: Path, changes: List[dict], ended: float, *, prefix: str = "") -> List[str]:
+        """Add the small files that are not text to such a copy, such as images that a test needs. They come from the project
+        itself, which is only read, and only if they are as the turn left them that `ended` then. Returns the ones that are missing."""
+        missing, found, root, straight = [], [], self.root.resolve(), {}
+        with self.lock:
+            mine = {rel: v[:2] for rel, v in self.index.items() if v[2] != "t"}
+        for c in changes:                        # the index is from before the turn
+            if c["status"] == "deleted":
+                mine.pop(c["rel"], None)
+            elif c.get("binary") and not c["rel"].startswith("_outside/"):
+                mine[c["rel"]] = None
+            else:
+                mine.pop(c["rel"], None)
+        for rel, was in mine.items():
+            if not rel.startswith(prefix):
+                continue
+            try:
+                st = os.lstat(root / rel)
+                same = st.st_mtime_ns <= ended * 1e9 and (not was or [st.st_size, st.st_mtime_ns] == was)
+                if stat.S_ISREG(st.st_mode) and same and st.st_size <= REVIEW_COPY_FILE_MAX and not AGENT_KEY_FILE_RE.fullmatch(Path(rel).name):
+                    found.append((st.st_size, rel))
+                    continue
+            except (OSError, ValueError):                       # it is gone
+                pass
+            missing.append(rel)
+        room = REVIEW_COPY_FILES_MAX
+        for n, (size, rel) in enumerate(sorted(found)):
+            if n < REVIEW_COPY_FILES_N and size <= room:
+                src, folder = root / rel, (root / rel).parent
+                try:
+                    if folder not in straight:                  # no link on the way there
+                        straight[folder] = os.path.normcase(folder.resolve()) == os.path.normcase(folder)
+                    if straight[folder]:
+                        (Path(dest) / rel).parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, Path(dest) / rel)
+                        room -= size
+                        continue
+                except (OSError, ValueError, RuntimeError):     # it is being written, or a link leads in a circle
+                    pass
+            missing.append(rel)
+        for rel in missing:                                     # one that was text before the turn
+            try:
+                (Path(dest) / rel).unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
+        return sorted(missing)
 
 
 _MR_MIRRORS: Dict[str, MainReviewMirror] = {}
@@ -14664,6 +14719,16 @@ def agent_pending(workspace: str) -> int:
         return -1
 
 
+def agent_changes_state(folder: str, left: int) -> str:
+    """Which of an agent's changes have reached the project, for the lead, without the full stop. `folder` is "" if it is gone, `left` is agent_pending."""
+    if not folder:
+        return "Its folder is gone, so its changes cannot be applied any more unless they are in the project already"
+    if left:
+        return ("%d changed file%s not in the project yet" % (left, " is" if left == 1 else "s are") if left > 0 else
+                "It cannot be told which of its changes are in the project")
+    return "All its changes have been applied to the project"
+
+
 def agent_unapplied(workspace: str) -> bool:
     """Could letting this copy go lose work? Unknown counts as yes."""
     return agent_pending(workspace) != 0
@@ -14908,6 +14973,21 @@ def _ways_to_name(folder: Path) -> List[str]:
     return ["/".join(["", *rest])]
 
 
+def names_folder(folder: PurePath) -> Optional["re.Pattern"]:
+    """Finds this folder, or something in it, in a command or script, with every kind and number of slashes. A folder whose name
+    only begins alike is another one. None for the top of a drive, which would be nearly every command."""
+    drive, rest = folder.drive, [re.escape(x) for x in folder.parts[1:]]
+    if not rest:
+        return None
+    if drive.endswith(":"):                      # C:\\x, and /c/x in Git Bash
+        start, slash = r"(?:\b%s:|[\\/]%s)" % (drive[0], drive[0]), r"[\\/]+"
+    elif drive:                                  # a network folder
+        start, slash = r"[\\/]{2,}" + r"[\\/]+".join(map(re.escape, drive.strip("\\/").split("\\"))), r"[\\/]+"
+    else:                                        # not the end of a relative path or of one that begins with a variable
+        start, slash = r"(?<![\w.~}$*/-])", "/+"
+    return re.compile(start + "".join(slash + x for x in rest) + r"(?![\w-]|\.\w)", re.IGNORECASE)
+
+
 def _real_trees(workspace: str, *more: str) -> List[str]:
     """The folders that commands in this private copy must not name: what it is a copy of, the running app's own, and `more`."""
     out: List[str] = []
@@ -14921,7 +15001,14 @@ def _real_trees(workspace: str, *more: str) -> List[str]:
     return out
 
 
-def agent_command_reaches_out(command: Any, workspace: str) -> str:
+def review_real_trees(kind: str, ws: str, run_ws: str, root: str, outside: str = "") -> List[str]:
+    """The folders that no reviewer's command may name: the project, the other folder that this work changed, and for an agent's
+    work also the agent's own copy."""
+    theirs = (ws, agent_workspace_meta(ws).get("source")) if kind == "changes" and ws else ()
+    return _real_trees(run_ws, root, outside, *theirs)
+
+
+def agent_command_reaches_out(command: Any, workspace: str, trees: Optional[List[str]] = None) -> str:
     """SOW H3: the real tree a subagent's run_shell / run_javascript text names, or "".
 
     The real tree is the agent's SOURCE (the DeskPilot source folder, or the project it copied)
@@ -14936,18 +15023,15 @@ def agent_command_reaches_out(command: Any, workspace: str) -> str:
     if not text.strip() or not str(workspace or "").strip():
         return ""
 
-    def norm(s: str) -> str:
-        return s.replace("/", "\\").lower().rstrip("\\")
-
-    t = norm(text)
     try:
-        wsn = norm(str(Path(workspace).resolve()))
+        own = Path(workspace).resolve()
     except Exception:
-        wsn = norm(str(workspace))
-    t = t.replace(wsn, "<ws>")
-    for r in _real_trees(workspace):
-        rn = norm(r)
-        if len(rn) > 3 and rn in t:
+        own = Path(workspace)
+    own = names_folder(own)
+    text = own.sub("<ws>", text) if own else text
+    for r in trees or _real_trees(workspace):
+        real = names_folder(Path(r))
+        if real and real.search(text):
             return r
     return ""
 
@@ -22871,8 +22955,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         # plan the session was working to, the approved document behind it, and the checklist
         # the user could see. The new session kept the model's sampling and project but lost
         # its stated intent, and nothing said so.
-        for _k in ("temperature", "thinking", "model", "project", "studio", "studio_tools",
-                   "plan", "plan_doc", "todos", "reviews_off"):
+        for _k in CARRIED:
             if src.get(_k) not in (None, "", []):
                 fresh[_k] = copy.deepcopy(src[_k])
         if (keep.of(src) or {}).get("state") in ("on", "paused"):
@@ -30561,14 +30644,12 @@ class DeskpilotApp(_OwnModel, turns.Works):
                     "project's shell allowlist, so it cannot run in a review (nobody is there to "
                     "approve it). Allowed command prefixes: %s. Read the code instead, and say in "
                     "your finding what you would have run." % (", ".join(prefixes) or "none"))
-        hit = agent_command_reaches_out(cmd, run_ws)
-        if not hit and agent_ws:
-            low = cmd.replace("\\", "/").casefold()
-            if str(agent_ws).replace("\\", "/").rstrip("/").casefold() in low:
-                hit = agent_ws
+        hit = agent_command_reaches_out(cmd, run_ws, getattr(_agent_state(), "review_real", None)) or (
+            agent_command_reaches_out(cmd, run_ws, [str(agent_ws)]) if agent_ws else "")
         if hit:
             return ("ERROR: this command names %s. Your commands run in your own copy at %s - they "
-                    "start there, so use paths relative to it. Use the copied files directly. "
+                    "start there, so use paths relative to it. Use the copied files directly, and install packages "
+                    "that the copy lacks in it, offline. "
                     "Do not retry with another absolute path." % (hit, run_ws))
         st = _agent_state()
         prev = getattr(st, "workspace", "")
@@ -30680,8 +30761,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
         windows = os.name == "nt"
         example = dict(python_inline=True, command=("py -3.12" if windows else "python3") + " -B -c\nimport sys\nprint(sys.version)")
         lines = ["", "", "# Your private copy for commands", run_ws,
-                 "Commands start there. Use relative paths, and never copy anything from the live project or the review folder. The read "
-                 "tools start somewhere else. Call an installed runtime by its name.", REVIEW_COPY_LACKS]
+                 "Commands start there. Use relative paths, and never copy anything from the live project or the review folder: a command "
+                 "that names the live project is refused. The read tools start somewhere else. Call an installed runtime by its name.", REVIEW_COPY_LACKS]
         lines.append("A command is ended after %d seconds. If a test needs longer, give run_shell a timeout of up to %d."
                      % (REVIEW_SHELL_S, REVIEW_SHELL_MAX_S))
         if windows:
@@ -30694,13 +30775,13 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 lines.append("The copy starts at the workspace root. Keep the full relative prefix %r in file paths, and add that folder to "
                              "sys.path before a Python import." % prefix)
             lines.append("The changed text files are already in it, without after/: what you read as after/src/app.js is src/app.js in a "
-                         "command. Binary files are not in it. Files from after/_outside/ are in it only if this assignment says so.")
+                         "command. Files from after/_outside/ are in it only if this assignment says so.")
         gate, allowed = self._review_shell_gate(project)
         if gate == "list":
             lines.append("The user allows only commands that start with one of these: " + ", ".join(allowed))
         return "\n".join(lines)
 
-    def _claude_place(self, kind: str, ws: str, run_ws: str, root: str, prefix: str, project: str) -> Tuple[str, dict]:
+    def _claude_place(self, kind: str, ws: str, run_ws: str, root: str, prefix: str, project: str, outside: str = "") -> Tuple[str, dict]:
         """Where Claude Code works as a reviewer and what it may use there: words for its assignment, and what
         claude_code.ask needs. Its commands follow run_shell's setting, as every reviewer's do."""
         may = self.settings.get("tool_permissions") or {}
@@ -30713,7 +30794,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
             (root or str(project_dir(project) if project else default_workspace_root()), "the project as it is now")
         folders = [ws] if ws and ws != folder else []
         # The tripwire of _review_shell. Claude Code has no other way to write it, so each folder is there with every kind of slash.
-        real = [Path(x) for x in _real_trees(run_ws, root, ws if kind == "changes" else "")] if rules else []
+        real = [Path(x) for x in review_real_trees(kind, ws, run_ws, root, outside)] if rules else []
         denied = ["Bash(*%s*)" % re.sub("[()]", "*", w) for x in real for w in _ways_to_name(x)]
         lines = ["", "", "# Where you are", "Your current folder is %s. Use relative paths." % what]
         if kind == "main":
@@ -30782,12 +30863,13 @@ class DeskpilotApp(_OwnModel, turns.Works):
         return min(window, learned) if window and learned else window or learned or 0
 
     def _review(self, rv: dict, kind: str, prompt: str, ws: str, diff: dict, run_ws: str = "", *, chat: str = "", project: str = "",
-                actor: str = "", root: str = "", prefix: str = "", source: str = "", numbered: str = "", sections=None, about: str = "") -> dict:
+                actor: str = "", root: str = "", prefix: str = "", source: str = "", numbered: str = "", sections=None, about: str = "", outside: str = "") -> dict:
         """One reviewer from its assignment to its report (reviewer.run), on the calling thread. It reads `ws` and the project,
         and runs commands in `run_ws`, its private copy. Nothing that it can call writes anything.
 
         `sections` is the change as a diff in pieces: it gets what fits its model. `numbered` is the same change with line numbers
-        and `source` the one file that matters, and both are sent only if they fit. `root` and `prefix` narrow its searches. `about` is shown while it works."""
+        and `source` the one file that matters, and both are sent only if they fit. `root` and `prefix` narrow its searches. `about` is shown while it works.
+        `outside` is the other folder that this work changed."""
         st, settings, may = _agent_state(), self.settings, self.settings.get("tool_permissions") or {}
         cancel = getattr(st, "review_cancel", None) or threading.Event()
         report = getattr(st, "review_progress", None) or (lambda words: None)
@@ -30803,7 +30885,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         system = reviewer.instructions(kind)
         steps = agent_step_limit(settings, "agent_review_max_steps", AGENT_REVIEW_MAX_STEPS)
         if claude:
-            words, place = self._claude_place(kind, ws, run_ws, root, prefix, project)
+            words, place = self._claude_place(kind, ws, run_ws, root, prefix, project, outside)
             prompt += words
         elif run_ws:
             prompt += self._review_copy_text(kind, run_ws, prefix, project)
@@ -30853,7 +30935,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 value = "%s\n%s" % ((value, note) if value.startswith("ERROR:") else (note, value))
             return _review_line_numbers(value, cut) if name == "read_local_file" else value
 
-        ours = dict(workspace=str(ws or ""), writing=False, reviewing=True, review_project=str(project or ""))
+        ours = dict(workspace=str(ws or ""), writing=False, reviewing=True, review_project=str(project or ""),
+                    review_real=review_real_trees(kind, ws, run_ws, root, outside) if run_ws else [])
         before = {k: getattr(st, k, type(v)()) for k, v in ours.items()}
         st.__dict__.update(ours)
         st.temp = temp_files.Commands()
@@ -31306,7 +31389,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         if diff.get("error") and str(res.get("workspace") or ""):
             text += ("\n\n# Changes\n\nCould not work out what changed: %s" % diff["error"])
         elif changed or added or deleted:
-            parts = ["\n\n# Changes (in the child's copy - NOT applied to the real tree)"]
+            parts = ["\n\n# Changes (as the child made them in its own copy)"]
             parts.append("\nThe child cannot write the real files. Apply what you want with "
                          "apply_agent_changes(id=\"%s\") - all of it, or name `files` - which "
                          "REFUSES any file that changed in the real tree since the child's copy "
@@ -32032,18 +32115,46 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 for other in beside:
                     other["beside"].append(t)
                 small = st.setdefault("small", {}).pop(str(chat_id or ""), set())
-                chain, given = st.setdefault("chain", {}), st.setdefault("given", {}).pop(str(chat_id or ""), [])
-                before = chain.get(str(chat_id or ""), [])
-                for one in before:                                      # they were answered by the turn before this one
-                    one.setdefault("answer", self._mr_answer(messages))
-                chain[str(chat_id or "")] = given if user else before + given
+                series, run = self._mr_series(st, str(chat_id or "")), self._keep_run(chat_id) or {}
+                found = False
+                for one in series["chain"]:
+                    if one.pop("new", False):                           # this turn answers it
+                        found = True
+                    else:                                               # the turn before this one did
+                        one.setdefault("answer", self._mr_answer(messages))
+                found = found or any(rec.get("news") for rec in st["inbox"].get(str(chat_id or ""), ()))       # it gets these in a moment
+                st["series"][str(chat_id or "")] = review_series.turn(
+                    series, run["at"] if run.get("state") in ("on", "paused") else "", run.get("state") == "on", found, user)
                 if user:
                     st["rounds"][str(chat_id or "")] = 0
                 else:
                     # The files of a review that had small points only, and what `_mr_only_small` needs.
                     t["small"], t["asked"], t["messages"] = small, last, messages
+            self._mr_series_keep(str(chat_id or ""))
         except Exception:
             pass
+
+    def _mr_series(self, st: dict, cid: str) -> dict:
+        """Caller holds the lock. The reviews of the work that this chat is at (see review_series)."""
+        known = st.setdefault("series", {})
+        if cid not in known:
+            known[cid] = review_series.of(((self.__dict__.get("chats") or {}).get("chats") or {}).get(cid))
+        return known[cid]
+
+    def _mr_series_keep(self, cid: str) -> None:
+        """ANY THREAD. The chat keeps them, so that they go on after a restart."""
+        def keep_it():
+            st, chat = self._mr_state(), self.chats["chats"].get(cid)
+            if chat is None:
+                return
+            with st["lock"]:
+                now = copy.deepcopy(review_series.saved(self._mr_series(st, cid)))
+            if now != chat.get(review_series.FIELD):
+                chat.pop(review_series.FIELD, None)
+                if now:
+                    chat[review_series.FIELD] = now
+                save_chats(self.chats)
+        self._post(keep_it)
 
     @staticmethod
     def _mr_only_small(t: dict) -> Set[str]:
@@ -32289,6 +32400,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                     if waiting:                  # they took a round each, and this one takes their place
                         with st["lock"]:
                             st["rounds"][cid] = done = max(0, st["rounds"].get(cid, 0) - len(waiting))
+                            review_series.taken_back(self._mr_series(st, cid), len(waiting))
                 except Exception:                               # noqa: BLE001
                     traceback.print_exc()
                     self._mr_put_back(cid, waiting)
@@ -32343,17 +32455,23 @@ class DeskpilotApp(_OwnModel, turns.Works):
                     automatic, left_out = _mr_leftovers(automatic, dest, root)
                 except Exception:                               # noqa: BLE001
                     traceback.print_exc()        # review every change
+            with st["lock"]:
+                series = self._mr_series(st, cid)
+                number = series["n"] + 1
+                if capped:
+                    series["last"] = "capped"
+                elif not skip and automatic:
+                    st["rounds"][cid] = done + 1
+                    review_series.begun(series)
             if skip or capped or not automatic:
                 main_review_prune()
-            else:
-                with st["lock"]:
-                    st["rounds"][cid] = done + 1
             rec = {"cid": cid, "tok": t["tok"], "dir": str(dest), "changes": automatic,
                    "manual_changes": changes, "left_out": left_out,
-                   "root": str(root), "note": note, "round": done + 1, "rounds": cfg["rounds"], "t": t["t"], "begun": t["t"], "ended": ended,
+                   "root": str(root), "note": note, "round": number, "used": done + 1, "series": series,
+                   "rounds": cfg["rounds"] if number == done + 1 else 0, "t": t["t"], "begun": t["t"], "ended": ended,
                    "project": t.get("project") or "", "selection": t.get("selection", ""),
                    "mirror": m, "capped": capped, "skip": skip, "before_build": t.get("before_build", False),
-                   "asked": asked, "chain": st.get("chain", {}).get(cid, []),
+                   "asked": asked, "chain": list(series["chain"]),
                    "kept_in": str(dest) if skip in LEFT_WHY else ""}
             if t.get("observations"):
                 rec["observations"] = tuple((event, count) for event, count in t["observations"])
@@ -32532,13 +32650,19 @@ class DeskpilotApp(_OwnModel, turns.Works):
                         auto = auto or ("" if step else c)
                     elif not model_call.own_note(c):
                         ask = step + "\n\nWhat the user wrote before that:\n" + c if step else c
+                        run = self._keep_run(rec["cid"]) or {}
+                        if not step and run.get("state") in ("on", "paused") and run["at"] not in ("", keep.LOOK):
+                            ask = "Keep going is at this step of the assistant's to-do list:\n%s\n\nWhat the user has written since. " \
+                                  "It can be a question in between or a new request:\n%s" % (run["at"], c)
                         break
             if not rec.get("manual"):
                 if (self._reviews_off(rec["cid"]) and rec["changes"] and not (rec.get("skip") or rec.get("capped"))):
                     rec["skip"] = "Reviews off"  # ticked while the changes were being collected
                     st = self._mr_state()
                     with st["lock"]:             # it used up no round
-                        st["rounds"][rec["cid"]] = max(0, min(st["rounds"].get(rec["cid"], 0), rec["round"]) - 1)
+                        st["rounds"][rec["cid"]] = max(0, min(st["rounds"].get(rec["cid"], 0), rec["used"]) - 1)
+                        if rec["series"] is self._mr_series(st, rec["cid"]):
+                            review_series.taken_back(rec["series"])
                     self._mr_unkeep(rec["dir"])
                     if rec.get("release"):
                         rec["release"].gap(rec["tok"], "disabled review")
@@ -33318,23 +33442,29 @@ class DeskpilotApp(_OwnModel, turns.Works):
             pass
         return None
 
-    def _mr_scratch(self, rec: dict, i: int, other: Optional[MainReviewMirror] = None) -> str:
-        """A private copy of the changed project for one reviewer's commands, or "" if it may not run any."""
-        mirror = rec.get("mirror")
+    def _mr_scratch(self, rec: dict, i: int, other: Optional[MainReviewMirror] = None) -> Tuple[str, str]:
+        """A private copy of the changed project for one reviewer's commands, or "" if it may not run any. And what to tell the
+        reviewer about it."""
+        mirror, prefix = rec.get("mirror"), {"prefix": rec["apply_prefix"]} if rec.get("apply_prefix") else {}
         if not self._mr_may_run(rec):
-            return ""
+            return "", ""
         sweep_review_scratch()
         folder = Path(rec["dir"]).parent.parent / ("_review-main-%s-%d" % (rec["tok"][:6], i))
-        if mirror.scratch(folder, Path(rec["dir"]), rec["changes"], **({"prefix": rec["apply_prefix"]} if rec.get("apply_prefix") else {})):
+        if mirror.scratch(folder, Path(rec["dir"]), rec["changes"], **prefix):
+            missing = mirror.others(folder, rec["changes"], rec["ended"], **prefix)
             if other:                            # with its changed files as the turn left them, like the project
                 beside, start = folder / "_outside" / other.root.name, "_outside/" + "/".join(_checkpoint_rel_parts(other.root)) + "/"
                 changes = [dict(c, kept=c["rel"], rel=Path(c["path"]).resolve().relative_to(other.root).as_posix())
                            for c in rec["changes"] if c["rel"].startswith(start)]
                 if not other.scratch(beside, Path(rec["dir"]), changes):
                     remove_review_scratch(str(beside))
-            return str(folder)
+                else:
+                    missing += ["%s/%s" % (beside.relative_to(folder).as_posix(), x) for x in other.others(beside, changes, rec["ended"])]
+            return str(folder), "\n\nThese files of the project are not in your private copy for commands, because they are too big or too many, may hold a " \
+                "key, or have changed since: %s%s. That is no finding. If a test needs one, say so under not_visible." % (
+                    ", ".join(missing[:20]), " and %d more" % (len(missing) - 20) if len(missing) > 20 else "") if missing else ""
         remove_review_scratch(str(folder))
-        return ""
+        return "", ""
 
     def _tester_run(self, rec, cancel, progress, live=None):
         cfg = rec['tester']
@@ -33473,14 +33603,14 @@ class DeskpilotApp(_OwnModel, turns.Works):
                     with self._live_row("tester", rv["name"], rec["cid"], about) as live:
                         out = self._tester_run(rec, cancel, local.review_progress, live)
                 else:
-                    scratch = self._mr_scratch(rec, i, other)
-                    words = prompt
+                    scratch, lacks = self._mr_scratch(rec, i, other)
+                    words = prompt + lacks
                     if other and scratch and (Path(scratch) / "_outside").is_dir():
                         words += ("\n\nMost of the changes outside the project are in %s. Your private copy for commands has that whole folder too, "
                                   "as _outside/%s, with the changed text files in it. Go there first to run its tests." % (other.root, other.root.name))
                     out = self._review(rv, "main", words, str(rdir), inline, scratch, chat=rec["cid"], project=rec.get("project") or "",
                                        root=rec.get("root") or "", prefix=rec.get("apply_prefix") or "", source=source, numbered=numbered,
-                                       sections=sections, about=about)
+                                       sections=sections, about=about, outside=str(other.root) if other else "")
             except Exception as exc:                            # noqa: BLE001
                 out = review_failed(rv, exc)
             finally:
@@ -33569,11 +33699,18 @@ class DeskpilotApp(_OwnModel, turns.Works):
             news = any(map(reviewer.news, reviews))
             on = self._main_review_on(rec["cid"])
             cancelled, requested = rec.get("stop_requested"), rec.get("before_build") and on
+            if not rec.get("manual"):
+                st = self._mr_state()
+                with st["lock"]:
+                    if rec.get("series") is self._mr_series(st, rec["cid"]):           # no other work has begun since
+                        st["series"][rec["cid"]] = review_series.finished(rec["series"], rec["round"], [] if cancelled else reviews,
+                                                                          any(r.get("news") for r in st["inbox"].get(rec["cid"], ())))
+                self._mr_series_keep(rec["cid"])
             told = news and on if cancelled else requested or any(reviewer.gate(r) != "complete" for r in reviews)
             if rec.get("manual") or not cfg["send"] or not told:
                 return
             st = self._mr_state()
-            rec["wakes"] = bool((news or requested) and not cancelled)
+            rec["wakes"], rec["news"] = bool((news or requested) and not cancelled), news
             with st["lock"]:
                 st["inbox"].setdefault(rec["cid"], []).append(rec)
             if news and hasattr(self, "_recovery"):
@@ -33619,16 +33756,17 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 st.setdefault("small", {})[str(chat_id or "")] = {c["rel"] for r in recs for c in r["changes"]} if recs and all(
                     reviewer.small_points(r["reviews"]) and not r.get("before_build") for r in recs) else set()
                 given = [dict(round=r["round"], reviews=r["reviews"]) for r in recs if any(map(reviewer.news, r["reviews"]))]
-                chain = st.setdefault("chain", {}).get(str(chat_id or ""), []) + given
+                chain = review_series.given(self._mr_series(st, str(chat_id or "")), given)
                 again = sum(reviewer.serious(x["reviews"]) for x in chain) > 2
                 turn = st["turns"].get(threading.get_ident())
-                if turn and turn["cid"] == str(chat_id or ""):
-                    st["chain"][turn["cid"]] = chain             # this turn answers them
-                else:
-                    st.setdefault("given", {})[str(chat_id or "")] = given       # the turn that is about to begin does
+                if not turn or turn["cid"] != str(chat_id or ""):
+                    for one in given:                            # the turn that is about to begin answers them, not this one
+                        one["new"] = True
                 if hasattr(self, "_recovery"):
                     for item in recs:
                         self._recovery.finish("findings:" + str(item.get("dir")))
+            if given:
+                self._mr_series_keep(str(chat_id or ""))
         except Exception:
             return ""
         out = []
@@ -34739,20 +34877,26 @@ class DeskpilotApp(_OwnModel, turns.Works):
         def targets():
             js = self._agent_jobs_of(cid)
             if want:
-                js = [j for j in js if j.id in want or j.name in want]
+                js = [j for j in js if want & {j.id, j.name, j.uid}]
             return js
 
         js = targets()
-        lost = self._agent_interrupted_lines(cid)       # Batch E: survivors of an app restart
+        # Those that are asked for and are not on the team: saved ones by id or name, the newest of a name.
+        apart = {key: self._agent_row_find(cid, key) for key in sorted(want) if not any(key in (j.id, j.name, j.uid) for j in js)}
+        earlier = [self._agent_earlier(r, report=True) for r in {str(r["id"]): r for r in apart.values() if r and r.get("id")}.values()]
+        gone = [key for key, r in apart.items() if not r]
+        if gone and (js or earlier):
+            earlier.append("There is no agent %s in this conversation." % ", ".join(gone))
         if not js:
+            if earlier:
+                return "\n\n".join(earlier)
             if want:
                 known = ", ".join("%s (%s)" % (j.id, j.name) for j in self._agent_jobs_of(cid))
                 return ("ERROR: no agent %s in this conversation. %s"
                         % (", ".join(sorted(want)),
                            ("Known: " + known + ".") if known else "No agents were hired here."))
-            if lost:
-                return "\n".join(["No agent is working in this conversation now."] + lost)
-            return "No agents have been hired in this conversation since the app started."
+            rows = self._agent_earlier_lines(cid)
+            return "\n".join(["No agent is working in this conversation now."] + rows) if rows else "No agents have been hired in this conversation."
         waited = 0.0
         stopped = False
 
@@ -34918,9 +35062,9 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 first["read" if text else "offered"] = True
         for j, first, text in firsts:
             if text:
-                out.append("\n## %s \"%s\" - under review\n\n%s" % (j.id, j.name, text))
+                out.append("\n## %s \"%s\" - under review\n\n%s" % (j.id, j.name, self._agent_now(j) + text))
         for j in reports:
-            out.append("\n## %s \"%s\" - %s\n\n%s" % (j.id, j.name, j.state, j.report_text))
+            out.append("\n## %s \"%s\" - %s\n\n%s" % (j.id, j.name, j.state, self._agent_now(j) + j.report_text))
             if getattr(j,'lead_design',None) and self.settings.get(leadqa.FIELD):
                 out.append(leadqa.report(j,self._agent_review_on(j.chat_id),
                                          getattr(_agent_state(), "apply_sink", None)))
@@ -34929,30 +35073,58 @@ class DeskpilotApp(_OwnModel, turns.Works):
                            "project itself, or have the agent correct its copy with message_agent and apply that.")
         if held:
             out.append("\n(%d report(s) held back to keep this result bounded.)" % held)
-        if lost and not want:
-            out.extend(lost)
-        return "\n".join(out)
+        if not want:
+            earlier = self._agent_earlier_lines(cid)
+        return "\n".join(out + [""] * bool(earlier) + earlier)
 
-    def _agent_interrupted_lines(self, chat_id: str) -> List[str]:
-        """Batch E: durable rows of agents an app restart (or crash) cut off mid-task, which no
-        live agent stands behind - so the lead knows they did not finish and can re-run them."""
+    @staticmethod
+    def _agent_now(job) -> str:
+        """The first line of a report that lists changes: which of them are in the project now. The report itself was written before that."""
+        diff = (job.result or {}).get("diff") or {}
+        if not any(diff.get(k) for k in ("changed", "added", "deleted")):
+            return ""
+        folder = agent_ws_locate(job.ws_path, job.uid)      # another agent of this name may have the folder now
+        folder = folder if folder and Path(folder).is_dir() else ""
+        return "Right now: %s.\n\n" % agent_changes_state(folder, agent_pending(folder))
+
+    def _agent_earlier_rows(self, chat_id: str) -> List[dict]:
+        """The saved agents of this chat that no live agent stands behind, such as those from before a restart, the newest first."""
         chat = (self.chats.get("chats") or {}).get(str(chat_id or "")) or {}
-        live = set()
         with self._agent_lock:
             live = {j.uid for j in self._agent_reg().values()}
-        out = []
-        for r in (chat.get("agents") or []):
-            if not isinstance(r, dict) or str(r.get("id") or "") in live:
-                continue
-            if agent_row_state(r) != "interrupted":
-                continue
-            out.append("- \"%s\" INTERRUPTED (app restarted) - task: %s - it did not finish; "
-                       "stop_agent(id=\"%s\", restart=true) runs it again from scratch"
-                       % (r.get("name") or "agent", " ".join(str(r.get("task") or "").split())[:160],
-                          r.get("id")))
-        if out:
-            out.insert(0, "Interrupted by an app restart (no agent is working on these):")
-        return out
+        return [r for r in (chat.get("agents") or []) if isinstance(r, dict) and r.get("id") and str(r["id"]) not in live]
+
+    def _agent_earlier(self, row: dict, report: bool = False) -> str:
+        """One of these agents for the lead: what became of it and what is open. With `report`, also what it reported."""
+        uid, ws, state = str(row["id"]), str(row.get("workspace") or ""), agent_row_state(row)
+        open_ = []
+        here = agent_ws_locate(ws, uid) if ws else ""
+        here = here if here and Path(here).is_dir() else ""
+        left = agent_pending(here) if here else 0
+        if row.get("changed") or left:           # one that was cut off has no list of its changes
+            info = row.get("review_info") if isinstance(row.get("review_info"), dict) else {}
+            todo = "" if not here or not left else (
+                ". They are in %s. Because of lead acceptance only the user can apply them now, in the agent's window. Or read them there and "
+                "make the changes yourself" % here if self.settings.get(leadqa.FIELD) else ": apply_agent_changes(id=\"%s\")" % uid)
+            open_.append(agent_changes_state(here, left) + todo + ".")
+            if todo and info.get("task_no") != row.get("tasks"):
+                open_.append("No review of this work was finished, so check it yourself.")
+            if info and info.get("task_no") == row.get("tasks"):
+                open_.append("Its review: %s." % str(row.get("review") or "").strip().rstrip("."))
+        if state == "interrupted":
+            open_.append("stop_agent(id=\"%s\", restart=true) runs its task again from the start." % uid)
+        body = str(row.get("report") or "").strip()
+        out = "- \"%s\" (id %s) - %s, no longer on the team - task: %s.%s" % (
+            row.get("name") or "agent", uid, {"ok": "FINISHED", "error": "FAILED", "interrupted": "INTERRUPTED when DeskPilot was closed"}.get(state, state.upper()),
+            " ".join(str(row.get("task") or "").split())[:160].rstrip("."), "".join(" " + x for x in open_))
+        if not report:
+            return out + (" Its report: check_agents(ids=[\"%s\"])." % uid if body else "")
+        return out + "\n\n" + ("Its report, as far as it was saved:\n" + body if body else "It left no report.")
+
+    def _agent_earlier_lines(self, chat_id: str) -> List[str]:
+        """These agents as a list for the lead, so that it knows what is left of their work."""
+        rows = [self._agent_earlier(r) for r in self._agent_earlier_rows(chat_id)]
+        return ["Agents from before (none of them is working or can be sent a message any more):", *rows] if rows else []
 
     def _agent_find(self, chat_id: str, key: str):
         """(job, error text) for an id or name in this conversation; the newest match wins, so a
@@ -34963,6 +35135,11 @@ class DeskpilotApp(_OwnModel, turns.Works):
         if hit:
             live = [j for j in hit if j.state not in AGENT_GONE]
             return (live or hit)[-1], ""
+        row = self._agent_row_find(chat_id, key)
+        if row and row.get("id"):
+            return None, ("ERROR: \"%s\" is no longer on the team, for example because DeskPilot was closed since. It cannot get a message or be "
+                          "stopped. check_agents(ids=[\"%s\"]) shows what it left. To have its work continued, hire an agent with delegate_task "
+                          "and tell it what is done and what is missing." % (row.get("name") or key, row["id"]))
         known = ", ".join("%s (%s)" % (j.id, j.name) for j in self._agent_jobs_of(chat_id))
         return None, ("ERROR: no agent '%s' in this conversation. %s"
                       % (key, ("Known: " + known + ".") if known else "No agents were hired here."))

@@ -443,6 +443,12 @@ def _done(run, steps):
     return [s for s, state in steps if state == "done" and key(s) not in run["before"]]
 
 
+def _open(run, step):
+    """What is not settled about the work on this step."""
+    work = run["work"].get(step) or {}
+    return [x for x in (work.get("left"), work.get("gap"), run["owed"] and step == run["at"] and "its last turn broke off") if x]
+
+
 def report(run, todos):
     """What the user reads afterwards. It comes from what DeskPilot has recorded, not from the model."""
     steps = state_of(run, todos)
@@ -450,16 +456,15 @@ def report(run, todos):
     rows = [("Done", s) for s in done] + [({"aside": "Needs you", "open": "Not done"}[state], s) for s, state in steps if state != "done"]
     rows += [("Also worked on", s) for s, work in run["work"].items() if s not in listed and (work["files"] or work["left"] or work["gap"])]
     counts = [len(done), sum(state == "aside" for _, state in steps), sum(state == "open" for _, state in steps)]
+    unsettled = [s for s in done if _open(run, s)]
     lines = [REPORT, "Keep going %s after %s: %s." % ("is finished" if run["state"] == "ended" else "has stopped", span(run["spent"]), _why(run)),
-             "%d step%s done, %d need%s you, %d not done." % (counts[0], "s" * (counts[0] != 1), counts[1], "s" * (counts[1] == 1), counts[2]), *spent_on(run), ""]
+             "%d step%s done%s, %d need%s you, %d not done." % (counts[0], "s" * (counts[0] != 1), " (%d of them with something open)" % len(unsettled) if unsettled else "", counts[1], "s" * (counts[1] == 1), counts[2]), *spent_on(run), ""]
     for name, step in rows:
         work = run["work"].get(step) or {}
         files, reviews = len(work.get("files") or ()), work.get("reviews") or 0
-        broke = run["owed"] and step == run["at"] and "its last turn broke off"
         facts = [files and "%d file%s changed" % (files, "s" * (files != 1)), reviews and "%d review%s" % (reviews, "s" * (reviews != 1)),
-                 work.get("left"), work.get("gap"), broke,
-                 reviews and not (work["left"] or work["gap"] or broke) and "nothing open", name == "Done" and work and not files and "no file changed"]
+                 *_open(run, step), reviews and not _open(run, step) and "nothing open", name == "Done" and work and not files and "no file changed"]
         if name == "Needs you":
             facts.append("\u201c%s\u201d" % run["asks"][step])
-        lines.append("- **%s:** %s%s" % (name, step, " (%s)" % ", ".join(f for f in facts if f) if any(facts) else ""))
+        lines.append("- **%s:** %s%s" % (name + ", with something open" * (name == "Done" and step in unsettled), step, " (%s)" % ", ".join(f for f in facts if f) if any(facts) else ""))
     return "\n".join(lines)
