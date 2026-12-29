@@ -69,6 +69,11 @@ class EditClipboard:
 SHARED_UI = ("edit_menu.js", "select_menu.js")
 
 
+def with_font(page, size):
+    """A page of its own with the UI font size from Settings. It has --fs:12px in its :root."""
+    return page.replace("--fs:12px", "--fs:%dpx" % size, 1)
+
+
 def with_edit_menu(html: str) -> str:
     """Load what every window has: the right-click menu, without composer-specific features, and the lists of choices."""
     script = "\n".join((Path(__file__).resolve().parent / "ui" / name).read_text("utf8") for name in SHARED_UI)

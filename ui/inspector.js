@@ -1392,7 +1392,7 @@ function agentsHtml() {
       /* Batch C: the transcript first (it is what the user opened the window to watch), the
          report below it once there is one. A live agent shows what it is doing right now. */
       if ((live || wait) && x.preview) c += '<div class="aprev">Now: ' + pEsc(x.preview) + '</div>';
-      if (live) c += '<div id="agentCommandStatus" style="font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums"'
+      if (live) c += '<div id="agentCommandStatus" style="font-size:var(--fs);line-height:1.5;font-variant-numeric:tabular-nums"'
         + (L?.commandStatus ? '' : ' hidden') + '>' + pEsc(L?.commandStatus || '') + '</div>';
       /* Batch D: the pending card - a permission request only YOU can answer (never a modal),
          or the agent's question to the lead, which you may answer too (the lead is cc'd). */

@@ -518,7 +518,7 @@ function planBar(kind,text,label,go){
  bar.id='planNotice';
  bar.dataset.kind=kind;
  bar.setAttribute('role','alert');
- bar.style.cssText='display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px 10px;margin-bottom:6px;border:1px solid var(--warning);border-radius:8px;font-size:13px';
+ bar.style.cssText='display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px 10px;margin-bottom:6px;border:1px solid var(--warning);border-radius:8px;font-size:calc(var(--fs)*13/12)';
  bar.innerHTML='<span style="flex:1 1 190px">'+pEsc(text)+'</span><button class="p-btn" id="planReview">'+label+'</button><button class="p-btn" id="planDismiss">Dismiss</button>';
  $('text').closest('.composer').before(bar);
  $('planReview').onclick=go;

@@ -36,7 +36,7 @@ def frozen(version):
     modules = archive.open_embedded_archive("PYZ.pyz")
     for name in ("deskpilot","conversation_store","desktop_runtime","main_geometry","workspace",
                  "development","game_studio","workflows","workflow_ai","model_lab","recovery","project_hub","memory_hub",
-                 "productivity","chat_transfer","temp_files","project_folder","one_window","connection","loops","turns","keep_going","stay_awake","window_layout","sqlite3","psutil","pypdf"):
+                 "productivity","chat_transfer","temp_files","project_folder","one_window","connection","loops","turns","keep_going","read_aloud","stay_awake","window_layout","sqlite3","psutil","pypdf"):
         if modules.extract(name) is None:
             raise ValueError("Missing frozen module "+name)
     if version not in modules.extract("deskpilot").co_consts or b"desktop_info" not in archive.extract("web_main"):

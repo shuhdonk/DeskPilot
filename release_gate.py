@@ -29,7 +29,7 @@ def manifest(root):
     for folder in (app, setup):
         files.extend(p for p in folder.iterdir() if p.is_file() and
                      (p.suffix.lower() in {'.py','.html','.js','.css','.iss','.ico','.toml','.in','.sh','.cmd','.bat','.ps1','.spec','.cfg','.ini','.lock'}
-                      or p.name in {'requirements.txt','package.json','package-lock.json','INSTALL_LINUX.md','OPTIONAL_EXTRAS.txt','deskpilot.png'}))
+                      or p.name in {'requirements.txt','package.json','package-lock.json','INSTALL_LINUX.md','OPTIONAL_EXTRAS.txt','KOKORO-LICENSE.txt','deskpilot.png'}))
     for folder in (app/'ui', app/'next', app/'fixtures', app/'tests', setup/'tests'):
         if folder.exists():
             files.extend(p for p in folder.rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc')

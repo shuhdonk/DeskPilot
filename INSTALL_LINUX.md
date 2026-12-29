@@ -80,8 +80,8 @@ name added. Look at the new ones before you delete an old folder.
 
 ## Good to know
 
-- **Spoken replies** need two voice files of about 115 MB, which DeskPilot looks for in the `kokoro_models` folder beside your
-  chats:
+- **Read aloud** works right away. The installer gets its voice (120 MB) and keeps it for later updates. If you install by hand,
+  get it like this:
 
   ```bash
   mkdir -p ~/.local/share/DeskpilotWeb/kokoro_models && cd ~/.local/share/DeskpilotWeb/kokoro_models

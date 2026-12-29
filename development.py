@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 import webview
-from web_dialogs import EditClipboard, with_edit_menu
+from web_dialogs import EditClipboard, with_edit_menu, with_font
 import deskpilot as app
 import project_hub as hub
 import game_studio
@@ -528,7 +528,7 @@ class PreviewBridge:
         return {"error":"Open Develop for this action."}
 
 
-def launch(main,profile,rel,ui,game=False):
+def launch(main,profile,rel,ui,game=False,font=12):
     p=hub.required(profile)
     pops=main.__dict__.setdefault("_popouts",{})
     key="develop:"+p["name"]
@@ -543,7 +543,7 @@ def launch(main,profile,rel,ui,game=False):
             win.evaluate_js("window.openProjectFile("+json.dumps(rel)+")")
         return {"ok":True}
     api=Workbench(main,p,rel,ui)
-    win=window_layout.create(webview.create_window,key,1340,875,title="Develop · "+p["name"],html=with_edit_menu(ui.read_text("utf-8")).replace("<body>",'<body class="gameStart">' if game else "<body>",1),
+    win=window_layout.create(webview.create_window,key,1340,875,title="Develop · "+p["name"],html=with_edit_menu(with_font(ui.read_text("utf-8"),font)).replace("<body>",'<body class="gameStart">' if game else "<body>",1),
                               js_api=api,min_size=(780,530),text_select=True)
     api._win=win
     pops[key]=win

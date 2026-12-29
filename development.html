@@ -1,17 +1,17 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>DeskPilot · Develop</title>
 <style>
-*{box-sizing:border-box} :root{color-scheme:dark;--bg:#10141c;--sheet:#171d27;--line:#2b3443;--muted:#a5b2c6;--ink:#e6ecfa;--blue:#8fbaff;--green:#66dbb8;--mono:13px/21px Consolas,monospace}
-body{margin:0;color:var(--ink);background:var(--bg);font:13px/1.5 'Segoe UI',system-ui,sans-serif;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+*{box-sizing:border-box} :root{color-scheme:dark;--fs:12px;--bg:#10141c;--sheet:#171d27;--line:#2b3443;--muted:#a5b2c6;--ink:#e6ecfa;--blue:#8fbaff;--green:#66dbb8;--mono:calc(var(--fs)*13/12)/calc(var(--fs)*21/12) Consolas,monospace}
+body{margin:0;color:var(--ink);background:var(--bg);font:calc(var(--fs)*13/12)/1.5 'Segoe UI',system-ui,sans-serif;height:100vh;display:flex;flex-direction:column;overflow:hidden}
 header,nav,.row,footer{display:flex;align-items:center;gap:7px;padding:8px 12px}
 header,nav,aside,footer{background:var(--sheet)}
 header,nav,.row{border-bottom:1px solid var(--line)}
-header{padding:11px 14px;gap:12px}header strong{font-size:15px;color:var(--green);max-width:28vw}
+header{padding:11px 14px;gap:12px}header strong{font-size:calc(var(--fs)*15/12);color:var(--green);max-width:28vw}
 strong,.cut{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 button,select,input,textarea{background:#202837;color:inherit;border:1px solid #344053;border-radius:6px;font:inherit;padding:6px 10px;min-width:0}
 button{cursor:pointer;white-space:nowrap}button:hover,button.active{border-color:var(--blue);background:#233955;color:var(--blue)}button.primary{background:#8bb9ff;color:#10141c;font-weight:650}button:disabled{opacity:.45;cursor:default}
 :focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
-.grow{flex:1;min-width:0;min-height:0}small,.hint,footer{color:var(--muted);font-size:12px}
+.grow{flex:1;min-width:0;min-height:0}small,.hint,footer{color:var(--muted);font-size:var(--fs)}
 main,#work,#split,#preview,#code{display:flex;min-height:0;min-width:0;flex:1}
 #work,#preview,#code,aside{flex-direction:column}
 aside{display:flex;width:193px;min-width:153px;max-width:40vw;flex-shrink:0;overflow:auto;border-right:1px solid var(--line)}
@@ -30,7 +30,7 @@ aside{display:flex;width:193px;min-width:153px;max-width:40vw;flex-shrink:0;over
 #view{position:relative;overflow:hidden;flex:1;background:#0b0e14;display:grid;place-items:center}
 iframe{position:absolute;border:none;background:white;transform-origin:0 0}
 #empty{padding:20px;text-align:center;max-width:350px;color:var(--muted)}
-#empty b{color:var(--ink);display:block;font-size:16px;margin-bottom:5px}
+#empty b{color:var(--ink);display:block;font-size:calc(var(--fs)*16/12);margin-bottom:5px}
 nav{border-top:1px solid var(--line);gap:3px;overflow:auto;padding:5px 8px;flex-shrink:0}
 nav button{padding:5px 8px}
 #bottom{height:30vh;min-height:100px;max-height:65vh;overflow:auto;display:flex;flex-direction:column}
@@ -64,7 +64,7 @@ body.playing aside,body.playing #code,body.playing #tabs,body.playing #bottom,bo
 body.playing #preview{display:flex!important}
 #playBar,#meters{display:none}
 body.playing #playBar,body.playing #meters{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 12px;background:var(--sheet);border-bottom:1px solid var(--line)}
-#playBar strong{color:var(--green);font-size:15px;padding-right:8px}
+#playBar strong{color:var(--green);font-size:calc(var(--fs)*15/12);padding-right:8px}
 #meters{font:var(--mono);color:var(--muted)}
 #meters b{color:var(--green)}
 #meters canvas{width:124px;height:26px}
@@ -75,10 +75,10 @@ body.immersive #exitGame:hover{opacity:1}
 #studio{width:min(1130px,96vw);height:93vh;overflow:hidden}
 #studio>header{flex-wrap:wrap}
 #studio section{flex:1;min-height:0;overflow:auto;padding:18px 22px;background:var(--bg)}
-#studio h2{font-size:18px;margin:0 0 8px}#studio h3{font-size:14px;margin:14px 0 6px}
+#studio h2{font-size:calc(var(--fs)*18/12);margin:0 0 8px}#studio h3{font-size:calc(var(--fs)*14/12);margin:14px 0 6px}
 #studio p{margin:6px 0 13px;color:var(--muted)}
 #studio .bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
-#studio label{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:12px}
+#studio label{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:var(--fs)}
 #studio .cols{display:grid;grid-template-columns:minmax(200px,30%) minmax(0,1fr);gap:18px}
 #studio .card{border-radius:10px;padding:12px;background:var(--sheet);border:1px solid var(--line);margin:9px 0;overflow-wrap:anywhere}
 #studio textarea{display:block;width:100%;resize:vertical;line-height:1.6}
@@ -754,7 +754,7 @@ bind('refs',async()=>{
  for(const x of r.rows){
   const card=node('div','','card');card.append(action(x.path+' · '+x.line,async()=>{
     dialog.close();$('returnDev').click();mode('code');await openProjectFile(x.path);
-    if(current===x.path){const n=source.value.split('\n').slice(0,x.line-1).join('\n').length+(x.line>1?1:0);source.focus();source.setSelectionRange(n,n+x.text.length);source.scrollTop=Math.max(0,(x.line-4)*21)}
+    if(current===x.path){const n=source.value.split('\n').slice(0,x.line-1).join('\n').length+(x.line>1?1:0);source.focus();source.setSelectionRange(n,n+x.text.length);source.scrollTop=Math.max(0,(x.line-4)*parseFloat(getComputedStyle(source).lineHeight))}
   }),node('pre',x.text));area.append(card)
  }
 });

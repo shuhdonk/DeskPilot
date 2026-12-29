@@ -475,6 +475,11 @@ def small_points(reviews):
     return bool(found) and all(complete(r) for r in reviews) and all(f["severity"] == "nit" for f in found)
 
 
+def serious(reviews):
+    """Did anybody report a bug or a risk? What the reviewer ticked decides, not what it wrote."""
+    return any(f["severity"] in ("bug", "risk") for r in reviews for f in r["findings"])
+
+
 def gate(review):
     """For the release gate: "complete" only if the reviewer is settled and left nothing for a person to look at."""
     if review["state"] == "failed":
@@ -498,6 +503,32 @@ def _indented(text):
     return text.strip().replace("\n", "\n    ")
 
 
+def _found(f):
+    return "- [%s] %s%s%s" % (f["severity"] or "finding", f["location"] + " - " if f["location"] else "", _indented(f["problem"]),
+                              "\n  evidence: " + _indented(f["evidence"]) if f["evidence"] else "")
+
+
+def history(rounds):
+    """What was found before and what the main model answered, for the reviewers of a later round. `rounds`: dicts with `round`, `reviews`
+    and, unless it is the answer that this round is about, `answer`."""
+    out = ["# Earlier review rounds of this work", "",
+           "The assistant was given these findings and has worked on them since. Check first that each finding of the last round is really "
+           "fixed, or was rejected for a good reason. A finding that is still there is a finding again. One that was fixed or rightly "
+           "rejected is not, so do not report it again.", ""]
+    for n, one in enumerate(rounds):
+        most = OWN_WORDS_MAX // 4 if n == len(rounds) - 1 else OWN_WORDS_MAX // 16
+        out.append("## Round %s" % one["round"])
+        for review in filter(news, one["reviews"]):
+            out += [review["name"] + ":", *map(_found, review["findings"])]
+            out += [_shortened(x, most) for x in (review["text"] if review["state"] == "own_words" else "", review["unread"]) if x]
+        out += ["What the assistant answered:", _shortened(one["answer"], most) if one.get("answer") else "(see what it said when it finished, below)", ""]
+    return "\n".join(out)
+
+
+def _shortened(text, most):
+    return text if len(text) <= most else text[:most] + "\n[... cut here]"
+
+
 def _parts(review, most=None):
     """One review as text: strings that always stay, and (title, lines) that can be shortened. Of an answer in its own words
     and of a report that could not be used, `most` characters stay."""
@@ -516,9 +547,7 @@ def _parts(review, most=None):
         if review["said"]:
             yield "While it was checking it wrote:", review["said"].splitlines()
         return
-    for f in review["findings"]:
-        yield "- [%s] %s%s%s" % (f["severity"] or "finding", f["location"] + " - " if f["location"] else "", _indented(f["problem"]),
-                                 "\n  evidence: " + _indented(f["evidence"]) if f["evidence"] else "")
+    yield from map(_found, review["findings"])
     if review["unread"]:
         yield "Before this report it sent another one that could not be used. Look for findings in it yourself:\n" + words(review["unread"])
     yield "%s It made %s." % ({"yes": "It says it checked all of the code.", "no": "It says it did not check all of the code."}.get(
@@ -543,14 +572,19 @@ def body(review):
 _NEXT = {
     "main": "These findings are about YOUR OWN edits. A finding can be wrong: check each one against the code as it is NOW before you change "
             "anything, fix the real ones, and say which you rejected and why. Tell the user what you changed because of the review.",
+    "again": "Three or more review rounds of this work have now found bugs or risks. So step back before you patch again: what do the findings "
+             "have in common, and does the design itself cause them? Prefer a simpler design or less code to one more guard. If a case is so "
+             "rare that guarding against it costs more than it gives, you may leave it and tell the user. Never leave a problem with security, "
+             "safety or somebody's data without telling the user.",
     "changes": "You decide: apply as is (apply_agent_changes), send the findings back to the agent with message_agent to fix in its copy, fix "
                "them yourself after applying, or reject the work.",
     "report": "The findings are claims in the report that the reviewers found false or could not confirm. Do not pass those on as facts."}
 
 
-def section(reviews, round, kind="changes", note="", room=0):
+def section(reviews, round, kind="changes", note="", room=0, again=False):
     """All reviews as text for the main model, the findings of each reviewer first. With `room`, what was checked and the
-    remarks are shortened to about that many characters in all. Findings never are."""
+    remarks are shortened to about that many characters in all. Findings never are. `again`: this is at least the third round that
+    found something serious."""
     parts = [[*_parts(r, OWN_WORDS_MAX if room else None)] for r in reviews]
     after = []
     bad = sum(r["state"] == "failed" for r in reviews)
@@ -561,6 +595,8 @@ def section(reviews, round, kind="changes", note="", room=0):
         after.append("(%s)" % note)
     if kind == "changes" and bad < len(reviews) or any(map(news, reviews)):
         after.append(_NEXT[kind])
+        if again:
+            after.append(_NEXT["again"])
     head = "# Review (round %s) - the reviewers only report; nothing was changed" % round
     if room:
         loose = sorted((sum(len(x) + 1 for x in p[1]), i, k) for i, block in enumerate(parts) for k, p in enumerate(block) if not isinstance(p, str))

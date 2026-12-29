@@ -464,7 +464,10 @@ SECTIONS = [
                       default=True, store="top",
                       help="Only while DeskPilot is minimized or behind another window."),
                  dict(key="tts_enabled", label="Text-to-speech", type="bool", default=False,
-                      help="Speaks replies aloud with the local Kokoro voice."),
+                      help="Reads DeskPilot's replies aloud, one after the other, with a voice on your computer."),
+                 dict(key="tts_speed", label="Reading speed", type="choice", default="1.0",
+                      choices=[("0.75", "0.75\u00d7"), ("1.0", "1\u00d7"), ("1.25", "1.25\u00d7"), ("1.5", "1.5\u00d7"), ("1.75", "1.75\u00d7"), ("2.0", "2\u00d7")],
+                      help="You can also change it while a reply is read."),
              ]},
             {"id": "spelling", "title": "Spelling", "fields": [
                  dict(key="spellcheck_enabled", label="Check spelling as I type", type="bool",

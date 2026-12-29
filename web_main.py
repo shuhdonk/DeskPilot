@@ -50,7 +50,7 @@ import connection
 import turns
 from transcript_buffer import TranscriptBuffer   # noqa: E402
 from transcript_html import HtmlRenderer     # noqa: E402
-from web_dialogs import (EditClipboard, with_edit_menu, DialogRouter, FileDialogRouter, SimpleDialogRouter,  # noqa: E402
+from web_dialogs import (EditClipboard, with_edit_menu, with_font, DialogRouter, FileDialogRouter, SimpleDialogRouter,  # noqa: E402
                          _win_clipboard_get, _win_clipboard_set)
 from web_shim import (AfterScheduler, ComboShim, EntryShim, FrameShim,   # noqa: E402
                       ListboxShim, RootShim, VarShim, WidgetShim)
@@ -593,6 +593,7 @@ class WebApp(app.DeskpilotApp):
             "attachments": [str(p) for p in (self._attachments or [])],
             "mic_on": bool(getattr(self, "_mic_active", False)),
             "tts_on": bool(self.settings.get("tts_enabled", False)),
+            "aloud": self._aloud_view(),
             "send_text": str(self.send_btn.opts.get("text", "Send")),
             "mcp": {s: len(v) for s, v in
                     (getattr(self, "_mcp_chip_state", {}) or {}).items()},
@@ -1731,7 +1732,8 @@ class Api:
     def open_development(self, profile: dict, rel: str = "", game: bool = False) -> dict:
         import development
         try:
-            return development.launch(self, profile, rel, UI_HTML.with_name("development.html"), game)
+            return development.launch(self, profile, rel, UI_HTML.with_name("development.html"), game,
+                                      _font_int(self.w.settings, "ui_font_size", 12))
         except Exception as exc:
             return {"error": str(exc)}
 
@@ -2458,7 +2460,7 @@ class Api:
             import window_layout
             win = window_layout.create(webview.create_window, "agent", 560,720,
                 title="Agent %s - %s" % (str(info.get("title") or rid).strip(), app.APP_NAME),
-                html=with_edit_menu(POPOUT_HTML), js_api=api, min_size=(360, 300),
+                html=with_edit_menu(with_font(POPOUT_HTML, _font_int(self.w.settings, "ui_font_size", 12))), js_api=api, min_size=(360, 300),
                 text_select=True)
         except Exception as e:
             return {"ok": False, "note": "could not open a window: %s" % e}
@@ -2917,9 +2919,11 @@ class Api:
         r = self._call(go)
         return self._state_or(r)
 
-    def tts_stop(self) -> dict:
-        r = self._call(self.w.stop_tts)
-        return self._state_or(r)
+    def aloud(self, what: str, speed=None) -> dict:
+        def go():
+            self.w.aloud(str(what), speed)
+            self.w._chrome_dirty = True
+        return self._state_or(self._call(go))
 
     def hook(self, tag: str) -> dict:
         """Run the app's own <Button-1> handler for a transcript tag.
@@ -3170,15 +3174,15 @@ class PopoutApi(EditClipboard):
 POPOUT_HTML = r"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Agent</title>
 <style>
-:root{--bg:#16181d;--fg:#d8dbe2;--mut:#8b919e;--line:#2c3039;--card:#1e2128;--ok:#4caf50;
+:root{--fs:12px;--bg:#16181d;--fg:#d8dbe2;--mut:#8b919e;--line:#2c3039;--card:#1e2128;--ok:#4caf50;
 --bad:#e06c6c;--wait:#d9a33a;--acc:#5b8def}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 "Segoe UI",system-ui,sans-serif;
+body{margin:0;background:var(--bg);color:var(--fg);font:calc(var(--fs)*13/12)/1.45 "Segoe UI",system-ui,sans-serif;
 display:flex;flex-direction:column;height:100vh}
 #head{padding:10px 12px;border-bottom:1px solid var(--line)}
-#title{font-weight:600;font-size:14px}
-#sub{color:var(--mut);font-size:12px;margin-top:2px}
-#st{display:inline-block;padding:0 6px;border-radius:8px;font-size:11px;margin-left:6px;
+#title{font-weight:600;font-size:calc(var(--fs)*14/12)}
+#sub{color:var(--mut);font-size:var(--fs);margin-top:2px}
+#st{display:inline-block;padding:0 6px;border-radius:8px;font-size:calc(var(--fs)*11/12);margin-left:6px;
 border:1px solid var(--line)}
 #st.wait{color:var(--wait);border-color:var(--wait)}#st.bad{color:var(--bad);border-color:var(--bad)}
 #st.live{color:var(--acc);border-color:var(--acc)}
@@ -3190,7 +3194,7 @@ button:disabled{opacity:.5;cursor:default}
 #pend{margin:8px 12px 0;padding:8px;border:1px solid var(--wait);border-radius:8px;display:none}
 #log{flex:1;overflow:auto;padding:8px 12px}
 .e{margin:6px 0;padding:6px 8px;border-radius:6px;background:var(--card)}
-.lab{color:var(--mut);font-size:11px;margin-bottom:2px}
+.lab{color:var(--mut);font-size:calc(var(--fs)*11/12);margin-bottom:2px}
 .pre{white-space:pre-wrap;word-break:break-word}
 .e.err{border-left:3px solid var(--bad)}.e.hung{border-left:3px solid var(--bad)}
 .e.q{border-left:3px solid var(--wait)}.e.user{border-left:3px solid var(--acc)}
@@ -3199,12 +3203,12 @@ details summary{cursor:pointer;color:var(--mut)}
 textarea{width:100%;background:var(--card);color:var(--fg);border:1px solid var(--line);
 border-radius:6px;padding:6px;font:inherit;resize:vertical}
 #crow{display:flex;justify-content:space-between;align-items:center;color:var(--mut);
-font-size:11px;margin-top:4px}
+font-size:calc(var(--fs)*11/12);margin-top:4px}
 #rev{margin:8px 12px 0;padding:8px;border:1px solid var(--line);border-radius:8px;display:none}
-#rev .b{font-size:11px;padding:0 6px;border:1px solid var(--line);border-radius:6px;margin-left:6px}
+#rev .b{font-size:calc(var(--fs)*11/12);padding:0 6px;border:1px solid var(--line);border-radius:6px;margin-left:6px}
 #rev .b.run{color:var(--wait);border-color:var(--wait)}#rev .b.find{color:var(--bad);border-color:var(--bad)}
-#rev .rv{margin:3px 0;font-size:12px}#rev .rv.bad{color:var(--bad)}
-#rev .pre{max-height:32vh;overflow:auto;margin-top:6px;font-size:12px}
+#rev .rv{margin:3px 0;font-size:var(--fs)}#rev .rv.bad{color:var(--bad)}
+#rev .pre{max-height:32vh;overflow:auto;margin-top:6px;font-size:var(--fs)}
 #toast{position:fixed;bottom:10px;left:50%;transform:translateX(-50%);background:#000c;
 padding:6px 12px;border-radius:6px;display:none}
 </style></head><body>

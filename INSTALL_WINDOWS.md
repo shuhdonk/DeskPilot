@@ -9,7 +9,7 @@ Windows 10 or 11.
 ## Step 1 · Download the installer
 
 Get the latest **`DeskPilot-Setup-{version}.exe`** from the
-[releases page](https://github.com/shuhdonk/DeskPilot/releases) — about **185 MB**.
+[releases page](https://github.com/shuhdonk/DeskPilot/releases) — about **260 MB**.
 
 ## Step 2 · Run it
 
@@ -124,21 +124,7 @@ Not needed. Each unlocks one feature.
 
 ### Voice output
 
-About 115 MB of models. Run these three lines:
-
-```cmd
-mkdir "%LOCALAPPDATA%\DeskPilotWeb\kokoro_models"
-```
-
-```cmd
-curl -L -o "%LOCALAPPDATA%\DeskPilotWeb\kokoro_models\kokoro-v1.0.int8.onnx" https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx
-```
-
-```cmd
-curl -L -o "%LOCALAPPDATA%\DeskPilotWeb\kokoro_models\voices-v1.0.bin" https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
-```
-
-You want files of 88 MB and 27 MB.
+Nothing to add. The voice for **Read aloud** comes with the installer.
 
 ### Voice input on an NVIDIA GPU
 

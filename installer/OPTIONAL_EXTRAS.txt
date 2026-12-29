@@ -44,15 +44,10 @@ Paths below use two folders:
    Requires an NVIDIA GPU and a current driver.
 
 
-3. Voice output (text-to-speech) - speaker button  (~115 MB)
+3. Read aloud - speaker button
    ---------------------------------------------------------------
-   These are NOT downloaded automatically. Drop both files into:
-       DATA\kokoro_models
-           kokoro-v1.0.int8.onnx     (88 MB)
-           voices-v1.0.bin           (27 MB)
-
-   Source: the kokoro-onnx project releases (Hugging Face).
-   Until they are there, the speaker button reports that the model is missing.
+   Already included in this install. The voice (Kokoro) runs on your computer.
+   Its licence is in APP\_internal\kokoro_models\KOKORO-LICENSE.txt
 
 
 4. Local image generation - FLUX / SDXL  (~43 GB, big GPU required)

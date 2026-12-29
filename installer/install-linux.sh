@@ -12,6 +12,9 @@ set -eu
 REPO=https://github.com/shuhdonk/DeskPilot
 UV=https://github.com/astral-sh/uv/releases/latest/download
 PYTHON=3.12
+VOICE=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0
+VOICE_SUMS="6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb  kokoro-v1.0.int8.onnx
+bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d  voices-v1.0.bin"
 ROOT="$HOME/.local/opt/deskpilot"
 SHARE="${XDG_DATA_HOME:-$HOME/.local/share}"
 MENU="$SHARE/applications/deskpilot.desktop"
@@ -124,6 +127,24 @@ get_program() {     # leaves the program's files in $SOURCE
     (cd "$WORK" && sha256sum -c sum >/dev/null) || stop "the download is damaged. Try again."
     SOURCE="$WORK/program"
     "$PY" -m zipfile -e "$WORK/$zip" "$SOURCE"
+}
+
+get_voice() {       # for read aloud. It stays for later updates, and DeskPilot works without it
+    there="$ROOT/kokoro_models"
+    for data in "$HOME/DeskpilotWeb" "$SHARE/DeskpilotWeb"; do
+        own=""      # any model and any voices that DeskPilot can use
+        for f in kokoro-v0_19.onnx kokoro-v1.0.int8.onnx kokoro-v1.0.onnx; do if [ -f "$data/kokoro_models/$f" ]; then own=1; fi; done
+        for f in voices-v1.0.bin af_heart.json; do if [ -n "$own" ] && [ -f "$data/kokoro_models/$f" ]; then return 0; fi; done
+    done
+    printf '%s\n' "$VOICE_SUMS" > "$WORK/voice.sums" || return 0
+    if (cd "$there" && sha256sum -c "$WORK/voice.sums") >/dev/null 2>&1; then return 0; fi
+    echo "Getting the voice for read aloud (120 MB)"
+    if (mkdir "$WORK/voice" && cd "$WORK/voice" && for f in kokoro-v1.0.int8.onnx voices-v1.0.bin; do
+            curl -fL --retry 3 --progress-bar -o "$f" "$VOICE/$f" || exit 1; done; sha256sum -c "$WORK/voice.sums" >/dev/null 2>&1) \
+            && mkdir -p "$there" && mv -f "$WORK/voice"/* "$there/"; then :
+    else
+        echo "The voice could not be installed. Everything but read aloud works. Run the installer again to get it."
+    fi
 }
 
 program_folders() {     # DeskPilot folders that were installed by hand before there was this script
@@ -279,6 +300,8 @@ main() {
         stop "a part does not work. The line above names the library that is missing."
     plugin=$(find "$NEW/.venv" -name libqxcb.so | head -n 1)
     if [ -n "$plugin" ] && ldd "$plugin" | grep 'not found' >&2; then stop "the window system library above is missing."; fi
+
+    get_voice
 
     STEP="the menu entry"; say "5 of 5  Adding DeskPilot to the menu"
     wait_until_closed

@@ -17,14 +17,14 @@ window.openPlanCacheTest=refresh=>{
  d.setAttribute("aria-labelledby","pcHeading");
  d.setAttribute("aria-describedby","pcPlan");
  d.innerHTML=`<style>
-#planCacheTest{width:min(935px,96vw);max-width:96vw;max-height:94vh;padding:0;overflow:auto;resize:both;border:1px solid var(--border);border-radius:14px;background:var(--bg);color:var(--text);font:14px/1.5 var(--sans);box-shadow:0 18px 60px #0005}
+#planCacheTest{width:min(935px,96vw);max-width:96vw;max-height:94vh;padding:0;overflow:auto;resize:both;border:1px solid var(--border);border-radius:14px;background:var(--bg);color:var(--text);font:calc(var(--fs)*14/12)/1.5 var(--sans);box-shadow:0 18px 60px #0005}
 #planCacheTest::backdrop{background:#05091488}
 #planCacheTest .pcBody{display:grid;grid-template-columns:minmax(0,1fr);gap:13px;padding:18px}
 #planCacheTest :is(header,.pcControls){display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-#planCacheTest h2{font-size:20px;line-height:1.2;margin:0}
+#planCacheTest h2{font-size:calc(var(--fs)*20/12);line-height:1.2;margin:0}
 #planCacheTest p{margin:0}
 #planCacheTest :is(p,small,td){overflow-wrap:anywhere}
-#planCacheTest #pcModel{color:var(--dim);font:13px var(--mono);overflow-wrap:anywhere}
+#planCacheTest #pcModel{color:var(--dim);font:calc(var(--fs)*13/12) var(--mono);overflow-wrap:anywhere}
 #planCacheTest button{padding:7px 13px;border-radius:8px;background:var(--surface2);border:1px solid var(--border);font-weight:600}
 #planCacheTest button:hover:enabled{border-color:var(--accent)}
 #planCacheTest button:disabled{opacity:.55;cursor:default}
@@ -34,11 +34,11 @@ window.openPlanCacheTest=refresh=>{
 #planCacheTest .pcTests[hidden]{display:none}
 #planCacheTest .pcTest{display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:10px;padding:12px;border:1px solid var(--border);border-radius:9px}
 #planCacheTest #pcStop{color:var(--danger);border-color:currentColor}
-#planCacheTest #pcState{flex:1 1 200px;font-size:13px}
+#planCacheTest #pcState{flex:1 1 200px;font-size:calc(var(--fs)*13/12)}
 #planCacheTest #pcPlan{padding:11px 13px;background:var(--surface);border:1px solid var(--border);border-radius:9px}
-#planCacheTest .pcHint{font-size:13px;color:var(--dim)}
+#planCacheTest .pcHint{font-size:calc(var(--fs)*13/12);color:var(--dim)}
 #planCacheTest #pcResults{overflow:auto;max-height:45vh;border-radius:8px;border:1px solid var(--border)}
-#planCacheTest table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;text-align:right}
+#planCacheTest table{width:100%;border-collapse:collapse;font-size:calc(var(--fs)*13/12);font-variant-numeric:tabular-nums;text-align:right}
 #planCacheTest :is(td,th){padding:7px 9px;vertical-align:top}
 #planCacheTest th{background:var(--surface2);position:sticky;top:0;white-space:nowrap;font-weight:600}
 #planCacheTest :is(td,th):nth-child(-n+2),#planCacheTest .pcReason{text-align:left;min-width:100px}

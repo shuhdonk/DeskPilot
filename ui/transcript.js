@@ -783,6 +783,7 @@ function renderTools() {
   $("reviewsOffBox").checked = !!S.reviews_off;
   $("reviewsOffWrap").classList.toggle("on", !!S.reviews_off);
   keepUI();
+  aloudShow();
   document.body.classList.toggle("no-times", S.minimal_times === false);
   $("toolsOffBar").classList.toggle("hidden", !S.tools_off);
   permissionBar();

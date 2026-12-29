@@ -131,8 +131,6 @@ begin
       'These extras are all OPTIONAL - the app works without them, each one just' + #13#10 +
       'unlocks one more feature:' + #13#10 + #13#10 +
 
-      '  * Voice output      - add kokoro-v1.0.int8.onnx + voices-v1.0.bin to' + #13#10 +
-      '                        %LOCALAPPDATA%\DeskpilotWeb\kokoro_models  (~115 MB)' + #13#10 +
       '  * GPU dictation     - NVIDIA cuBLAS (~736 MB); without it the mic still' + #13#10 +
       '                        works, on the CPU' + #13#10 +
       '  * Whisper models    - fetched automatically the first time you press the' + #13#10 +

@@ -17,6 +17,7 @@
 - **Live supervision** — Follow transcripts and tool calls, answer questions, send follow-ups and stop individual agents.
 - **Change review** — Inspect diffs from separate working copies, check for conflicts and apply selected files.
 - **Automatic reviews** — Up to three reviewers check project changes. Each one can be any of your saved connections or Claude Code. You can limit the review rounds.
+- **Reviewers remember** — In later rounds they know what was found before and how your main model answered. After three rounds with bugs or risks, the main model is told to look for a simpler solution.
 - **Findings in full** — Reviewers fill in a short form. Your main model gets every finding in the reviewer’s own words, along with anything the reviewer could not check.
 - **Reviews off** — Turn reviews off for a single chat with one checkbox. Small standalone scripts do not start a review.
 - **Live status** — One line shows which model is working, on what and for how long. After Stop, no model or reviewer starts until you send a message.
@@ -34,7 +35,7 @@
 
 - **Work while you are away** — Tick **Keep going**, pick a time from 30 minutes to 24 hours and click **Start**. The model keeps its own checklist and goes on step by step, with reviews in between.
 - **One line shows it all** — See the time left, the current step, how much is done and any questions for you. Add an hour or pause at any time.
-- **It ends by itself** — When the list is empty, the model compares the project with your goal and adds what is missing. It stops when nothing is missing, when the time is up or when it gets nowhere.
+- **It ends by itself** — When the list is empty, the model compares the project with your goal and adds what is missing. It stops when nothing is missing, when the time is up or when it gets nowhere. Its report shows what was done and where the time went.
 
 ## Workflows
 
@@ -113,7 +114,7 @@ Set individual tool permissions to **Allow**, **Ask** or **Off**. Available tool
 | Files | List folders, search files, read text and PDFs, write files, apply exact edits and revert tracked changes |
 | Execution | JavaScript, shell commands, background jobs and process monitoring |
 | Desktop | Screenshots and clipboard access |
-| Voice and images | Whisper dictation, audio transcription, Kokoro speech and local FLUX or SDXL image generation |
+| Voice and images | Whisper dictation, audio transcription, replies read aloud with the included Kokoro voice, and local FLUX or SDXL image generation |
 | Planning | Clarifying questions, plans, approvals and task lists |
 | Collaboration | Expert consultations, delegation, agent messages, team notes and workflow management |
 | Extensions | Model Context Protocol (MCP) tools, resources and prompts, plus reusable `SKILL.md` instructions |

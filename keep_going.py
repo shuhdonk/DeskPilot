@@ -17,6 +17,7 @@ FILES = 10                              # for so many starts of the same step, w
 WAKES = 20                              # so many times in a row news may wake the model without progress
 PAUSES = 60, 300, 900, 1800             # seconds after a failed request, the last one again and again
 ANSWER_S = 300                          # how long a question waits for the user
+KINDS = "work", "review", "team", "command", "other"           # what the time goes into
 SAVED = dict(state=str, why=str, at=str, error=str, circle=str, after=str, before=list, asks=dict, work=dict, changed=bool, acted=bool,
              ticked=bool, counts=bool, owed=bool, blocked=bool, looked=bool, told=bool, dry=int, hours=(int, float), since=(int, float), spent=(int, float), retry=(int, float), idle=int, same=int,
              closed=int, fails=int, wakes=int)
@@ -34,7 +35,7 @@ def new(todos, hours, now):
     """`todos`: the checklist as it is now. What is done on it was not done by this run."""
     return dict(state="on", why="", before=[key(t["text"]) for t in todos if t["done"]], asks={}, work={}, hours=hours, since=now, spent=0,
                 at="", same=0, closed=0, changed=False, acted=False, ticked=False, counts=False, idle=0, dry=0, wakes=0, owed=False, fails=0, retry=0, error="", circle="",
-                blocked=False, after="", looked=False, told=False)
+                blocked=False, after="", looked=False, told=False, times={}, phase=["other", now], found={}, rounds=[])
 
 
 def of(chat):
@@ -228,8 +229,31 @@ def said(run):
     run.update(idle=0, dry=0, wakes=0, closed=0, counts=False, looked=False, asks={})
 
 
+def _phase(run):
+    """[what goes on, since when]. ["", 0] for a run of an older version."""
+    was = run.get("phase")
+    return was if isinstance(was, list) and len(was) == 2 and was[0] in KINDS and _number(was[1]) else ["", 0]
+
+
+def _phase_over(run, now):
+    was, times = _phase(run), run.get("times")
+    if was[0]:
+        times = {k: v for k, v in times.items() if _number(v)} if isinstance(times, dict) else {}
+        times[was[0]] = times.get(was[0], 0) + max(0, now - was[1])
+        run["times"] = times
+
+
+def phase(run, kind, now):
+    """What goes on from now on: "work" (the model), "review", "team", "command" or anything else. For the report."""
+    kind = kind if kind in KINDS else "other"
+    if run["state"] == "on" and _phase(run)[0] != kind:
+        _phase_over(run, now)
+        run["phase"] = [kind, now]
+
+
 def pause(run, why, now):
-    run.update(spent=worked(run, now), state="ended" if why == "done" else "paused", why=why)
+    _phase_over(run, now)
+    run.update(phase=["", now], spent=worked(run, now), state="ended" if why == "done" else "paused", why=why)
 
 
 end = pause
@@ -237,6 +261,9 @@ end = pause
 
 def go_on(run, now):
     said(run)
+    run["phase"] = ["other", now]
+    if run["why"] == "time":                     # a new time is a new count
+        run.update(times={}, found={}, rounds=[])
     run.update(state="on", fails=0, retry=0, error="", since=now, spent=0 if run["why"] == "time" else run["spent"], why="", blocked=False, circle="", told=False)
 
 
@@ -284,8 +311,15 @@ def acted(run):
     run["acted"] = True
 
 
-def reviewed(run, left="", count=1):
-    """A review of the current step is over. `left`: what is not settled by it."""
+def reviewed(run, left="", count=1, found=(), took=0):
+    """A review of the current step is over. `left`: what is not settled by it. `found`: (reviewer, its findings), `took`: seconds."""
+    if count:
+        run["rounds"] = [*_numbers(run.get("rounds")), took]
+        run["found"] = have = {k: _numbers(v) for k, v in run["found"].items()} if isinstance(run.get("found"), dict) else {}
+        for name, findings in found:
+            was = have.get(name) or []
+            have[name] = [n + sum(f["severity"] == s or s == "nit" and f["severity"] not in ("bug", "risk") for f in findings)
+                          for n, s in zip(was if len(was) == 3 else (0, 0, 0), ("bug", "risk", "nit"))]
     if run["at"]:
         work = _work(run)
         work.update(reviews=work["reviews"] + count, left=left)
@@ -296,6 +330,35 @@ def reviewed(run, left="", count=1):
 def span(seconds):
     h, m = divmod(int(seconds) // 60, 60)
     return " ".join(x for x in (h and "%d h" % h, m and "%d min" % m) if x) or "less than a minute"
+
+
+def _number(x):
+    return isinstance(x, (int, float)) and abs(x) < 1e15          # not infinite and not nan
+
+
+def _numbers(value):
+    return [x for x in value if _number(x)] if isinstance(value, list) else []
+
+
+def _many(n, one):
+    return "%d %s%s" % (n, one, "s" * (n != 1))
+
+
+def spent_on(run):
+    """Where the time went and what the reviewers have found, as lines for the report."""
+    times = {k: v for k, v in (run.get("times") or {}).items() if _number(v)} if isinstance(run.get("times"), dict) else {}
+    rows = [("working", times.get("work", 0)), ("waiting for reviews", times.get("review", 0)),
+            ("waiting for agents or commands", times.get("team", 0) + times.get("command", 0)), ("other", times.get("other", 0))]
+    rows, rounds = ["%s %s" % (span(s), what) for what, s in rows if s >= 60], _numbers(run.get("rounds"))
+    lines = ["Time: %s." % ", ".join(rows)] if rows else []
+    if rounds:
+        words = "Reviews: %d, %s on average, the longest %s." % (len(rounds), span(sum(rounds) / len(rounds)), span(max(rounds))) if len(rounds) > 1 \
+            else "Reviews: 1, it took %s." % span(rounds[0])
+        for name, counts in (run["found"].items() if isinstance(run.get("found"), dict) else ()):
+            counts = [_many(int(n), one) for n, one in zip(_numbers(counts), ("bug", "risk", "small point")) if n]
+            words += " Found by %s: %s." % (name.removeprefix("Reviewer-"), ", ".join(counts) or "nothing")
+        lines.append(words)
+    return lines
 
 
 def _flat(text):
@@ -388,7 +451,7 @@ def report(run, todos):
     rows += [("Also worked on", s) for s, work in run["work"].items() if s not in listed and (work["files"] or work["left"] or work["gap"])]
     counts = [len(done), sum(state == "aside" for _, state in steps), sum(state == "open" for _, state in steps)]
     lines = [REPORT, "Keep going %s after %s: %s." % ("is finished" if run["state"] == "ended" else "has stopped", span(run["spent"]), _why(run)),
-             "%d step%s done, %d need%s you, %d not done." % (counts[0], "s" * (counts[0] != 1), counts[1], "s" * (counts[1] == 1), counts[2]), ""]
+             "%d step%s done, %d need%s you, %d not done." % (counts[0], "s" * (counts[0] != 1), counts[1], "s" * (counts[1] == 1), counts[2]), *spent_on(run), ""]
     for name, step in rows:
         work = run["work"].get(step) or {}
         files, reviews = len(work.get("files") or ()), work.get("reviews") or 0

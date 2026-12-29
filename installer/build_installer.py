@@ -70,6 +70,9 @@ WEB_SRC = WEB_DIR / "deskpilot.py"
 WEB_ENTRY = WEB_DIR / "web_main.py"
 WEB_NEXT = WEB_DIR / "next"
 WEB_UI = WEB_DIR / "web_ui.html"
+sys.path.append(str(WEB_DIR))
+from read_aloud import VOICE_FILES                        # noqa: E402  plain Python, no window
+VOICE_LICENCE = HERE / "KOKORO-LICENSE.txt"
 
 # Reassigned by select_flavour(). ENTRY is the script PyInstaller compiles: the Tk build
 # runs deskpilot.py's main(), the web build runs web_main.py's, which subclasses it.
@@ -242,6 +245,32 @@ def web_data_args() -> list:
             f"{WEB_DIR / 'development.html'}{os.pathsep}.", "--paths", str(WEB_DIR)]
 
 
+def check_voice(folder: Path) -> Path:
+    """The voice of read aloud, complete and the files that are meant."""
+    wrong = [name for name, digest in VOICE_FILES.items()
+             if not (folder / name).is_file() or hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest]
+    if wrong:
+        raise SystemExit("Voice files missing or not the right ones in %s: %s" % (folder, ", ".join(wrong)))
+    return folder
+
+
+def voice_folder() -> Path:
+    """Where this build takes them from. They are too big for the source tree."""
+    folder = os.environ.get("DP_VOICE_FILES", "")
+    if not folder or not Path(folder).is_dir():
+        raise SystemExit("Set DP_VOICE_FILES to a folder with %s.\n  They come from "
+                         "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0" % " and ".join(VOICE_FILES))
+    return check_voice(Path(folder))
+
+
+def voice_data_args() -> list:
+    r"""--add-data for the voice and its licence, at _internal\kokoro_models, where the app looks (deskpilot._voice_folders)."""
+    args = []
+    for f in [*(voice_folder() / name for name in VOICE_FILES), VOICE_LICENCE]:
+        args += ["--add-data", f"{f}{os.pathsep}kokoro_models"]
+    return args
+
+
 def next_data_args() -> list:
     r"""--add-data for the settings UI: exactly the three files the child loads.
 
@@ -317,7 +346,7 @@ def pyinstaller_build(version: str) -> None:
          *next_data_args(),
          *web_data_args(),
          # spell-check dictionary: en only, and only if the lib is installed
-         *spellchecker_data_args(),
+         *spellchecker_data_args(), *voice_data_args(),
          str(ENTRY)])
     verify_bundle()
 
@@ -334,10 +363,11 @@ def verify_bundle() -> None:
     internal = DIST / "_internal"
     if not internal.is_dir():
         raise SystemExit(f"PyInstaller produced no {internal} - build failed")
+    check_voice(internal / "kokoro_models")
     names = {p.name.lower() for p in internal.iterdir()}
     blob = " ".join(sorted(names)).lower()
     # Only things that MUST be inside the bundle. Note what is deliberately
-    # NOT here: nvidia\cublas (~735 MB) and the Whisper/Kokoro model weights
+    # NOT here: nvidia\cublas (~735 MB) and the Whisper model weights
     # are external extras the user copies next to the exe - demanding them
     # here would fail every build (it did).
     # webview + pythonnet are required as of v1.2.29: without them the Settings
@@ -594,6 +624,7 @@ def main() -> int:
 
     if not args.skip_pyinstaller:
         check_cpp_runtime()
+        voice_folder()                           # before the freeze, not after minutes of it
         pyinstaller_build(version)
     if not DIST.is_dir():
         raise SystemExit(f"{DIST} missing - run without --skip-pyinstaller first")
