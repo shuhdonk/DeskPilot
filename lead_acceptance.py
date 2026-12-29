@@ -177,7 +177,7 @@ def inspect(job,require_review):
               review.get('t'),review.get('round'),diff['lead_hashes']]
     return hashlib.sha256(encode(material).encode()).hexdigest()[:24]
 
-def report(job,require_review,sink=None):
+def report(job,require_review,sink=None,applied=False):
     if not getattr(job,'lead_design',None):
         return ''
     if job.state in ('failed', 'cancelled', 'retired'):
@@ -199,7 +199,7 @@ def report(job,require_review,sink=None):
              '\ntask_block_lines marks direct input matching those assignment lines (1-based, '
              'line endings normalized). Attribute unverified details to the worker.'
              if worker else '')+
-            '\nReview each criterion yourself. Use message_agent for corrections or provide acceptance with apply_agent_changes. '
+            ('\n' if applied else '\nReview each criterion yourself. Use message_agent for corrections or provide acceptance with apply_agent_changes. ')+
             'If requirements change, send the revised design in message_agent with the same scope. '
             'In the final report stick to observed results and recorded actions. Avoid blanket claims '
             'about unrelated activity or checks you cannot verify.')

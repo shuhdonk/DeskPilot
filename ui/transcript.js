@@ -288,7 +288,7 @@ function reviewTitle(line){
   return m?["Review \u00b7 Round "+m[1]+" \u00b7 "+m[2],!/^(no findings|\d+ finding(s|\(s\))?)$/.test(m[2])]:["Automated review",false];
 }
 function keepTitle(text){
-  return text.startsWith("[Keep going:")?["Keep going \u00b7 "+(/^Work on this step now: (.+)$/m.exec(text)?.[1]||"next step"),false]:null;
+  return text.startsWith("[Keep going:")?["Keep going \u00b7 "+(/^Work on this step now: (.+)$/m.exec(text)?.[1]||(text.startsWith("[Keep going: the time is over]")?"the time is over":"next step")),false]:null;
 }
 function foldReviews(open,focused){
   tr.querySelectorAll(".turn.user > .user_hdr[data-review-id]").forEach(h=>{

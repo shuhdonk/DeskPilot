@@ -1638,7 +1638,7 @@ import lead_acceptance as leadqa
 
 import command_schedule as schedule
 
-VERSION    = "1.13.1"
+VERSION    = "1.14.0"
 import chatgpt_plan as plan
 import claude_code
 import project_folder
@@ -1956,6 +1956,8 @@ SEARCH_SCHEMA_VERSION   = "2"
 ARCHIVE_PAGE_MSGS       = 20      # read_archive: messages returned per call (default)
 ARCHIVE_PAGE_MSGS_MAX   = 60      # read_archive: hard ceiling on one call
 ARCHIVE_MSG_CAP         = 4000    # read_archive: chars of one archived message
+ARCHIVE_RESULT_CAP      = 20000   # read_archive: chars of one old tool result per call
+ARCHIVE_LINE_CAP        = 2000    # and of one line of it
 
 # ── v1.1.54 Tier 3: the ledger ───────────────────────────────────────────────
 # An APPEND-ONLY store of things worth keeping, with a BOUNDED view.
@@ -3026,7 +3028,10 @@ TOOL_SCHEMAS: Dict[str, dict] = {
         "type": "function",
         "function": {
             "name": "read_archive",
-            "description": ("Read messages that an earlier CONTEXT COMPACTION folded out "
+            "description": ("Read an old tool result again, or messages of an earlier summary. "
+                            "A line '[tool result evicted from context]' names its result: read it with "
+                            "result=..., and search=... finds a text in it. That is cheaper than running "
+                            "the command again. Otherwise: read messages that an earlier CONTEXT COMPACTION folded out "
                             "of this chat. Compaction replaces old messages with a summary, "
                             "but the originals are kept in the chat's archive and are NOT "
                             "part of the live conversation - so anything they contain is "
@@ -3043,13 +3048,17 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                                 "description": ("Which chat. Omit for the CURRENT chat "
                                                 "(the usual case). Another chat's id comes "
                                                 "from search_chats.")},
+                    "result": {"type": "string",
+                               "description": "The name of an old tool result, as its line in the chat gives it."},
+                    "search": {"type": "string",
+                               "description": "Only with result: show the lines around this text."},
                     "compaction": {"type": "integer",
                                    "description": ("Which compaction event to read (1-based, "
                                                    "oldest). Omit to list every event with "
                                                    "its message count and date.")},
                     "offset": {"type": "integer",
-                               "description": ("Skip this many messages in that event "
-                                               "(0-based). Default 0.")},
+                               "description": ("Skip this many messages in that event, "
+                                               "or lines of a result. Default 0.")},
                     "limit": {"type": "integer",
                               "description": f"Max messages to return (1-{ARCHIVE_PAGE_MSGS_MAX}). Default {ARCHIVE_PAGE_MSGS}."}
                 },
@@ -3364,17 +3373,16 @@ TOOL_SCHEMAS: Dict[str, dict] = {
         "type": "function",
         "function": {
             "name": "todo_write",
-            "description": ("Replace the conversation's checklist with the list you send. Send "
-                            "EVERY item every time with its current done flag: this is a whole "
-                            "list, not a patch, so an item you leave out is deleted. Only with "
-                            "Keep going, send just what changes: the rest stays. Use it to "
-                            "mark a step done as you finish it and to add a step you discovered. "
+            "description": ("Update the conversation's checklist. Send only the items that change: "
+                            "what you leave out stays. Use it to mark a step done as you finish it "
+                            "and to add a step you discovered. drop=true removes an open step. "
+                            "Without items it shows you the list. "
                             "Keep it short - the panel shows it to the user while you work."),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "items": {"type": "array",
-                              "description": "The complete checklist, in order.",
+                              "description": "The items that change, in order. A step is known by its text.",
                               "items": {
                                   "type": "object",
                                   "properties": {
@@ -3386,12 +3394,12 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                                                      "description": "Only with Keep going: what you need from the user before "
                                                                     "this step can be done. It is set aside until then."},
                                       "drop": {"type": "boolean",
-                                               "description": "Only with Keep going: true removes this open step."}
+                                               "description": "True removes this open step."}
                                   },
                                   "required": ["text"]
                               }}
                 },
-                "required": ["items"]
+                "required": []
             }
         }
     },
@@ -5095,6 +5103,34 @@ def _evict_old_tool_results(messages: List[dict], keep: int) -> List[dict]:
     return _shorten_results(messages, ((n - keep) // TOOL_EVICTION_CHUNK) * TOOL_EVICTION_CHUNK)
 
 
+def _result_name(content):
+    """A tool result by its own content. The call id will not do: some servers number the calls of every reply from 0."""
+    return hashlib.sha1(content.encode("utf-8", "replace")).hexdigest()[:8]
+
+
+def _result_page(text, search="", offset=0):
+    """Numbered lines of a tool result: around each match of `search`, or from line `offset` on. As many as fit."""
+    lines, search = text.splitlines(), str(search or "").casefold()
+    hits = [i for i, line in enumerate(lines) if search in line.casefold()] if search else []
+    if search and not hits:
+        return "This text is nowhere in it."
+    wanted = sorted({n for i in hits for n in range(max(0, i - 2), min(len(lines), i + 4))}) if search else range(len(lines))
+    out, room, last = [], ARCHIVE_RESULT_CAP, -1
+    for n in wanted:
+        if n < offset:
+            continue
+        line = lines[n]
+        if len(line) > ARCHIVE_LINE_CAP:         # around the match, if there is one
+            at = max(0, line.casefold().find(search) - ARCHIVE_LINE_CAP // 2) if search else 0
+            line = "%s\u2026 [%d characters in this line]" % (line[at:at + ARCHIVE_LINE_CAP], len(line))
+        line = "%s%d: %s" % ("...\n" if search and out and n != last + 1 else "", n + 1, line)
+        if len(line) + 1 > room:
+            return "\n".join(out) + "\n\nThere is more: go on with offset=%d." % n
+        out.append(line)
+        room, last = room - len(line) - 1, n
+    return "\n".join(out) or "There is nothing behind line %d." % len(lines)
+
+
 def _shorten_results(messages, cut):
     """A copy in which the `cut` oldest tool results are one line each."""
     if cut <= 0:
@@ -5115,7 +5151,7 @@ def _shorten_results(messages, cut):
         # v1.2.167: about half the old size (~190 chars with a short name, was ~360), so results
         # from ~200 chars up are worth trimming, not only big ones (owner's 1.2.166 test).
         stub = (f"{TOOL_STUB_PREFIX}] {name} returned {len(c)} chars: {head}\u2026 "
-                f"[full text in chat history; re-run if needed]")
+                f'[full text: read_archive(result="{_result_name(c)}")]')
         # v1.2.169: and in BYTES - the wire is UTF-8 and the stub's "\u2026" is 3 bytes, so a stub
         # 1 char shorter could still be 1 byte longer (owner's 1.2.168 test, L=165-168).
         if len(stub) >= len(c) or \
@@ -11032,14 +11068,14 @@ _PLAN_HELP = {
     "list_skills": "List available procedures and scanned folders. Use load_skill for instructions.",
     "load_skill": "Load matching SKILL.md before work and follow it. Relative paths and optional file are within the skill directory.",
     "exit_plan_mode": "Request approval of write_plan. Acceptance exits plan mode. On refusal ask for revisions.",
-    "todo_write": "Replace the visible checklist. Include all items and their current done flags. Omitted items disappear.",
+    "todo_write": "Update the visible checklist. Send only the items that change: what you leave out stays. drop=true removes an open step. Without items it shows the list.",
     "memory_note": "Save one durable project fact to history/<topic>.md and index it in MEMORY.md. Set the project first or pass project. Report Pointer status exactly. Deduplicates. Exclude progress and test results. Use remember(global=true) for cross-project facts.",
     "firecrawl_scrape": "Get Markdown from JS-heavy pages via Firecrawl. Use fetch_url for simple pages and Reddit. Never send Reddit to Firecrawl.",
     "fetch_url": "Get cleaned web or PDF text. Private hosts blocked by default. Normal Reddit URLs return public feed content and up to about 100 comments without votes.",
     "run_javascript": "Run local Node in File Workspace (1800s). Use relative paths and console.log (48k chars, save larger output to file). No checkpoints for fs changes or deletions. Back up first.",
     "run_shell": "Unsandboxed with full user privileges, no path jail or Revert. " + _SHELL_GROUP_HELP + "Verify backup hash before modifying scripts. Fresh cmd.exe /c or /bin/sh -c in File Workspace by default. Chain cd and commands. Timeout 600s, max 3600s. Stop kills tree. Each stream capped at 48k chars. Prefer python_inline for Python checks. Windows: avoid initial quote or quoted newlines. Use a script file for complex commands, double % in batch.",
     "edit_local_file": "Prefer sequential atomic edits for existing text. Each old_text must match exactly once including whitespace in the current result. Verify script backup hash first. Preserve unrelated changes, match conventions and test.",
-    "read_archive": "Retrieve original messages lost from live context after compaction for exact code, errors or decisions. search_chats finds compaction events across chats.",
+    "read_archive": "Read an evicted tool result again with result=NAME (search=TEXT finds lines in it) instead of repeating the call. Or retrieve original messages lost from live context after compaction for exact code, errors or decisions. search_chats finds compaction events across chats.",
     "remember": "Append one self-contained durable fact to the permanent ledger. Survives deletion, never auto-injected. Avoid duplicate project memory, inventories, progress or test logs. Use memory_note for facts needed next session.",
     "set_project": "Select at start and on project changes or corrections. Existing: name only. New: choose a name plus description and optional entry_point. Creates projects/<slug>, memory and index automatically. Never edit index manually. Resolve near matches by exact existing name or force_new for a distinct project. rename_from updates folder, index and linked chats.",
     "ask_expert": "Request advisory second opinion, max 5 per turn. Only sees supplied question, context and named workspace files. Include precise problem and environment. Verify advice.",
@@ -11125,8 +11161,9 @@ _PLAN_PARAM_HELP = {
     "search_chats": {"query": None, "limit": "1-50, default 12.", "full": "Include full matches, default false."},
     "read_archive": {
         "chat_id": "Default current. Use search_chats for others.",
+        "result": "Name from the evicted line.", "search": "With result: lines around this text.",
         "compaction": "1-based, oldest first. Omit to list events, counts and dates.",
-        "offset": "Messages to skip, default 0.", "limit": "1-60, default 20.",
+        "offset": "Messages (or lines of a result) to skip, default 0.", "limit": "1-60, default 20.",
     },
     "remember": {
         "text": "Max 4000 chars.", "tags": "Up to 8 labels.",
@@ -13871,6 +13908,25 @@ def _mr_waits(n: int, more: str = "") -> str:
     return "%d changed file%s not reviewed yet: that happens with the next changes in this chat%s." % (n, " is" if n == 1 else "s are", more)
 
 
+def _keep_goal(chat: dict) -> str:
+    """What the user has asked for in this chat, the oldest first, also from before a summary: all of it, or the first message and
+    the latest ones. A chat that goes on from another one begins with the notes on that."""
+    said = []
+    for m in itertools.chain(*((x.get("messages") or []) for x in (*(chat.get("compaction_archive") or []), chat) if isinstance(x, dict))):
+        if isinstance(m, dict) and m.get("role") == "user" and not m.get("teamauto"):
+            text = _mr_words(m).strip()
+            if text and not text.startswith(COMPACTION_MARKER) and not model_call.own_note(text) and text[:6000] not in said:
+                said.append(text[:6000])
+    first, room, last = said[:1], 6000, []
+    for text in reversed(said[1:]):
+        room -= len(text)
+        if room < 0:
+            last.append("[%d messages in between are left out]" % (len(said) - 1 - len(last)))
+            break
+        last.append(text)
+    return "\n\n".join("- " + x for x in [*first, *reversed(last)]) or "(not found)"
+
+
 def _mr_words(message: dict) -> str:
     """What a message says. One with a picture or a file is a list of parts."""
     c = message.get("content")
@@ -13879,16 +13935,17 @@ def _mr_words(message: dict) -> str:
 
 def _mr_kept(cid: str, root: Any, busy: Any = (), waiting: Any = ()) -> List[Tuple[Path, dict]]:
     """What nobody has reviewed yet in this chat and this project, the newest first: [(the folder it is frozen in, its
-    `changes`, what the user `asked` for in each of its turns and a `note` on what could not be tracked)]. That is what the
+    `changes`, what the user `asked` for in each of its turns, a `note` on what could not be tracked, and the folders that
+    it `covers`: its own and those it was joined from)]. That is what the
     user's Stop or the end of DeskPilot left, and the reviews `waiting` for the one that runs. A review in one of the `busy`
     folders runs or waits right now."""
-    out = [(int(r["ended"] * 1e9), Path(r["dir"]), dict(changes=r["changes"] + r["left_out"], asked=r["asked"], note=r["note"]))
+    out = [(int(r["ended"] * 1e9), Path(r["dir"]), dict(changes=r["changes"] + r["left_out"], asked=r["asked"], note=r["note"], covers=[r["dir"], *r["covers"]]))
            for r in waiting]
     for f in (main_review_storage() / MAIN_REVIEW_DIR).glob("%s-*/%s" % (_checkpoint_component(cid)[:24], MAIN_REVIEW_KEPT)):
         try:
             kept, at = json.loads(f.read_text("utf-8")), f.stat().st_mtime_ns
             if (kept["cid"], kept["root"]) == (cid, str(root)) and f.parent not in busy:
-                out.append((kept.get("at") or at, f.parent, dict(dict(asked=[""], note=""), **kept)))    # 1.3.0 kept only the changes
+                out.append((kept.get("at") or at, f.parent, dict(dict(asked=[""], note="", covers=[str(f.parent)]), **kept)))    # 1.3.0 kept only the changes
         except (OSError, ValueError, KeyError):
             continue
     return [x[1:] for x in sorted(out, key=lambda x: x[0], reverse=True)]
@@ -15877,33 +15934,53 @@ def _mr_observations(name, result, args=None):
         return []
     if name != "run_shell":
         return []
-    # Keep trailing summaries, including those from a grouped command. Text
-    # printed by a child process is an observation, never an exit status.
     tail = result[-24000:].replace("\r", "")
     if len(result) > 24000:
         tail = tail.partition("\n")[2]
-    events = []
-    for match in re.finditer(
-            r"(?m)^Ran ([0-9]{1,7}) tests? in ([0-9]{1,6}(?:\.[0-9]{1,6})?)s\n\n"
-            r"(OK|FAILED)(?= |$)(?: \(skipped=([0-9]{1,7})\b)?|"
-            r"(?<![\w.,-])([0-9]{1,8}) (report rows?|rows?|items?|results?|alternatives?)"
-            r"(?: in |: +)([0-9]{1,6}(?:\.[0-9]{1,6})?) (ms|seconds?)(?=$| +[\[{])", tail):
-        n, seconds, status, skipped, rows, unit, elapsed, scale = match.groups()
-        if n:
-            events.append(f"unittest text {n} in {seconds}s {status}" +
-                          (" skipped " + skipped if skipped else ""))
-        else:
-            events.append(f"timing text {rows} {unit} in {elapsed} {scale}")
-    if failed or _tool_nonzero_exit(result):
-        events.append("shell failure marker")
+    events = ["timing text " + " ".join((rows, unit, "in", elapsed, scale)) for rows, unit, elapsed, scale in re.findall(
+        r"(?m)(?<![\w.,-])([0-9]{1,8}) (report rows?|rows?|items?|results?|alternatives?)"
+        r"(?: in |: +)([0-9]{1,6}(?:\.[0-9]{1,6})?) (ms|seconds?)(?=$| +[\[{])", tail)]
+    command = str((args or {}).get("command") or "")
+    if (args or {}).get("python_inline"):
+        command = command.partition("\n")[0]
+    check = "shell failure marker" if failed else reviewer.check_event(command, tail, DeskpilotApp._tool_exit_code(name, result))
+    if check:
+        events.append(check)
     if len(events) > 4:
         return ["earlier shell summaries omitted"] + events[-4:]
     return events
 
 
+_EDITED_SINCE = "files edited after the checks above"
+
+
+def _mr_job_events(jobs, cid, edited):
+    """What the background commands of this chat came to, each one told once. `edited`: when this turn last wrote a file."""
+    out = []
+    for job in jobs:
+        if job.chat_id != cid or getattr(job, "reviewed", True):
+            continue
+        ended = job.finished is not None
+        event = reviewer.check_event(job.command, job.text("out") + "\n" + job.text("err"), job.rc if ended and not job.killed else None)
+        if ended:
+            job.reviewed = True
+        elif not event or event.startswith("another command"):
+            continue                             # a server, for example
+        else:
+            event = event.partition(": ")[0] + ": still running"
+        if event:
+            out.append("background command, " + event + (". Files were edited after it had started" if edited > job.started else ""))
+    return out[-6:]
+
+
 def _mr_record_activity(turn, cid, name, result, args=None):
     if not turn or turn.get("cid") != cid:
         return
+    if (name in ("write_local_file", "edit_local_file") and str(result).startswith("OK")
+            or name == "apply_agent_changes" and str(result).startswith("Applied ") and not str(result).startswith("Applied NOTHING")):
+        turn["edited"], rows = time.time(), turn.get("observations")
+        if rows and rows[-1][0] != _EDITED_SINCE:
+            rows.append([_EDITED_SINCE, 1])
     for event in _mr_observations(name, result, args):
         rows = turn.setdefault("observations", [])
         if rows and rows[-1][0] == event:
@@ -16034,7 +16111,7 @@ class _BgJob:
     __slots__ = ("id", "chat_id", "command", "proc", "started", "finished", "rc",
                  "killed", "out", "err", "out_seen", "err_seen", "dropped",
                  "script_path", "threads", "lock", "job_handle", "watch", "parked", "notice",
-                 "deadline", "timed_out", "finish_lock")
+                 "deadline", "timed_out", "finish_lock", "reviewed")
 
     def __init__(self, jid, chat_id, command, proc, script_path):
         self.id = jid
@@ -16064,6 +16141,7 @@ class _BgJob:
         self.timed_out = False
         self.finish_lock = threading.Lock()
         self.notice = ""  # Only lead tool launches opt in. Project buttons and terminals stay quiet.
+        self.reviewed = False  # the chat's reviewers were told how it ended
 
     def _feed(self, b, is_out):
         with self.lock:
@@ -18204,7 +18282,7 @@ def _team_display_parts(note):
     boundary = r"\n\n(?=" + re.escape(_AUTO_REVIEW) + r"\n|\[Workflow update, reference material\] )"
     for part in re.split(boundary, note):
         rest = part
-        if keep.task(part):
+        if keep.own(part):
             own, rest = keep.split(part)
             yield own, "Keep going"
         if rest:
@@ -19432,6 +19510,7 @@ def _deterministic_handoff(chat: dict, max_chars: int = HANDOFF_FALLBACK_MAX_CHA
 # (The EVENT count lives in chat["compaction_archive"] - never in marker counts: a
 # re-compaction folds the previous summary, and its marker, into the new one.)
 COMPACTION_MARKER = "[COMPACTED"
+RECORDS = "[DeskPilot's own records from the moment of this summary. They are exact, so they count more than the summary above.]"
 
 SESSION_HANDOFF_MARKER = "[Session Handoff]"   # intro a handoff seeds into a continued session
 
@@ -19483,7 +19562,7 @@ def _bounded_compaction_text(fresh, prior, window):
                  int((window or 0) * 4 * CARRY_FRACTION_OF_WINDOW)))
     parts = [fresh] if fresh else []
     for m in reversed(prior):
-        text = str(m.get("content") or "").strip()
+        text = str(m.get("content") or "").partition(RECORDS)[0].strip()       # they were true then
         if text:
             parts.append(text)
     text = "\n\n".join(parts)
@@ -21924,6 +22003,27 @@ class DeskpilotApp(_OwnModel, turns.Works):
             return 0
 
     # ── Context compaction (C2/C3): in-place summarization ───────────────────────
+    def _compact_records(self, cid) -> str:
+        """ANY THREAD. What DeskPilot knows for certain about the work in this chat, to stand behind a summary. Never raises."""
+        try:
+            chat = self.chats["chats"].get(cid) or {}
+            lines = keep.records(keep.of(chat), todos_of(chat), time.time())
+            st = self._mr_state()
+            with st["lock"]:
+                turns = [t for t in st["turns"].values() if t["cid"] == cid]
+                checks = [e for t in turns for e, _ in t.get("observations") or ()]
+                wrote = sorted({Path(p).name for t in turns for p in t.get("wrote") or ()})
+                reviewing = bool(st.get("running", {}).get(cid) or st.get("queue", {}).get(cid))
+            lines += ["Files written in this turn: " + keep.names(wrote)] if wrote else []
+            lines += ["Checks in this turn, the last ones: " + " | ".join(checks[-6:])] if checks else []
+            lines += ["A review of the last changes is running. Its findings come by themselves."] if reviewing else []
+            jobs = [j for j in list(getattr(self, "_bg_jobs", {}).values()) if j.chat_id == cid and j.notice][-6:]
+            lines += ["Background commands: " + " ".join("%s is still running." % j.id if j.finished is None else self._bg_outcome(j) for j in jobs)] if jobs else []
+            return "\n\n%s\n%s" % (RECORDS, "\n".join("- " + x for x in lines)) if lines else ""
+        except Exception:                                       # noqa: BLE001
+            traceback.print_exc()
+            return ""
+
     def _maybe_compact_context(self, chat_id: str, used: int, total: int,
                                messages: Optional[List[dict]] = None, force: bool = False,
                                why: Optional[dict] = None) -> bool:
@@ -22058,7 +22158,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         marker += (f" (the {len(old_msgs)} original messages are kept in this chat's "
                    f"archive - retrieve them with read_archive(compaction="
                    f"{compaction_number}))")
-        summary_msg = {"role": "user", "content": marker + "\n" + summary_text}
+        summary_msg = {"role": "user", "content": marker + "\n" + summary_text + self._compact_records(chat_id)}
         # Archive is a LIST (one entry per compaction event - unlimited since v1.1.33):
         # the user can re-open every original message from in-app (C4), so an earlier
         # compaction's originals must survive a later one - a single dict would be clobbered.
@@ -24189,7 +24289,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
     # ════════════════════════════════════════════════════════════════════
 
     def _render_team_update(self, content, ts):
-        if isinstance(content, str) and (_AUTO_REVIEW in content or keep.task(content)) and hasattr(self.chat_text, "runs"):
+        if isinstance(content, str) and (_AUTO_REVIEW in content or keep.own(content)) and hasattr(self.chat_text, "runs"):
             for part, folded in _team_display_parts(content):
                 self.render_user_message(part, ts, folded=folded, automated=True)
         else:
@@ -26925,7 +27025,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         turn_deadline = (time.monotonic() + turn_limit) if turn_limit else None
 
         # The message that this turn answers: DeskPilot's own, or one of the user's?
-        _by_itself = next((bool(m.get("teamauto")) for m in reversed(messages) if m.get("role") == "user"), False)
+        _by_itself = next((bool(m.get("teamauto")) and keep.starts(m.get("content")) for m in reversed(messages) if m.get("role") == "user"), False)
 
         def closing(why="", failed=False):
             """The line under the last message: what DeskPilot counted, what is still open and why the reply ended early.
@@ -29264,23 +29364,15 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 "todo_write as you finish it." % len(steps))
 
     def _tool_todo_write(self, items: Any = None) -> str:
-        """Replace the checklist.
+        """Update the checklist. The model sends what changes, and keep.merge puts it into the list: nothing vanishes from it
+        by omission. A step is known by its words, so there is no id to keep in sync across turns.
 
-        Whole-list semantics, like Quecto's todo_write: the model re-sends every
-        item each time, so a stale item cannot survive by omission and there is
-        no per-item id to keep in sync across turns. Ids are the thing that makes
-        incremental todo tools buggy in practice.
-
-        With Keep going the checklist decides how the work goes on, so nothing may vanish from it by omission: there
-        the model sends what changes, and keep.merge puts it into the list. That holds for the whole turn, also when the
-        user turns Keep going off meanwhile.
+        Outside Keep going, new steps after a finished list are the next task in this chat and begin a new list. The
+        report of Keep going needs what is done. That holds for the whole turn, also when the user turns it off meanwhile.
         """
-        run = self._keep_run(getattr(self, "_run_chat_id", None) or self.current_chat_id)
-        going = self._keeps or bool(run) and run["state"] != "ended"
-        if going and items is None:
-            items = []
-        if not isinstance(items, list) or not items and not going:
-            return 'ERROR: `items` must be a non-empty list of {"text": ..., "done": true/false}.'
+        items = [] if items is None else items
+        if not isinstance(items, list):
+            return 'ERROR: `items` must be a list of {"text": ..., "done": true/false}.'
         out = []
         for it in items:
             if not isinstance(it, dict):
@@ -29292,15 +29384,17 @@ class DeskpilotApp(_OwnModel, turns.Works):
         if items and not out:
             return "ERROR: no item had usable text."
         kept: List[str] = []
-        cut = [r["text"] for r in out[PLAN_TODOS_MAX:]]
+        cut: List[str] = []
         shown: List[str] = []
 
         def go(chat):
-            run, rows = keep.of(chat), out[:PLAN_TODOS_MAX]
-            if going:
-                run = run or keep.new((), 0, 0)
-                rows, kept[:], cut[:] = keep.merge(run, out, todos_of(chat), PLAN_TODOS_MAX)
-                shown[:] = ["[%s] %s" % (dict(aside="needs the user").get(state, state), s) for s, state in keep.state_of(run, rows)]
+            run, before = keep.of(chat), todos_of(chat)
+            going = self._keeps or bool(run) and run["state"] != "ended"
+            if not going and out and all(t["done"] for t in before) and not {keep.key(t["text"]) for t in before} & {keep.key(r["text"]) for r in out}:
+                before = []
+            run = run or keep.new((), 0, 0)
+            rows, kept[:], cut[:] = keep.merge(run, out, before, PLAN_TODOS_MAX)
+            shown[:] = ["[%s] %s" % (dict(aside="needs the user").get(state, state), s) for s, state in keep.state_of(run, rows)]
             out[:] = chat["todos"] = [dict(text=r["text"], done=r["done"]) for r in rows]
         asked = bool(items)
         if not self._chat_mutate(go):
@@ -29309,7 +29403,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         if not asked:
             return "The checklist, %d/%d done:\n%s" % (done, len(out), "\n".join(shown) or "(empty)")
         return "Checklist saved: %d/%d done." % (done, len(out)) + (
-            " Still on it, because you did not send them: %s. Send drop=true for a step that is not needed any more." % keep.names(kept)
+            " Also still open: %s." % keep.names(kept)
             if kept else "") + (" The list holds %d steps, so there was no room for %d: %s." % (PLAN_TODOS_MAX, len(cut), keep.names(cut)) if cut else "")
 
     # ── Batch 8 (A3): the subagent ───────────────────────────────────────────
@@ -30916,7 +31010,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
             chosen = consultant_apply(settings, rv, request)
             if chosen:
                 report("Consultant: " + chosen)
-        sent, role = {}, "Main review" if kind == "main" else "Agent review"
+        sent, role = {}, "Main review" if kind in ("main", "goal") else "Agent review"
 
         def meter(request, usage):
             self._meter(role, rv["url"], rv["model"], usage, cid=chat, project=project,
@@ -31390,11 +31484,6 @@ class DeskpilotApp(_OwnModel, turns.Works):
             text += ("\n\n# Changes\n\nCould not work out what changed: %s" % diff["error"])
         elif changed or added or deleted:
             parts = ["\n\n# Changes (as the child made them in its own copy)"]
-            parts.append("\nThe child cannot write the real files. Apply what you want with "
-                         "apply_agent_changes(id=\"%s\") - all of it, or name `files` - which "
-                         "REFUSES any file that changed in the real tree since the child's copy "
-                         "was taken; or apply by hand with edit_local_file. Ignore the rest."
-                         % job.id)
             # H3: the files themselves, not only a summary - where each one is in the agent's
             # folder, so the lead can read, take or reject them file by file.
             _wsr = str(res.get("workspace") or job.ws_path or "")
@@ -32194,10 +32283,10 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 mine.append(c)
         return mine, _MR_BESIDE if shared and mine else ""
 
-    def _mr_root(self) -> Optional[Path]:
+    def _mr_root(self, project: Optional[str] = None) -> Optional[Path]:
         """The folder whose changes are tracked: the chat's project folder (DeskPilot's own source
         folder for DeskPilot work), else the File Workspace, else none."""
-        proj = str(getattr(self, "_run_project", "") or "")
+        proj = str((getattr(self, "_run_project", "") if project is None else project) or "")
         try:
             if proj:
                 d = project_dir(proj)
@@ -32407,6 +32496,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                     kept, waiting = [], []       # what was stopped waits for the turn after this one
             asked = [x for _, old in reversed(kept) for x in old["asked"]] + [t.get("request") or ""]     # by turn, the oldest first
             note = "; ".join(dict.fromkeys(x for x in (*(old["note"] for _, old in reversed(kept)), note) if x))
+            covers = [x for _, old in kept for x in old["covers"]]
             skip = "Reviews off" if self._reviews_off(cid) else ""
             if (not skip and automatic and not (t.get("before_build") or t.get("release") or t.get("applies"))
                     and "apply_agent_changes" not in (t.get("tools") or ())):
@@ -32471,10 +32561,15 @@ class DeskpilotApp(_OwnModel, turns.Works):
                    "rounds": cfg["rounds"] if number == done + 1 else 0, "t": t["t"], "begun": t["t"], "ended": ended,
                    "project": t.get("project") or "", "selection": t.get("selection", ""),
                    "mirror": m, "capped": capped, "skip": skip, "before_build": t.get("before_build", False),
-                   "asked": asked, "chain": list(series["chain"]),
+                   "asked": asked, "covers": covers, "chain": list(series["chain"]),
                    "kept_in": str(dest) if skip in LEFT_WHY else ""}
-            if t.get("observations"):
-                rec["observations"] = tuple((event, count) for event, count in t["observations"])
+            with st["lock"]:                     # also by a turn whose changes wait
+                last = st.setdefault("edited", {})
+                last[cid] = edited = t.get("edited") or last.get(cid, 0)
+            jobs = [] if skip or capped or not automatic else _mr_job_events(       # else the next review is told
+                list(getattr(self, "_bg_jobs", {}).values()), cid, edited)
+            if t.get("observations") or jobs:
+                rec["observations"] = tuple((event, count) for event, count in [*t.get("observations", ()), *((x, 1) for x in jobs)])
                 rec["older_observations"] = bool(t.get("older_observations"))
             if t.get("applies"):
                 observations = {}
@@ -32499,7 +32594,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
                              'disabled review' if skip else 'round limit' if capped else 'no reviewable changes')
             if skip in LEFT_WHY or automatic and not (skip or capped or _mr_by_itself(rec)):
                 # Until a review of them is done. The review itself may never start: DeskPilot can be closed or crash.
-                self._mr_keep(dest, dict(cid=cid, root=str(root), changes=automatic + left_out, asked=asked, note=note, at=int(ended * 1e9)))
+                self._mr_keep(dest, dict(cid=cid, root=str(root), changes=automatic + left_out, asked=asked, note=note, at=int(ended * 1e9),
+                                         covers=[str(dest), *covers]))
                 if cid not in self.chats["chats"]:       # it was deleted meanwhile
                     _review_notes_delete(cid)
             waiting = []
@@ -32699,6 +32795,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                     while len(latest) > MAIN_REVIEW_KEEP:
                         latest.pop(next(iter(latest)))
                 if not rec["changes"]:
+                    self._keep_tell(rec["cid"], keep.covered, rec.get("covers") or ())
                     if rec.get("before_build"):
                         self._mr_note(rec["cid"], "Pre-build review skipped: only generated copies changed, or the changes were taken back.")
                     return
@@ -32707,14 +32804,14 @@ class DeskpilotApp(_OwnModel, turns.Works):
                         self._mr_note(rec["cid"], "Quick job: no review was started for %d changed file(s). Use Agents > "
                                                   "Review last changes if you want one." % len(rec["changes"]))
                     elif rec["skip"] in LEFT_WHY:
-                        self._keep_tell(rec["cid"], keep.reviewed, "the last changes were not reviewed", 0)
+                        self._keep_tell(rec["cid"], keep.waits, rec["dir"])
                         self._mr_note(rec["cid"], ("The review had small points only, so the fixes start no new round. "
                                                    if rec["skip"] == "small points" else "") +
                                       _mr_waits(len(rec["changes"]), ", or now with Agents > Review last changes"))
                     self._mr_mark_unreviewed(rec, msgs)
                     return
                 if rec.get("capped"):
-                    self._keep_tell(rec["cid"], keep.reviewed, "the last changes were not reviewed", 0)
+                    self._keep_tell(rec["cid"], keep.reviewed, keep.UNREVIEWED, 0)
                     self._mr_note(rec["cid"], "%d changed file(s) were not reviewed because the automatic round limit was reached. Use Agents > Review last changes." % len(rec["changes"]))
                     self._mr_mark_unreviewed(rec, msgs)
                     return
@@ -32917,7 +33014,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 lst = st.setdefault("shown", {}).setdefault(cid, [])
                 d = next((x for x in lst if x.get("tok") == rec.get("tok")), None)
                 if d is None:
-                    d = {"tok": rec.get("tok"), "round": int(rec.get("round") or 1), "rounds": rec.get("rounds"),
+                    d = {"tok": rec.get("tok"), "kind": rec.get("kind"), "round": int(rec.get("round") or 1), "rounds": rec.get("rounds"),
                          "n": len(rec.get("changes") or []), "dir": str(rec.get("dir") or ""),
                          "t0": 0.0, "t_end": 0.0, "why": "",
                          "revs": [{k: r[k] for k in ("name", "where", "model")} for r in rec.get("revs") or []]}
@@ -33029,7 +33126,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                     except OSError:
                         pass
                 rnd = m.group(1)
-                found.append({"tok": "disk-" + d.name, "round": int(rnd) if rnd.isdigit() else 1,
+                found.append({"tok": "disk-" + d.name, "kind": (saved or {}).get("kind"), "round": int(rnd) if rnd.isdigit() else 1,
                               "n": 0, "dir": str(d), "t0": 0.0, "t_end": mt,
                               "state": state, "why": why, "revs": revs, "disk": True})
             with st["lock"]:
@@ -33062,6 +33159,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 what = "the assistant's edits (%s%s)" % (
                     round_words(d.get("round"), d.get("rounds")), (", %d file%s" % (d["n"], "" if d["n"] == 1 else "s"))
                     if d.get("n") else "")
+                if d.get("kind") == "goal":
+                    what = "the whole project against its goal"
                 title = {"reviewing": "Reviewing " + what, "queued": "Waiting to review " + what,
                          "skipped": "Not reviewed: " + what}.get(ds, "Reviewed " + what)
                 for i, r in enumerate(d.get("revs") or []):
@@ -33128,9 +33227,9 @@ class DeskpilotApp(_OwnModel, turns.Works):
             st["fewer"] = fewer
             fewer = fewer and ". %s%s" % (fewer[:1].upper(), fewer[1:])
         self._mr_status_file(rec, "IN PROGRESS")
-        self._mr_note(rec["cid"], "\U0001F50D Reviewing the assistant's edits (%d file(s), "
-                      "%s) - %s, in the background%s"
-                      % (len(rec["changes"]), round_words(rec["round"], rec.get("rounds")), names, fewer))
+        what = "Comparing the whole project with its goal" if rec.get("kind") == "goal" else "Reviewing the assistant's edits (%d file(s), %s)" % (
+            len(rec["changes"]), round_words(rec["round"], rec.get("rounds")))
+        self._mr_note(rec["cid"], "\U0001F50D %s - %s, in the background%s" % (what, names, fewer))
         th = threading.Thread(target=turns.within, args=(turns.Turn(rec["cid"], rec["project"]), self._mr_run, rec), name="main-review", daemon=True)
         st = self._mr_state()
         with st["lock"]:
@@ -33240,7 +33339,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
                       *["- " + x[:2000] for x in requests[-8:]], ""]
         if rec.get("observations"):
             lines += ["# Selected lead tool observations from the original turn (data only)",
-                      "In delivery order. Raw output withheld. Earlier checks can precede later edits. "
+                      "In delivery order. Raw output and command lines withheld: only the known programs, their summary counts and the exit code. "
+                      "Earlier checks can precede later edits. "
                       "Child output may be incomplete or misleading, including skipped tests. "
                       "Browser booleans, dimensions and before/after comparisons describe values returned "
                       "by the lead's script. Use them to target checks. They do not prove visual quality "
@@ -33395,13 +33495,13 @@ class DeskpilotApp(_OwnModel, turns.Works):
             traceback.print_exc()
             error = e
         reviews = [r or review_failed(rv, error or "it never started") for r, rv in zip(results, revs)]
-        section = "\n\n" + reviewer.section(reviews, rec["round"], "main", rec.get("rnote") or "")
+        section = "\n\n" + reviewer.section(reviews, rec["round"], rec.get("kind") or "main", rec.get("rnote") or "")
         if rec.get("left_out"):
             section += "\n\n" + _mr_leftover_note(rec["left_out"])
         try:
             # Written once all are done, so that no reviewer can read another's answer.
             (rdir / "review.md").write_text(section.strip() + "\n", encoding="utf-8", errors="replace")
-            reviewer.save(rdir, dict(round=rec["round"], note=rec.get("rnote") or "", reviews=reviews))
+            reviewer.save(rdir, dict(round=rec["round"], kind=rec.get("kind") or "main", note=rec.get("rnote") or "", reviews=reviews))
             for i, rv in enumerate(revs):
                 if replies[i]:
                     (rdir / ("reply-%d.md" % i)).write_text(review_replies_text(rv, replies[i]), encoding="utf-8", errors="replace")
@@ -33553,7 +33653,10 @@ class DeskpilotApp(_OwnModel, turns.Works):
 
     def _mr_run_body(self, rec: dict, results: list, replies: list) -> None:
         """Prepare what the reviewers are given and run them side by side. Fills in `results` and `replies`."""
-        rdir, revs, changes = Path(rec["dir"]), rec.get("revs") or [], rec["changes"]
+        rdir, revs, changes, kind = Path(rec["dir"]), rec.get("revs") or [], rec["changes"], rec.get("kind") or "main"
+        if kind == "goal":                       # for the private copy: the project as it is now
+            mirror = main_review_mirror(rec["root"])
+            rec["mirror"], rec["ended"] = None if mirror.sync("") else mirror, time.time()
         # Preserve canonical ordering on disk. Each reviewer selects its
         # own excerpt from the same frozen sections, without re-reading.
         # Ordinary small changes can share a full numbered comparison without another read.
@@ -33569,7 +33672,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         except OSError:
             pass
         sections = _mr_evidence(_mr_archive_context(rdir, sections))
-        prompt = self._mr_prompt(rec, "")
+        prompt = rec["prompt"] if kind == "goal" else self._mr_prompt(rec, "")
         source = leadqa.final_source(rdir, changes, rec.get("apply_receipts"))
         text = [c for c in sorted(changes, key=_mr_priority) if not c.get("binary")]
         inline = {k: [("after/" + c["rel"], "", "") for c in text if c["status"] == k] for k in ("changed", "added")}
@@ -33580,7 +33683,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                        "the fact itself. Shell timeout defaults to 30s for this review "
                        "unless you specify a timeout.")
 
-        about = round_words(rec.get("round"), rec.get("rounds"))
+        about = "finish check" if kind == "goal" else round_words(rec.get("round"), rec.get("rounds"))
         other = self._mr_other_folder(rec)
 
         def one(i, rv):
@@ -33608,7 +33711,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                     if other and scratch and (Path(scratch) / "_outside").is_dir():
                         words += ("\n\nMost of the changes outside the project are in %s. Your private copy for commands has that whole folder too, "
                                   "as _outside/%s, with the changed text files in it. Go there first to run its tests." % (other.root, other.root.name))
-                    out = self._review(rv, "main", words, str(rdir), inline, scratch, chat=rec["cid"], project=rec.get("project") or "",
+                    out = self._review(rv, kind, words, str(rdir), inline, scratch, chat=rec["cid"], project=rec.get("project") or "",
                                        root=rec.get("root") or "", prefix=rec.get("apply_prefix") or "", source=source, numbered=numbered,
                                        sections=sections, about=about, outside=str(other.root) if other else "")
             except Exception as exc:                            # noqa: BLE001
@@ -33673,15 +33776,21 @@ class DeskpilotApp(_OwnModel, turns.Works):
         for i, review in enumerate(reviews):         # one that never started has no card yet
             self._mr_disp_rev(rec, i, review)
         self._mr_disp(rec, "error" if nobody else "done", why=rec["said"] if nobody else "")
+        if rec.get("kind") == "goal":
+            return self._keep_checked(rec)
         if not _mr_by_itself(rec):
             self._mr_unkeep(rec["dir"])
         elif rec.get("kept_in") and not nobody:      # a stopped turn's changes, reviewed by hand: they wait for no other review
             self._mr_unkeep(rec["kept_in"])
         self._mr_mark_reviewed(rec)
-        if not rec.get("manual"):
-            self._keep_tell(rec["cid"], keep.reviewed, "no review" if nobody else "" if all(map(reviewer.settled, reviews)) else
-                            "the last review: " + rec["said"], int(not nobody),
-                            [(r["name"], r["findings"]) for r in reviews], max((r["dur"] for r in reviews), default=0))
+        left = "" if all(map(reviewer.settled, reviews)) else "the last review: " + rec["said"]
+        if rec.get("manual"):
+            if not nobody:
+                self._keep_tell(rec["cid"], keep.covered, [*rec.get("covers", ()), rec.get("kept_in")], left)
+        else:
+            self._keep_tell(rec["cid"], keep.reviewed, "no review" if nobody else left, int(not nobody),
+                            [(r["name"], r["findings"]) for r in reviews], max((r["dur"] for r in reviews), default=0),
+                            () if nobody else rec.get("covers") or ())
         try:
             cfg = main_review_settings(self.settings)
             head = "\U0001F50D Review of the assistant's edits (%s): %s" % (round_words(rec["round"], rec.get("rounds")), rec["said"])
@@ -33755,7 +33864,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 # What the next turn answers. If these are small points only, its fixes need no review of their own.
                 st.setdefault("small", {})[str(chat_id or "")] = {c["rel"] for r in recs for c in r["changes"]} if recs and all(
                     reviewer.small_points(r["reviews"]) and not r.get("before_build") for r in recs) else set()
-                given = [dict(round=r["round"], reviews=r["reviews"]) for r in recs if any(map(reviewer.news, r["reviews"]))]
+                given = [dict(round=r["round"], reviews=r["reviews"]) for r in recs
+                         if r.get("kind") != "goal" and any(map(reviewer.news, r["reviews"]))]      # that is no round of a review
                 chain = review_series.given(self._mr_series(st, str(chat_id or "")), given)
                 again = sum(reviewer.serious(x["reviews"]) for x in chain) > 2
                 turn = st["turns"].get(threading.get_ident())
@@ -33783,6 +33893,11 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 want = (rec.get("after_sha") or {}).get(c["rel"], "")
                 if want and _file_sha(live) != want:
                     moved.append(c["rel"])
+            if rec.get("kind") == "goal":
+                out.append("%s\nBefore Keep going ends, a reviewer has compared the whole project with its goal: %s. Full review: %s\n\n%s" % (
+                    _AUTO_REVIEW, rec.get("said") or "", Path(rec["dir"]) / "review.md",
+                    reviewer.section(rec["reviews"], rec["round"], "goal", rec.get("rnote") or "", room=MAIN_REVIEW_DELIVER_MAX)))
+                continue
             sec = "\n\n" + reviewer.section(rec["reviews"], rec["round"], "main", rec.get("rnote") or "", room=MAIN_REVIEW_DELIVER_MAX,
                                             again=again and reviewer.serious(rec["reviews"]))
             if rec.get("left_out"):
@@ -34068,6 +34183,13 @@ class DeskpilotApp(_OwnModel, turns.Works):
             if move == "news":
                 if self._agent_autowake_start(cid):
                     keep.woken(run)
+            elif move == "check":
+                keep.checking(run, todos)
+                self._keep_check(cid)
+            elif move == "close":
+                keep.closing(run)
+                self._turn_by_itself(cid, "\n\n".join(filter(None, [keep.closing_message(), self._agent_inbox_take(cid)])),
+                                     "Keep going: the time is over")
             elif move == "start":
                 broke = run["owed"]
                 keep.started(run, todos, about)
@@ -34078,7 +34200,10 @@ class DeskpilotApp(_OwnModel, turns.Works):
             elif move in ("pause", "end"):
                 self._keep_pause(cid, about)
                 if move == "end":
-                    words = keep.report(run, todos)
+                    jobs = self._bg_registry()
+                    with self._bg_lock:
+                        running = [j.id for j in jobs.values() if j.chat_id == cid and getattr(j, "notice", "") in ("resume", "notify")]
+                    words = keep.report(run, todos, running)
                     self._own_message(cid, words)
                     self._productivity.notify("Reply", cid, words.splitlines()[1])
                     self._notify_chime()
@@ -34087,6 +34212,42 @@ class DeskpilotApp(_OwnModel, turns.Works):
             if waits.get(cid) != now:
                 waits[cid] = now
                 self._chrome_dirty = True
+
+    def _keep_check(self, cid) -> None:
+        """MAIN THREAD. One reviewer compares the whole project with its goal, before Keep going counts it as finished. It runs like
+        every review, so Stop, its card and what it finds work the same. If there can be none, the report says why."""
+        run, chat, project = self._keep_run(cid), self.chats["chats"][cid], self._project_of_chat(cid)
+        root, revs = self._mr_root(project), review_endpoints(self.settings)[0]
+        revs = [r for r in revs if not r.get("missing")]
+        why = "automatic reviews are off" if not self._main_review_on(cid) else "no reviewer is set up" if not revs else "" if root else "the chat has no folder"
+        if why:
+            return keep.checked(run, "none, because " + why)
+        steps = ["- [%s] %s%s" % (state.replace("aside", "needs the user"), s, state == "aside" and ": " + run["asks"][s] or "")
+                 for s, state in keep.state_of(run, todos_of(chat))]
+        tok = uuid.uuid4().hex[:12]
+        folder = main_review_storage() / MAIN_REVIEW_DIR / ("%s-%s-%s" % (_checkpoint_component(cid)[:24], datetime.now().strftime("%Y%m%d-%H%M%S"), tok[:6]))
+        prompt = "\n".join(["# What the user asked for in this chat, the oldest first", "", _keep_goal(chat), "", "# The assistant's checklist", "", *steps, "",
+                            "# The project", "", "It is in %s. Start with its own plans and notes, if there are any. Give the read tools full paths." % root])
+        rec = dict(kind="goal", cid=cid, tok=tok, dir=str(folder), root=str(root), project=project or "", changes=[], prompt=prompt, round=1, rounds=0,
+                   revs=[next((r for r in revs if r["pick"] != "main"), revs[0])], rnote="", note="", t=time.time())       # rather not the model itself
+        st = self._mr_state()
+        with st["lock"]:
+            st.setdefault("running", {})[cid] = dict(tok=tok, t=time.time(), th=None, rec=rec)
+        self._mr_try_start(rec)
+
+    def _keep_checked(self, rec: dict) -> None:
+        """MAIN THREAD. That reviewer is done."""
+        review, cancelled = rec["reviews"][0], rec.get("stop_requested")
+        self._mr_note(rec["cid"], "\U0001F50D The whole project against its goal: %s\n(full review: %s)" % (rec["said"], Path(rec["dir"]) / "review.md"),
+                      status="The whole project against its goal: " + rec["said"])
+        self._keep_tell(rec["cid"], keep.checked, "%s, %s" % (review["name"], rec["said"]))
+        if reviewer.news(review) and main_review_settings(self.settings)["send"]:
+            # The run starts a turn with it. If it was turned off meanwhile, the next message of the user takes it along.
+            st, rec["wakes"], rec["news"] = self._mr_state(), bool(self._keep_run(rec["cid"])) and not cancelled, True
+            with st["lock"]:
+                st["inbox"].setdefault(rec["cid"], []).append(rec)
+            if hasattr(self, "_recovery"):
+                self._recovery.review(rec)
 
     def _keep_tell(self, cid, change, *a) -> None:
         """ANY THREAD. Something happened in this chat that its run has to know, also while it is paused: `change(run, *a)`."""
@@ -35062,15 +35223,12 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 first["read" if text else "offered"] = True
         for j, first, text in firsts:
             if text:
-                out.append("\n## %s \"%s\" - under review\n\n%s" % (j.id, j.name, self._agent_now(j) + text))
+                out.append("\n## %s \"%s\" - under review\n\n%s" % (j.id, j.name, self._agent_now(j, bool(early[j.id][2])) + text))
         for j in reports:
             out.append("\n## %s \"%s\" - %s\n\n%s" % (j.id, j.name, j.state, self._agent_now(j) + j.report_text))
             if getattr(j,'lead_design',None) and self.settings.get(leadqa.FIELD):
                 out.append(leadqa.report(j,self._agent_review_on(j.chat_id),
-                                         getattr(_agent_state(), "apply_sink", None)))
-            if self._agent_rest(j):
-                out.append("You already applied this task's work after the first review. Fix a real finding in the "
-                           "project itself, or have the agent correct its copy with message_agent and apply that.")
+                                         getattr(_agent_state(), "apply_sink", None), applied=not agent_pending(j.ws_path)))
         if held:
             out.append("\n(%d report(s) held back to keep this result bounded.)" % held)
         if not want:
@@ -35078,14 +35236,23 @@ class DeskpilotApp(_OwnModel, turns.Works):
         return "\n".join(out + [""] * bool(earlier) + earlier)
 
     @staticmethod
-    def _agent_now(job) -> str:
-        """The first line of a report that lists changes: which of them are in the project now. The report itself was written before that."""
+    def _agent_now(job, may_apply=True) -> str:
+        """What stands in front of a report that lists changes: which of them are in the project now, and what the lead can do about
+        them. The report itself was written before that and holds what stays true."""
         diff = (job.result or {}).get("diff") or {}
         if not any(diff.get(k) for k in ("changed", "added", "deleted")):
             return ""
         folder = agent_ws_locate(job.ws_path, job.uid)      # another agent of this name may have the folder now
         folder = folder if folder and Path(folder).is_dir() else ""
-        return "Right now: %s.\n\n" % agent_changes_state(folder, agent_pending(folder))
+        left, review, do = agent_pending(folder), job.review or {}, ""
+        if folder and left and may_apply:
+            do = " Take over what you want with apply_agent_changes(id=\"%s\"), all of it or only some `files`. It refuses a file that has changed " \
+                 "in the project since the agent's copy was made. Or make the changes yourself with edit_local_file%s, or reject the work." % (
+                     job.id, "" if job.state in AGENT_GONE else ", have the agent correct its copy with message_agent")
+        elif folder and not left and any(map(reviewer.news, review.get("reviews") or ())):
+            do = " Fix a real finding in the project itself%s." % (
+                "" if job.state in AGENT_GONE else ", or have the agent correct its copy with message_agent and apply that")
+        return "Right now: %s.%s\n\n" % (agent_changes_state(folder, left), do)
 
     def _agent_earlier_rows(self, chat_id: str) -> List[dict]:
         """The saved agents of this chat that no live agent stands behind, such as those from before a restart, the newest first."""
@@ -39245,8 +39412,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
         return "\n".join(lines)
 
     def _tool_read_archive(self, chat_id: str = "", compaction: int = 0,
-                           offset: int = 0, limit: int = ARCHIVE_PAGE_MSGS) -> str:
-        """Page through the messages a compaction folded out of a chat.
+                           offset: int = 0, limit: int = ARCHIVE_PAGE_MSGS, result: str = "", search: str = "") -> str:
+        """Page through the messages a compaction folded out of a chat, or read one old tool `result` again.
 
         The archive is the only complete record of a long chat: compaction replaces old
         messages with a summary, and a summary is a lossy view of what actually happened.
@@ -39263,6 +39430,17 @@ class DeskpilotApp(_OwnModel, turns.Works):
             return (f"ERROR: no chat with id {cid!r}. Omit chat_id to read the current "
                     f"chat, or get an id from search_chats.")
         arch = [a for a in (chat.get("compaction_archive") or []) if isinstance(a, dict)]
+        if result:
+            result = str(result).strip(" \t\n\"'`")
+            for m in itertools.chain(*(reversed(x.get("messages") or []) for x in (chat, *reversed(arch)))):
+                if isinstance(m, dict) and m.get("role") == "tool" and isinstance(m.get("content"), str) and _result_name(m["content"]) == result:
+                    try:
+                        skip = max(0, int(offset or 0))
+                    except (TypeError, ValueError, OverflowError):
+                        skip = 0
+                    return "%s returned this earlier in the chat. Files can have changed since.\n\n%s" % (
+                        m.get("name") or "A tool", _result_page(m["content"], search, skip))
+            return "ERROR: this chat has no tool result with the name %r. Take the name from its line in the chat." % (result,)
         if not arch:
             return (f"Chat {chat.get('title') or cid!r} has no compaction archive - "
                     f"nothing has been folded out of it yet.")
