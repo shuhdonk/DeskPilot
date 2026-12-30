@@ -6,6 +6,7 @@ When no step is open, the model compares the project with its goal (`LOOK`). Whe
 ("check"), and only when nothing comes of that either it is finished.
 Nothing here knows a window, a clock or a model. The app collects the facts, does what the rule says, and saves the run in the
 chat as `keep_going`."""
+import os
 import re
 
 # DeskPilot's own messages begin with these
@@ -35,9 +36,11 @@ def key(text):
     return re.sub(r"^(?:[-*]|\d+[.)])\s+|[\s.:;]+$", "", " ".join(str(text or "").split())).casefold()
 
 
-def new(todos, hours, now):
-    """`todos`: the checklist as it is now. What is done on it was not done by this run."""
-    return dict(state="on", why="", before=[key(t["text"]) for t in todos if t["done"]], asks={}, work={}, hours=hours, since=now, spent=0,
+def new(todos, hours, now, old=None):
+    """`todos`: the checklist as it is now. What is done on it was not done by this run. `old`: the last run of this chat. What still
+    needs the user is taken over from it."""
+    asks = {t["text"]: old["asks"][t["text"]] for t in todos if not t["done"] and t["text"] in old["asks"]} if old else {}
+    return dict(state="on", why="", before=[key(t["text"]) for t in todos if t["done"]], asks=asks, work={}, hours=hours, since=now, spent=0,
                 at="", same=0, closed=0, changed=False, acted=False, ticked=False, counts=False, idle=0, dry=0, wakes=0, owed=False, fails=0, retry=0, error="", circle="",
                 blocked=False, after="", looked=False, told=False, times={}, phase=["other", now], found={}, rounds=[],
                 closing=False, checks=0, checked=0, check="")
@@ -113,8 +116,12 @@ def merge(run, items, before=(), most=200):
         if item.get("done"):
             run["ticked"] = run["ticked"] or not was.get("done")
             run["asks"].pop(text, None)
-        elif str(item.get("needs_user") or "").strip():
-            run["asks"][text] = str(item["needs_user"]).strip()[:500]           # the model's last word on it
+            continue
+        asks = str(item.get("needs_user") or "").strip()[:500]
+        if item.get("answered") is True and asks in ("", run["asks"].get(text)):       # True and no less: some models fill in every field
+            run["asks"].pop(text, None)
+        elif asks:
+            run["asks"][text] = asks                                            # the model's last word on it
     kept, at = [], 0
     for k, was in old.items():
         if k in seen:
@@ -263,8 +270,9 @@ def failed(run, words, owner, now):
 
 
 def said(run):
-    """The user wrote something. That can be the help or the answer that was missing."""
-    run.update(idle=0, dry=0, wakes=0, closed=0, counts=False, looked=False, asks={})
+    """The user wrote something. That can be the help that was missing. Whether it answers what a step waits for is for the model to
+    say, see `waiting`."""
+    run.update(idle=0, dry=0, wakes=0, closed=0, counts=False, looked=False)
 
 
 def _phase(run):
@@ -322,6 +330,19 @@ def last_call(run, now):
         if run["state"] == "on" and not run["told"] and over(run, now) else ""
 
 
+def _asked(run, steps):
+    return ["- %s: %s" % (_flat(s), _flat(run["asks"][s])[:300]) for s in steps[:SHOWN]] + (["- and %d more" % (len(steps) - SHOWN)] if len(steps) > SHOWN else [])
+
+
+_CLEAR = 'If the user has answered or done what one of them waits for, open it again: send that step with answered=true in todo_write. '
+
+
+def waiting(run, todos):
+    """What the model is told together with a message of the user, or "": the steps that need the user, and what it asked."""
+    steps = [s for s, state in state_of(run, todos) if state == "aside"] if run and run["state"] != "ended" else []
+    return "\n".join(["[DeskPilot] These steps of your list wait for the user:", *_asked(run, steps), _CLEAR + "The others stay set aside."]) if steps else ""
+
+
 def told(run, hours):
     """The model knows that these hours are over. There can be more by now."""
     run["told"] = run["told"] or run["hours"] == hours
@@ -366,6 +387,13 @@ def covered(run, folders, left=""):
         rest = [x for x in work.get("waits", ()) if x not in folders]
         if rest != work.get("waits", rest):
             work.update(waits=rest, left=left or work["left"])
+
+
+def by_hand(run, step, files, left=""):
+    """A review that the user started has seen the last changes, made for this step in these files. It counts if the step changed nothing else."""
+    same, work = lambda names: {os.path.normcase(os.path.normpath(f)) for f in names}, run["work"].get(step)
+    if work and work["files"] and same(work["files"]) <= same(files):
+        work["left"] = left
 
 
 def reviewed(run, left="", count=1, found=(), took=0, covers=()):
@@ -456,6 +484,8 @@ def message(run, todos, step, now, broke=False):
             "- If something of the goal is missing, unfinished or broken, add it to the list with todo_write: one step for each piece of "
             "work that can be tested by itself, in the order in which it has to be done. Then end your turn without starting on it.",
             "- If nothing is missing, add nothing and end your turn. The project counts as finished then. Do not make up work to fill the time."]
+        if asks:
+            lines += ["- These steps wait for the user. " + _CLEAR.strip(), *("  " + x for x in _asked(run, asks))]
     else:
         lines += [
             "- Do this step and test it. Then tick it off with todo_write and end your turn. DeskPilot has the changes reviewed, tells you "

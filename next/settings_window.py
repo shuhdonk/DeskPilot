@@ -337,7 +337,7 @@ def _url_error(url: str) -> str:
 from web_dialogs import EditClipboard, with_edit_menu
 
 
-REVIEWERS = ("reviewer_1", "reviewer_2", "reviewer_3")
+REVIEWERS = ("reviewer_1", "reviewer_2", "reviewer_3", "reviewer_backup")
 
 
 class Api(EditClipboard):

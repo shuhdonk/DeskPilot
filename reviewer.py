@@ -5,6 +5,7 @@ on word for word. A reviewer that will not use the form answers in its own words
 Nothing in this file may look for a meaning in what a reviewer wrote: test_reviewer_130 swaps every word of saved
 reviews for nonsense and expects the same results."""
 from collections import Counter
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -43,9 +44,12 @@ FORM = {"type": "function", "function": {
 _WORK = {
     "main": ("The main assistant has just changed some files for the user. Find what is wrong with those changes.",
              "Review the AFTER version of each file: after/<path> in your review folder is exactly what the assistant left. "
-             "The live project may have changed since then. Read it for callers and context."),
+             "Read the project for callers and context."),
     "changes": ("Another agent has changed some files in its own working copy. Find what is wrong with those changes.",
-                "Compare the changes with the task the agent was given."),
+                "Compare the changes with the task the agent was given. The assistant and other agents can be building other parts at the same time, "
+                "in folders of their own. So a part that this task expects from somebody else can be missing here, or still be a stub. That is no finding, "
+                "and neither is a test that cannot run for that reason. Name it under not_visible, with what to check once the parts are together. It "
+                "is a finding if this work does not fit what the task says about the other part."),
     "report": ("Another agent has looked into something and written a report. Find what is wrong with its claims.",
                "Read the code that a claim points at before you judge it. A claim is wrong when the code says otherwise, when the "
                "path it describes can never run, or when the line it cites does not show it. A separate Reviewer assignment says what "
@@ -90,6 +94,7 @@ If submit_review is not among your tools, write the same things as text.""" % (
 # ── What the assistant's own checks came to ──────────────────────────────────
 # A reviewer can be another provider's model. So it gets fixed words and numbers only: never a command line, a path or a log.
 
+_PYTHON = r"(?:\S*[/\\])?(?:python[\d.]*|py)(?:\.exe)?"
 _CHECK_WORDS = frozenset(
     "a and assertions checked example examples source succeeded summary expected failure failures failed fail failing flaky error errors warning warnings filtered finished found files file ignored in interrupted "
     "duration measured of ok ran run result out pass passed passing pending problem problems skipped skip cancelled snapshots suites suite test tests "
@@ -100,24 +105,137 @@ _CHECK_RUNNERS = [(re.compile(pattern + r"(?![\w./\\-])"), name) for pattern, na
     (r"(?:npx\s+|bunx\s+|pnpm\s+exec\s+)?(vitest|jest|playwright|mocha|eslint|svelte-check|tsc)", ""), (r"node\s+(--test)", "node"),
     (r"go\s+(test|vet|build)", "go"), (r"dotnet\s+(test|build)", "dotnet"), (r"(pytest|ruff|mypy|pyright|ctest|phpunit|rspec|tox)", ""),
     (r"(?:\./)?(?:gradle|gradlew|mvn|make)\s+(test|check|build|verify)", "build tool:"),
-    (r"(?:python[\d.]*|py)\s+(?:-(?!m\b)\S+\s+)*-m\s+(pytest|unittest|mypy|ruff)", ""))]
-_CHECK_FILE = re.compile(r"(?:python[\d.]*|py)\s+(?:-(?!m\b)\S+\s+)*(?:\S*[/\\])?test_\w+\.py\b")
+    (_PYTHON + r"\s+(?:-(?!m\b)\S+\s+)*-m\s+(pytest|unittest|mypy|ruff)", ""))]
+_CHECK_FILE = re.compile(_PYTHON + r"\s+(?:-(?!m\b)\S+\s+)*(?:\S*[/\\])?test_\w+\.py\b")
+
+_TEST_CODE = (".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx", ".rs", ".go", ".rb", ".php", ".java", ".kt", ".cs", ".c", ".cpp", ".svelte", ".vue", ".sh", ".ps1")
+
+# A check that the assistant has written itself. It is told only if the project has a file, or a script in package.json, of that name:
+# anything else can be a passing help, or a word that is nobody's business.
+# For each kind: how it is started, the options after which no script comes, and those that take the next word.
+_CHECK_SCRIPTS = [(re.compile(start), name, re.compile(stop), re.compile(takes)) for start, name, stop, takes in (
+    (_PYTHON + r"(?=\s)", "Python script", r"-(?:[bBdEhiIOPqsSuvVx]*[cm].*)?", r"-[bBdEiIOPqsSuvx]*[XW]"),
+    (r"(?:node(?:\.exe)?|bun(?:\s+run)?|deno\s+run|(?:npx\s+)?tsx)(?=\s)", "node script",
+     r"-|-(?:e|p|pe|i|c)(?:\W.*)?|--(?:eval|print|interactive|check)(?:=.*)?", r"-r|--(?:require|import|loader|experimental-loader)"),
+    (r"(?:ba|z)?sh(?:\.exe)?(?=\s)", "shell script", r"-|-[a-z]*[cs]", r"-[a-z]*o|--rcfile|--init-file"),
+    (r"(?i:pwsh|powershell)(?i:\.exe)?(?=\s)", "shell script", r"(?i)-|-(?:c|command|e|ec|enc|encodedcommand)",
+     r"(?i)-(?:executionpolicy|ep|ex|exec|version|windowstyle|w|configurationname|workingdirectory|wd|inputformat|outputformat)"),
+    (r"(?=\S+\.(?:sh|ps1)(?!\S))", "shell script", r"-", r"-"))]
+_CHECK_NPM = re.compile(r"(?:npm|pnpm|yarn|bun)\s+run\s+([A-Za-z][\w:.-]{0,40})(?!\S)")
 
 
-def _check_programs(command):
-    """(the known programs that this command starts, can its exit code be the one of the last of them)"""
-    text = re.sub(r"(?<!\d)\d*>{1,2}\s*(?:&\d|\S+)", " ", re.sub(r"'[^']*'|\"[^\"]*\"", "_", command))
-    parts = re.split(r"(&&|\|\||[;|&\n])", text.strip())
-    names, clear = [], True
-    for i, part in enumerate(parts[::2]):
-        part = re.sub(r"^\s*(?:(?:[A-Za-z_]\w*=\S*|time|timeout\s+\S+)\s+)*", "", part)
+def _check_script(part):
+    """(what kind of script this part of a command line starts, the word that names it), or ("", "")."""
+    for pattern, name, stop, takes in _CHECK_SCRIPTS:
+        start, skip = pattern.match(part), False
+        for word in part[start.end():].split(None, 50)[:50] if start else ():
+            if skip:
+                skip = False
+            elif word.startswith("-"):
+                if stop.fullmatch(word):
+                    break
+                skip = bool(takes.fullmatch(word))
+            elif word.lower().endswith((*_TEST_CODE, "\ue001")) and "*" not in word:
+                return name, word
+            else:
+                break
+    named = _CHECK_NPM.match(part)
+    return ("npm run " + named[1], "") if named else ("", "")
+
+
+def _npm_script(here, project, name):
+    """Has the package.json that npm takes in this folder a script of this name? Only one inside the project counts."""
+    for folder in (here, *here.parents):
+        if not folder.is_relative_to(project):
+            return False
+        file = folder / "package.json"
+        if file.is_file():
+            data = json.loads(file.read_text("utf-8-sig")) if file.stat().st_size < 1000000 else None
+            scripts = data.get("scripts") if isinstance(data, dict) else None
+            return isinstance(scripts, dict) and name in scripts
+    return False
+
+
+def _own_check(name):
+    return name.endswith(" script") or name.startswith("npm run ")
+
+
+def only_scripts(event):
+    """Is this what `check_event` says about a script that is no known test program? While it runs, it may be a server."""
+    return all(map(_own_check, event.partition(": ")[0].split(", ")))
+
+
+def _check_parts(command):
+    """[(a part of this command line, what is between it and the part before, the known program that it starts or "")], and the
+    quoted pieces: in the parts there is a mark for each. Where output goes to and comments are left out."""
+    quoted = []
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", lambda m: quoted.append(m[0][1:-1]) or "\ue000%d\ue001" % (len(quoted) - 1), command)
+    text = re.sub(r"(?m)(^|\s)#.*$", r"\1", re.sub(r"(?<!\d)\d*>{1,2}\s*(?:&\d|\S+)", " ", text))      # and comments
+    pieces, parts = re.split(r"(&&|\|\||[;|&\n])", text.strip()), []
+    for i, part in enumerate(pieces[::2]):
+        part = re.sub(r"^\s*(?:(?:[A-Za-z_]\w*=\S*|time|timeout\s+\S+|(?:uv|poetry|pipenv)\s+run)\s+)*", "", part)
         name = next((" ".join(filter(None, (name, m[1]))) for pattern, name in _CHECK_RUNNERS for m in [pattern.match(part)] if m), "")
-        name = name or ("Python test file" if _CHECK_FILE.match(part) else "")
-        if name and name not in names:
-            names.append(name)
-        if i and parts[2 * i - 1] != "&&" and part.strip():
-            clear = False                        # what follows ends with a code of its own
-    return names, clear
+        parts.append((part, pieces[2 * i - 1] if i else "", name or ("Python test file" if _CHECK_FILE.match(part) else _check_script(part)[0])))
+    return parts, quoted
+
+
+def _check_programs(parts):
+    """(the known programs that this command starts, can its exit code be the one of the last of them)"""
+    return list(dict.fromkeys(name for _, _, name in parts if name)), all(
+        between in ("", "&&") or not part.strip() for part, between, _ in parts)       # what follows ends with a code of its own
+
+
+_CHECK_FOLDER = re.compile(r"(?i)\s*(?:cd|chdir|pushd|popd|sl|set-location|push-location|pop-location)\b(?:\s+/d)?\s*(.*?)\s*$")
+_CHECK_FLAGS = {"-q", "-v", "-vv", "-x", "-s", "-b", "-u", "-B", "-I", "-E", "--lf", "--ff", "--fix", "--coverage", "--noEmit", "--verbose", "--quiet", "--test", "--run", "--headed", "--"}       # a file can come after one of these
+_CHECK_FILES_MAX = 200
+
+
+def _check_files(parts, quoted, project, start):
+    """(the code files that the known programs of this command were given, as paths in the project, and those of the project's own scripts
+    in it that the project really has). `start`: where commands start.
+    A file that an option takes, such as one to leave out, is none of them. If the folder is not clear, nothing is named."""
+    project, here, found, own = Path(project).resolve(), Path(start), [], set()
+    whole = lambda text: re.sub("\ue000(\\d+)\ue001", lambda m: quoted[int(m[1])], text)      # noqa: E731
+    for part, between, name in parts:
+        moves = _CHECK_FOLDER.match(part)
+        try:
+            if moves or "(" in part or ")" in part:
+                here = here / whole(moves[1]) if here and moves and between in ("", "&&", ";", "\n") and re.match(r"[^\s$%~`()-][^$%`()]*$", moves[1]) else None
+                if here and (str(here).startswith(("\\\\", "//")) or not here.is_dir()):
+                    here = None
+                continue
+            if not name or not here:
+                continue
+            if name.startswith("npm run "):
+                if not _npm_script(here.resolve(), project, name[8:]):
+                    continue
+                own.add(name)
+            taken = ""                               # by the option before: "one" word, or "all" up to the next option
+            for word in [_check_script(part)[1]] if name.endswith(" script") else part.split()[:200]:
+                if word.startswith("-"):
+                    alone = "=" in word or word in _CHECK_FLAGS or re.fullmatch(r"-(?:\d[.\d]*|v+|r[A-Za-z]+|-(?:no|experimental)-[\w-]+)", word)
+                    taken = "" if alone else "all" if re.search("(?i)ignore|exclude|deselect|skip", word) else "one"
+                    continue
+                skip, taken = taken, taken if taken == "all" else ""
+                word = re.sub(r"(\.\w+)(?:::.*|(?::\d+)+)$", r"\1", whole(word))      # one test of a file, or a line
+                if skip or not word.lower().endswith(_TEST_CODE) or word.startswith(("\\\\", "//")):
+                    continue
+                spot = here / word
+                folder = spot.parent.resolve()
+                if "*" in str(folder) or not folder.is_relative_to(project):
+                    continue
+                names = sorted(f.name for f in islice(folder.glob(spot.name), _CHECK_FILES_MAX + 1)) if "*" in spot.name else [spot.name]
+                for file in names:
+                    file = folder / file
+                    if len(found) <= _CHECK_FILES_MAX and file.is_file() and not file.is_symlink():
+                        own.add(name)
+                        if file not in found:
+                            found.append(file)
+                if len(found) > _CHECK_FILES_MAX:
+                    break
+        except (OSError, ValueError, RuntimeError, IndexError):
+            here = None if moves else here
+    return [f.relative_to(project).as_posix() for f in found], own
 
 
 def _check_counts(text):
@@ -146,13 +264,20 @@ def _check_counts(text):
     return "; ".join(out)
 
 
-def check_event(command, text, code):
-    """What a command of the assistant came to, or "" if it says nothing about the work. `code`: its exit code, None if unknown."""
-    names, clear = _check_programs(command)
+def check_event(command, text, code, folders=()):
+    """What a command of the assistant came to, or "" if it says nothing about the work. `code`: its exit code, None if unknown.
+    With `folders` (the project, and where commands start), also which files of the project a known program was given."""
+    parts, quoted = _check_parts(command)
+    names, clear = _check_programs(parts)
     counts = _check_counts(text)
+    files, own = _check_files(parts, quoted, *folders) if names and folders and len(command) <= 20000 else ([], ())
+    names = [x for x in names if x in own or not _own_check(x)]
     if not names and not counts and not code:
         return ""
     ended = "exit %d" % code if code or code == 0 and clear else "exit status not visible"
+    if files:
+        more = len(files) - 8
+        ended += ". Files: " + ", ".join(files[:8]) + (" and %s%d more" % ("more than " if len(files) > _CHECK_FILES_MAX else "", more) if more > 0 else "")
     return "%s: %s" % (", ".join(names) or "another command", ". ".join(filter(None, (counts[:500], ended))))
 
 
@@ -322,10 +447,11 @@ class _Bill:
 def blank(**more):
     """An empty review. `state` is "finished" (the form counts), "own_words" (`text` is its answer) or "failed" (`why`
     says it, `said` has its unfinished notes). `unread` has a form that could not be used, such as one that broke off,
-    if it may say more than the one that followed.
+    if it may say more than the one that followed. `instead`: for whom it stands in, and why.
+    `left`: the unfinished notes of that one.
     `used` counts its tool calls."""
     return dict(dict(role="", pick="", name="", where="", model="", state="failed", why="", findings=[], all_checked="", not_checked=[], not_visible=[],
-                     checked=[], notes=[], text="", said="", unread="", inline=False, used=0, tok_in=0, tok_out=0, cost=0.0, dur=0.0), **more)
+                     checked=[], notes=[], text="", said="", unread="", instead="", left="", inline=False, used=0, tok_in=0, tok_out=0, cost=0.0, dur=0.0), **more)
 
 
 _SEND = " Send your report with submit_review now. Name what you did not get to under not_checked."
@@ -613,6 +739,10 @@ def gate(review):
 
 def summary(review):
     """One review in a few words, as in its heading."""
+    return _summary(review) + (", stands in for " + review["instead"].split(", which did not finish", 1)[0] if review["instead"] else "")
+
+
+def _summary(review):
     if review["state"] == "failed":
         return "FAILED: " + (review["why"] or "no reason given")
     if review["state"] == "own_words":
@@ -698,7 +828,11 @@ def _parts(review, most=None, rows=None):
     def words(text):
         return text if most is None or len(text) <= most else text[:most] + "\n[... cut here. The full review file has the rest.]"
     yield "## %s (%s) - %s%s" % (review["name"], review["where"], "had no tools, so it was given the changes inline - " if review["inline"] else "",
-                                 " ".join(summary(review).split()))
+                                 " ".join(_summary(review).split()))
+    if review["instead"]:
+        yield "It stands in for %s." % review["instead"].rstrip(".")
+        if review["left"]:
+            yield "Unfinished notes of the one before:", review["left"].splitlines()
     if review["state"] == "failed":
         yield "It did not finish, so this is no review."
         if review["said"]:

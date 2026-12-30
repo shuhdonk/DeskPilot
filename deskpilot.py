@@ -69,6 +69,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import atexit
 import desktop_runtime as runtime
@@ -113,7 +114,7 @@ import webbrowser
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -1638,7 +1639,7 @@ import lead_acceptance as leadqa
 
 import command_schedule as schedule
 
-VERSION    = "1.14.0"
+VERSION    = "1.15.0"
 import chatgpt_plan as plan
 import claude_code
 import project_folder
@@ -3393,6 +3394,9 @@ TOOL_SCHEMAS: Dict[str, dict] = {
                                       "needs_user": {"type": "string",
                                                      "description": "Only with Keep going: what you need from the user before "
                                                                     "this step can be done. It is set aside until then."},
+                                      "answered": {"type": "boolean",
+                                                   "description": "True opens a step again that waits for the user, once the user has "
+                                                                  "answered or done it."},
                                       "drop": {"type": "boolean",
                                                "description": "True removes this open step."}
                                   },
@@ -4012,6 +4016,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # REVIEWER_PICKS. Any but "main" SENDS THE CHANGED CODE to that connection's provider.
     # "use:<name>" is the saved connection with that name.
     "reviewer_1": "main", "reviewer_2": "consultant", "reviewer_3": "off",       # all but the first can be "off"
+    "reviewer_backup": "off",                                                    # steps in when one of them cannot finish
     # Claude Code (claude_code.py) as a reviewer, and with `claude_consult` as an adviser of the main model.
     "claude_model": "opus", "claude_effort": "medium", "claude_consult": False,
     "lead_acceptance": False,
@@ -6694,7 +6699,7 @@ CTX_UNLOADED_WORDS = frozenset({
 # Dialects where a /models entry's PRESENCE is the residency signal, because that
 # server lists only what it actually serves. Radiance/vLLM mark themselves with
 # max_model_len; the newer Strata build marks itself with owned_by and sends NO
-# residency field at all - measured on 10.0.4.96:47832 (2026-11-18), its only
+# residency field at all - measured on one (2026-11-18), its only
 # entry was {"id":"iq3_s","owned_by":"strata","meta":{"instanceId","gpus","label",
 # "aliases"}}. Without this the app reports "no model loaded" on a server that is
 # answering fine, and the model-name self-heal (which needs exactly one loaded id)
@@ -11866,6 +11871,56 @@ def review_failed(rv: dict, why: Any) -> dict:
     return reviewer.blank(why=str(why), **{k: rv.get(k, "") for k in ("role", "name", "where", "model")})
 
 
+class ReviewBackup:
+    """The reviewer that the user has chosen to step in when one of this review cannot finish, whatever the reason. It does so once,
+    because the same model twice is no second opinion, and not at all if its model reviews already."""
+
+    def __init__(self, settings: Any, revs: Sequence[dict], closing: Callable[[], Any] = lambda: False):
+        self._lock, self._rv, self._why, self._closing = threading.Lock(), None, "", closing
+        s = settings if isinstance(settings, dict) else {}
+        pick = s.get("reviewer_backup")
+        if pick in REVIEWER_PICKS or picked_connection(pick):
+            ep, self._why = _reviewer_endpoint(s, pick)
+            if ep and any(_same_model_name(ep["model"], r.get("model") or "") for r in revs):
+                self._why = "its model reviews already"
+            elif ep:
+                self._rv = dict(ep, pick=pick, name=reviewer_name(ep["model"]), where=picked_connection(pick) or _PICKED[pick], backup=True)
+
+    @property
+    def ready(self) -> bool:
+        return bool(self._rv)
+
+    @staticmethod
+    def words(rv: dict, words: str) -> str:
+        """What the card shows while this reviewer works. The card has the name of the one before."""
+        return "%s stands in. %s" % (rv["name"], words) if rv.get("backup") and words else words
+
+    @staticmethod
+    def _replies(rv: dict, out: dict) -> List[str]:
+        """Each one's own words, without its own key."""
+        told = [_review_scrub(rv, str(x)) for x in out.get("replies") or []]
+        return ["[From %s (%s)]\n\n%s" % (rv["name"], rv.get("model") or "?", told[0]), *told[1:]] if told else []
+
+    def run(self, attempt: Callable[[dict], dict], rv: dict, cancel: threading.Event, show: Callable[[str], Any]) -> dict:
+        """The review by `rv`, or by the backup if there is none. `attempt` runs one reviewer and never raises."""
+        began, out = time.time(), attempt(rv)
+        if out["state"] != "failed" or out["why"] == reviewer.CANCELLED or cancel.is_set() or self._closing():
+            return out
+        with self._lock:
+            spare, self._rv = self._rv, None
+        if not spare:
+            return dict(out, why="%s. The backup reviewer could not step in: %s" % (out["why"].rstrip("."), self._why)) if self._why else out
+        show("%s did not finish. %s takes over" % (rv["name"], spare["name"]))
+        new, why = attempt(dict(spare, role=rv["role"])), out["why"].rstrip(".") or "no reason given"
+        kept = dict(replies=[*self._replies(rv, out), *self._replies(spare, new)], dur=time.time() - began)
+        if new["state"] == "failed":
+            if new["why"] == reviewer.CANCELLED or cancel.is_set():
+                return dict(out, **kept, why=reviewer.CANCELLED)
+            said = "\n\n".join("%s: %s" % (r["name"], r["said"]) for r in (out, new) if r["said"])
+            return dict(out, **kept, said=said, why="%s. %s should have stood in for it and did not finish either: %s" % (why, spare["name"], new["why"]))
+        return dict(new, **kept, left=out["said"], instead="%s (%s), which did not finish: %s" % (rv["name"], rv["where"], why))
+
+
 class _NoAnswer(Exception):
     """The tester's model gave no usable answer, and why."""
 
@@ -11940,6 +11995,58 @@ def review_rows(parent_id: str, parent_name: str, rv: Any, report: Any, said: An
              "preview": c["text"][:REVIEW_ROW_PREVIEW], "more": len(c["text"]) > REVIEW_ROW_PREVIEW, "model": c["model"],
              "where": c["where"], "dur": None if c["dur"] is None else round(float(c["dur"]), 1), "tokens": c["tokens"],
              "spend": c["spend"], "ts": started} for i, c in enumerate(cards)]
+
+
+SEEN_LIVE = "the live file, which may be newer than the work under review"
+SEEN_LACKS = ("This is a copy of the project as the turn left it. It lacks what the project ignores, such as installed packages and build "
+              "output, and text files that are too big. If a search here finds nothing, that says nothing about those files.")
+
+
+def review_seen_path(raw, seen, folder=""):
+    """What a reviewer's file tool opens for this path: (path, the pair of `seen` that it belongs to or None, is it the live one).
+    `seen`: [(a real folder, its copy as the reviewed turn left it)]. What the copy lacks is opened where it really is. `folder` is the
+    review's own: it is no part of the project, also if it lies inside."""
+    try:
+        path = Path(os.path.expanduser(str(raw or ".")))
+        if not seen or not path.is_absolute():
+            return raw, None, False
+        there = path.resolve()
+        if folder and there.is_relative_to(Path(folder).resolve()):
+            return raw, None, False
+        for pair in seen:
+            real = Path(pair[0]).resolve()
+            if there.is_relative_to(real):
+                copy = Path(pair[1]) / there.relative_to(real)
+                return (str(copy), pair, False) if copy.exists() else (raw, pair, True)
+            if real.is_relative_to(there):       # from above, a search goes through the project as well
+                return raw, pair, True
+    except (OSError, ValueError, RuntimeError, TypeError):
+        pass
+    return raw, None, False
+
+
+def review_seen_words(name, out, path, asked, pair, live):
+    """The result of a file tool that opened `path` for `asked`, with the names of the real folder. It says what is not from the copy."""
+    if live:
+        if out.startswith("ERROR"):
+            return out
+        return re.sub(r"\A(Contents of .+?)( \(chars )", lambda m: "%s, %s%s" % (m[1], SEEN_LIVE, m[2]), out, count=1) if name == "read_local_file" else \
+            "%s\n(%s)" % (out, "The project in it is the live one, which may be newer than the work under review. As the turn left it, it is under %s." % pair[0]
+                          if _mr_under(pair[0], os.path.expanduser(asked)) else
+                          "This is the live folder. It is not in the copy of the project as the turn left it, and may be newer.")
+    for old, new in ((pair[1], pair[0]), (Path(pair[1]).as_posix(), Path(pair[0]).as_posix())):
+        out = out.replace(old, new)
+    if name != "read_local_file" and not out.startswith("ERROR") and os.path.isdir(path):
+        if name == "search_files":
+            out += "\n" + SEEN_LACKS
+        try:
+            more = sorted(set(os.listdir(os.path.expanduser(asked))) - set(os.listdir(path)))
+        except OSError:
+            more = []
+        if more:
+            out += "\nOnly in the real folder, because the project ignores them, they are too big or they are newer than this work: %s%s" % (
+                ", ".join(more[:30]), " and %d more" % (len(more) - 30) if len(more) > 30 else "")
+    return out
 
 
 def _review_line_numbers(value, budget):
@@ -12089,7 +12196,7 @@ def review_endpoints(settings: Any) -> Tuple[List[dict], str]:
     if not out:
         (role, pick), problem = picks[0], why[0]
         where = picked_connection(pick) or _PICKED[pick]
-        return [dict(role=role, pick=pick, name=reviewer_name(where), where=where, url="", key="", model="", missing=problem)], "no reviewer (%s)" % "; ".join(why)
+        return [dict(role=role, pick=pick, name=reviewer_name(where), where=where, url="", key="", model="", missing=problem)], "none of the chosen reviewers is set up (%s)" % "; ".join(why)
     if len(picks) < 2:
         why.append("the others are off in Settings")
     return out, "%s (%s)" % ("one reviewer" if len(out) == 1 else "%d reviewers" % len(out), "; ".join(why)) if why else ""
@@ -13438,7 +13545,8 @@ class MainReviewMirror:
     big: tracked so a change is noticed, never copied). `open` has the turns that synced and have not been
     captured yet. When a later turn syncs, each of them keeps what that replaces, {rel: index entry or None, if it
     was not there}, with the old text under kept/<token>. So every turn is compared with its own start, also while
-    several chats work in this folder. All methods take `lock`; none raise."""
+    several chats work in this folder. `held` has those that were captured and that a review still needs, {token: its
+    folder}: they stay in `open` until `release`. All methods take `lock`; none raise."""
 
     def __init__(self, root: Path, store: Path):
         self.root = Path(root)
@@ -13447,6 +13555,7 @@ class MainReviewMirror:
         self.index: Dict[str, list] = {}
         self.loaded = False
         self.open: Dict[str, Dict[str, Optional[list]]] = {}
+        self.held: Dict[str, Path] = {}
         self.error = ""
         self.failed_t = 0.0
 
@@ -13493,6 +13602,10 @@ class MainReviewMirror:
     def _start(self, kept: Dict[str, Optional[list]]) -> Dict[str, list]:
         """The index as it was at the start of the turn with this `kept`."""
         return {rel: v for rel, v in {**self.index, **kept}.items() if v}
+
+    def _at(self, token: str, kept: Dict[str, Optional[list]], rel: str) -> Path:
+        """The text of this file at the start of the turn `token`."""
+        return (self.store / "kept" / str(token) if rel in kept else self._files_dir()) / rel
 
     def _save(self) -> None:
         try:
@@ -13645,6 +13758,14 @@ class MainReviewMirror:
             if self._close(token) is not None:
                 shutil.rmtree(str(self.store / "kept" / str(token)), ignore_errors=True)
 
+    def release(self, busy: set) -> None:
+        """Forget the start of the turns whose review is over. `busy`: the folders of the reviews that run or wait."""
+        with self.lock:
+            for token in [k for k, folder in self.held.items() if folder not in busy]:
+                del self.held[token]
+                self._close(token)
+                shutil.rmtree(str(self.store / "kept" / token), ignore_errors=True)
+
     def was(self, token: str, rel: str) -> Tuple[bool, Optional[list]]:
         """For a turn that is still at work: (this file is different now, its size and time at the turn's start)."""
         with self.lock:
@@ -13660,21 +13781,23 @@ class MainReviewMirror:
             old = old[:2] if old else None
             return now != old, old
 
-    def capture(self, token: str, dest: Path, start: Optional[dict] = None) -> Tuple[List[dict], str]:
+    def capture(self, token: str, dest: Path, start: Optional[dict] = None, hold: bool = False) -> Tuple[List[dict], str]:
         """What changed since `token`'s sync, copied into dest/before and dest/after.
         ([{"rel", "status": changed|added|deleted, "binary"}], error). The mirror itself is NOT
         updated (the next sync does that), and a token that did not sync captures nothing.
-        `start` is filled with {rel: size and time at the turn's start, or None} of these files."""
+        `start` is filled with {rel: size and time at the turn's start, or None} of these files.
+        `hold`: `scratch` and `others` need the turn's start until `release`."""
         with self.lock:
-            kept = self._close(token)
+            kept = None if token in self.held else self.open.get(token) if hold else self._close(token)
             if kept is None:
                 return [], "the start of this turn was not recorded, so its changes are unknown"
+            if hold:
+                self.held[token] = Path(dest)
             index = self._start(kept)
-            at = lambda rel: (self.store / "kept" / str(token) if rel in kept else fdir) / rel       # noqa: E731
+            at = lambda rel: self._at(token, kept, rel)       # noqa: E731
             out: List[dict] = []
             try:
                 files = self._walk(known=index)
-                fdir = self._files_dir()
 
                 def put(side: str, rel: str, src: Path) -> None:
                     d = Path(dest) / side / rel
@@ -13728,51 +13851,60 @@ class MainReviewMirror:
             finally:
                 if start is not None:
                     start.update((c["rel"], (index.get(c["rel"]) or [])[:2] or None) for c in out)
-                shutil.rmtree(str(self.store / "kept" / str(token)), ignore_errors=True)
+                if not hold:
+                    shutil.rmtree(str(self.store / "kept" / str(token)), ignore_errors=True)
 
-    def scratch(self, dest: Path, review_dir: Path, changes: List[dict], *, prefix: str = "") -> bool:
-        """A throwaway copy of the project's text as the turn left it, for a reviewer's commands:
-        the mirror (the tree before the turn), with the turn's after/ files laid over it and its
-        deleted files removed. `others` adds files that are not text. A change's `kept` is its name in after/,
-        if that is another. False when it could not be made."""
+    def scratch(self, dest: Path, review_dir: Path, changes: List[dict], *, prefix: str = "", token: str = "") -> bool:
+        """A throwaway copy of the project's text as the turn left it, for its reviewers:
+        the tree before the turn `token` (without one that is held: as the mirror has it), with the turn's after/ files laid
+        over it and its deleted files removed. `others` adds files that are not text. A change's `kept` is its name in after/,
+        if that is another. One that is missing there is not shown as it was before: it is left out. False when it could not be made, also if the start of that turn is no longer held."""
         with self.lock:
             try:
-                fdir = self._files_dir()
+                kept, copies = self.open[token] if token else {}, []
                 if prefix and (not prefix.endswith("/") or
                                any(not c["rel"].startswith(prefix) for c in changes)):
                     return False
-                for rel, v in self.index.items():
+                for rel, v in self._start(kept).items():
                     if v[2] != "t" or (prefix and not rel.startswith(prefix)):
                         continue
-                    src = fdir / rel
-                    if src.is_file():
-                        d = Path(dest) / rel
-                        d.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(str(src), str(d))
-                for c in changes:
-                    rel = c["rel"]
-                    if rel.startswith("_outside/"):
-                        continue
-                    d = Path(dest) / rel
-                    a = Path(review_dir) / "after" / c.get("kept", rel)
-                    if c["status"] == "deleted":
-                        try:
+                    copies.append((self._at(token, kept, rel), Path(dest) / rel))
+                for folder in {d.parent for _, d in copies}:
+                    folder.mkdir(parents=True, exist_ok=True)
+
+                def copy_one(pair):
+                    if pair[0].is_file():
+                        shutil.copy2(*pair)
+                if len(copies) < 32:
+                    list(map(copy_one, copies))
+                else:
+                    from concurrent.futures import ThreadPoolExecutor
+                    with ThreadPoolExecutor(max_workers=6, thread_name_prefix="review-copy") as pool:
+                        list(pool.map(copy_one, copies))
+                laid = [(Path(review_dir) / "after" / c.get("kept", c["rel"]), Path(dest) / c["rel"], c["status"] == "deleted")
+                        for c in changes if not c["rel"].startswith("_outside/")]
+                laid = [(a, d, not gone and a.is_file()) for a, d, gone in laid]
+                for _, d, there in laid:         # first what is gone: a folder can stand where a file was, or a name differ in its capitals only
+                    if not there:
+                        with contextlib.suppress(OSError):
                             d.unlink()
-                        except OSError:
-                            pass
-                    elif a.is_file():
+                            while d.parent != Path(dest):
+                                d = d.parent
+                                d.rmdir()        # ends at one that is not empty
+                for a, d, there in laid:
+                    if there:
                         d.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(str(a), str(d))
                 return True
             except Exception:
                 return False
 
-    def others(self, dest: Path, changes: List[dict], ended: float, *, prefix: str = "") -> List[str]:
+    def others(self, dest: Path, changes: List[dict], ended: float, *, prefix: str = "", token: str = "") -> List[str]:
         """Add the small files that are not text to such a copy, such as images that a test needs. They come from the project
         itself, which is only read, and only if they are as the turn left them that `ended` then. Returns the ones that are missing."""
         missing, found, root, straight = [], [], self.root.resolve(), {}
         with self.lock:
-            mine = {rel: v[:2] for rel, v in self.index.items() if v[2] != "t"}
+            mine = {rel: v[:2] for rel, v in self._start(self.open.get(str(token or ""), {})).items() if v[2] != "t"}
         for c in changes:                        # the index is from before the turn
             if c["status"] == "deleted":
                 mine.pop(c["rel"], None)
@@ -13979,8 +14111,7 @@ def _mr_join(changes: List[dict], dest: Path, kept: List[dict], old: Path, root:
         there = c["status"] != "added"
         if not (there or here) or (there and here and not binary and all(f.is_file() for f in frozen)
                                    and frozen[0].read_bytes() == frozen[1].read_bytes()):
-            for f in frozen:
-                f.unlink(missing_ok=True)
+            frozen[0].unlink(missing_ok=True)    # what it is now stays: this turn may have begun with the version in between
             continue
         out.append({**c, **(new or {}), "binary": binary, "status": "changed" if there and here else "added" if here else "deleted"})
     return sorted(out + list(now.values()), key=lambda c: c["rel"])
@@ -15911,8 +16042,17 @@ def _mr_browser_facts(result, args):
     return " (" + ", ".join(facts) + ")" if facts else ""
 
 
-def _mr_observations(name, result, args=None):
-    """Fixed vocabulary only. Never forward command lines, URLs, page text or logs."""
+def _mr_check(command, text, code, project):
+    """What this command says about the work, see reviewer.check_event. It is an extra: a fault in it must not end the turn or its review."""
+    try:
+        return reviewer.check_event(command, text, code, (project, default_workspace_root()) if project else ())
+    except Exception as exc:
+        runtime.event("review.check_failed", exc)
+        return ""
+
+
+def _mr_observations(name, result, args=None, project=""):
+    """Fixed vocabulary only, and names of files in the `project`. Never forward command lines, URLs, page text or logs."""
     if not isinstance(name, str) or not isinstance(result, str):
         return []
     if name == "processes":
@@ -15943,7 +16083,7 @@ def _mr_observations(name, result, args=None):
     command = str((args or {}).get("command") or "")
     if (args or {}).get("python_inline"):
         command = command.partition("\n")[0]
-    check = "shell failure marker" if failed else reviewer.check_event(command, tail, DeskpilotApp._tool_exit_code(name, result))
+    check = "shell failure marker" if failed else _mr_check(command, tail, DeskpilotApp._tool_exit_code(name, result), project)
     if check:
         events.append(check)
     if len(events) > 4:
@@ -15954,17 +16094,17 @@ def _mr_observations(name, result, args=None):
 _EDITED_SINCE = "files edited after the checks above"
 
 
-def _mr_job_events(jobs, cid, edited):
+def _mr_job_events(jobs, cid, edited, project=""):
     """What the background commands of this chat came to, each one told once. `edited`: when this turn last wrote a file."""
     out = []
     for job in jobs:
         if job.chat_id != cid or getattr(job, "reviewed", True):
             continue
         ended = job.finished is not None
-        event = reviewer.check_event(job.command, job.text("out") + "\n" + job.text("err"), job.rc if ended and not job.killed else None)
+        event = _mr_check(job.command, job.text("out") + "\n" + job.text("err"), job.rc if ended and not job.killed else None, project)
         if ended:
             job.reviewed = True
-        elif not event or event.startswith("another command"):
+        elif not event or event.startswith("another command") or reviewer.only_scripts(event):
             continue                             # a server, for example
         else:
             event = event.partition(": ")[0] + ": still running"
@@ -15981,7 +16121,7 @@ def _mr_record_activity(turn, cid, name, result, args=None):
         turn["edited"], rows = time.time(), turn.get("observations")
         if rows and rows[-1][0] != _EDITED_SINCE:
             rows.append([_EDITED_SINCE, 1])
-    for event in _mr_observations(name, result, args):
+    for event in _mr_observations(name, result, args, getattr(turn.get("mirror"), "root", "")):
         rows = turn.setdefault("observations", [])
         if rows and rows[-1][0] == event:
             rows[-1][1] += 1
@@ -27025,7 +27165,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
         turn_deadline = (time.monotonic() + turn_limit) if turn_limit else None
 
         # The message that this turn answers: DeskPilot's own, or one of the user's?
-        _by_itself = next((bool(m.get("teamauto")) and keep.starts(m.get("content")) for m in reversed(messages) if m.get("role") == "user"), False)
+        _answers = next((m for m in reversed(messages) if m.get("role") == "user"), {})
+        _by_itself, _said = bool(_answers.get("teamauto")) and keep.starts(_answers.get("content")), not _answers.get("teamauto")
 
         def closing(why="", failed=False):
             """The line under the last message: what DeskPilot counted, what is still open and why the reply ended early.
@@ -27069,6 +27210,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
             # within the same turn, not a new turn.
             if not self._stop_event.is_set():
                 _steered = self._steer_drain()
+                _said = _said or bool(_steered)
                 for _sc in _steered:
                     task_progress.add(_flatten_handoff_content({"content":_sc}))
                     messages.append({"role": "user", "content": _sc,
@@ -27092,7 +27234,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 except Exception:
                     _team = ""
                 watch.team |= bool(_team)
-                _team = "\n\n".join(filter(None, (_team, _by_itself and self._keep_last_call(chat_id))))
+                _team = "\n\n".join(filter(None, (_team, _by_itself and self._keep_last_call(chat_id), _said and self._keep_waiting(chat_id))))
+                _said = False
                 if _team:
                     _review_gap |= _COVERAGE_GAP in _team
                     _last = messages[-1] if messages else None
@@ -29379,7 +29522,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 continue
             t = str(it.get("text") or "").strip()
             if t:
-                out.append({"text": t[:300], "done": bool(it.get("done")), "needs_user": it.get("needs_user"),
+                out.append({"text": t[:300], "done": bool(it.get("done")), "needs_user": it.get("needs_user"), "answered": it.get("answered"),
                             "drop": it.get("drop") is True})
         if items and not out:
             return "ERROR: no item had usable text."
@@ -30631,13 +30774,6 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 task = leadqa.PREFIX+leadqa.encode(job.lead_design)+"\nFollow-up: "+task
             task += ("\nCheck each design criterion against the actual changes. Identify missed "
                      "user outcomes, integration issues and any unverified visual behavior.")
-            hire = getattr(job, 'delegation', None)
-            if isinstance(hire, tuple) and len(hire) == 5 and hire[2] > 1:
-                task += ("\nThis batch uses separate agent copies. A sibling file in this copy may "
-                         "still be a stub even after its author finishes. Check the assigned behavior and "
-                         "the shared interface here. The lead tests the combined files after Apply. "
-                         "Distinguish integration pending there from defects or unmet checks here. "
-                         "Report concrete incompatibilities and any unsupported claims.")
         return ("# The task the agent was given\n\n%s\n\n"
                 "# Where the work is\n\nThe agent's copy (with its changes): %s\n"
                 "Original source location (live files may have changed): %s\n\n"
@@ -30682,6 +30818,10 @@ class DeskpilotApp(_OwnModel, turns.Works):
         project = getattr(_agent_state(), "review_project", "")
         if project and not agent_ws and name in REVIEW_TOOLS:
             args["path"], _ = agent_review_path(project, args.get("path"))
+        asked = args.get("path")
+        path, seen, live = review_seen_path(asked, getattr(_agent_state(), "review_seen", ()), agent_ws)
+        if seen:
+            args["path"] = path
         if name == "read_local_file" and cut:
             # v1.2.164: as for an agent, the cut becomes the read's own `limit`, so the tool's
             # footer gives the true length and the reviewer knows where to carry on.
@@ -30690,25 +30830,34 @@ class DeskpilotApp(_OwnModel, turns.Works):
             except (TypeError, ValueError):
                 lim = FILE_READ_LIMIT
             args["limit"] = max(1, min(lim, int(cut)))
-        try:
-            out = str(self._tool_call_limited(name, getattr(self, "_tool_" + name), args))  # H5
-        except TypeError as e:
-            out = "ERROR: bad arguments for %s: %s" % (name, e)
-        except Exception as e:                                  # noqa: BLE001
-            out = "ERROR: %s: %s" % (type(e).__name__, e)
-        if run_ws and name in ("read_local_file", "list_directory") and out.startswith("ERROR"):
-            # v1.2.166 (N3): a file the reviewer's OWN command wrote exists only in its copy.
+        def opened(folder="", real=""):
+            """The file tool's answer. It opens nothing outside the File Workspace except in this folder of the reviewer's. `real`:
+            what is a copy there. Where the file tools may not open that, they may not open the copy."""
             st = _agent_state()
             prev = getattr(st, "workspace", "")
-            st.workspace = run_ws
             try:
-                out2 = str(self._tool_call_limited(name, getattr(self, "_tool_" + name), args))
-                if not out2.startswith("ERROR"):
-                    out = out2
-            except Exception:                                   # noqa: BLE001
-                pass
+                if real:
+                    self._safe_path(real)
+                st.workspace = folder or prev
+                return str(self._tool_call_limited(name, getattr(self, "_tool_" + name), args))      # H5
+            except TypeError as e:
+                return "ERROR: bad arguments for %s: %s" % (name, e)
+            except Exception as e:                                  # noqa: BLE001
+                return "ERROR: %s: %s" % (type(e).__name__, e)
             finally:
                 st.workspace = prev
+        out = opened(seen[1], str(Path(seen[0]) / Path(path).relative_to(seen[1]))) if seen and not live else opened()
+        if seen:
+            out = review_seen_words(name, out, path, asked, seen, live)
+        elif name in ("read_local_file", "list_directory") and out.startswith("ERROR"):
+            # v1.2.166 (N3): a file the reviewer's OWN command wrote exists only in its copy. And a name without a folder is
+            # one of the project.
+            for pair in ("", run_ws), *getattr(_agent_state(), "review_seen", ())[:1]:
+                here, real = (str(Path(top, str(asked or "."))) if top else "" for top in reversed(pair))
+                own = opened(pair[1], real) if pair[1] else "ERROR"
+                if not own.startswith("ERROR"):
+                    out = review_seen_words(name, own, here, real, pair, False) if real else own
+                    break
         if cut and name == "read_local_file" and out.startswith("Contents of "):
             return out  # The caller reserved space for the range header and resume offset.
         cut = max(AGENT_REVIEW_RESULT_MAX, int(cut or 0))
@@ -30875,16 +31024,16 @@ class DeskpilotApp(_OwnModel, turns.Works):
             lines.append("The user allows only commands that start with one of these: " + ", ".join(allowed))
         return "\n".join(lines)
 
-    def _claude_place(self, kind: str, ws: str, run_ws: str, root: str, prefix: str, project: str, outside: str = "") -> Tuple[str, dict]:
+    def _claude_place(self, kind: str, ws: str, run_ws: str, root: str, prefix: str, project: str, outside: str = "", seen: str = "") -> Tuple[str, dict]:
         """Where Claude Code works as a reviewer and what it may use there: words for its assignment, and what
-        claude_code.ask needs. Its commands follow run_shell's setting, as every reviewer's do."""
+        claude_code.ask needs. `seen`: a copy of the project as the turn left it. Its commands follow run_shell's setting, as every reviewer's do."""
         may = self.settings.get("tool_permissions") or {}
         tools = [theirs for theirs, ours in (("Read", "read_local_file"), ("Grep", "search_files"), ("Glob", "list_directory"))
                  if may.get(ours) != "off"]
         gate, starts = self._review_shell_gate(project) if run_ws else ("none", [])
         rules = ["Bash"] if gate == "allow" else ["Bash(%s *)" % s for s in starts if not set("()*") & set(s)]
         folder, what = (run_ws, "a private copy of the project, with the changed text files already in it. It is thrown away afterwards") if run_ws \
-            else (ws, "the agent's working copy, with its changes") if kind == "changes" and ws else \
+            else (seen, "a copy of the project as the turn left it") if seen else (ws, "the agent's working copy, with its changes") if kind == "changes" and ws else \
             (root or str(project_dir(project) if project else default_workspace_root()), "the project as it is now")
         folders = [ws] if ws and ws != folder else []
         # The tripwire of _review_shell. Claude Code has no other way to write it, so each folder is there with every kind of slash.
@@ -30895,6 +31044,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
             lines.append("The review folder is %s. It holds changes.diff, before/ and after/." % ws)
         if run_ws and prefix:
             lines.append("The copy starts at the workspace root, and the project is in its folder %r." % prefix)
+        if seen and not run_ws:
+            lines.append(SEEN_LACKS)
         lines.append("You cannot open files anywhere else. Your tools are %s." % (", ".join(tools + ["Bash"] * bool(rules)) or "none"))
         if rules:
             lines.append("Commands start in your current folder. One that names the real project is refused. " + REVIEW_COPY_LACKS + ("" if gate == "allow" else " The user allows only commands that start with one of these: " +
@@ -30957,13 +31108,14 @@ class DeskpilotApp(_OwnModel, turns.Works):
         return min(window, learned) if window and learned else window or learned or 0
 
     def _review(self, rv: dict, kind: str, prompt: str, ws: str, diff: dict, run_ws: str = "", *, chat: str = "", project: str = "",
-                actor: str = "", root: str = "", prefix: str = "", source: str = "", numbered: str = "", sections=None, about: str = "", outside: str = "") -> dict:
+                actor: str = "", root: str = "", prefix: str = "", source: str = "", numbered: str = "", sections=None, about: str = "", outside: str = "",
+                seen=()) -> dict:
         """One reviewer from its assignment to its report (reviewer.run), on the calling thread. It reads `ws` and the project,
         and runs commands in `run_ws`, its private copy. Nothing that it can call writes anything.
 
         `sections` is the change as a diff in pieces: it gets what fits its model. `numbered` is the same change with line numbers
         and `source` the one file that matters, and both are sent only if they fit. `root` and `prefix` narrow its searches. `about` is shown while it works.
-        `outside` is the other folder that this work changed."""
+        `outside` is the other folder that this work changed. `seen`: what its file tools open instead of the project, see _mr_seen."""
         st, settings, may = _agent_state(), self.settings, self.settings.get("tool_permissions") or {}
         cancel = getattr(st, "review_cancel", None) or threading.Event()
         report = getattr(st, "review_progress", None) or (lambda words: None)
@@ -30979,7 +31131,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         system = reviewer.instructions(kind)
         steps = agent_step_limit(settings, "agent_review_max_steps", AGENT_REVIEW_MAX_STEPS)
         if claude:
-            words, place = self._claude_place(kind, ws, run_ws, root, prefix, project, outside)
+            words, place = self._claude_place(kind, ws, run_ws, root, prefix, project, outside, seen=seen[0][1] if seen else "")
             prompt += words
         elif run_ws:
             prompt += self._review_copy_text(kind, run_ws, prefix, project)
@@ -31029,7 +31181,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 value = "%s\n%s" % ((value, note) if value.startswith("ERROR:") else (note, value))
             return _review_line_numbers(value, cut) if name == "read_local_file" else value
 
-        ours = dict(workspace=str(ws or ""), writing=False, reviewing=True, review_project=str(project or ""),
+        ours = dict(workspace=str(ws or ""), writing=False, reviewing=True, review_project=str(project or ""), review_seen=list(seen),
                     review_real=review_real_trees(kind, ws, run_ws, root, outside) if run_ws else [])
         before = {k: getattr(st, k, type(v)()) for k, v in ours.items()}
         st.__dict__.update(ours)
@@ -31090,8 +31242,10 @@ class DeskpilotApp(_OwnModel, turns.Works):
                                "in _agent_source.json applied over the original manifest. An older "
                                "original hash alone does not establish a stale file.")
 
+            backup = ReviewBackup(self.settings, revs, lambda: self._closed)
+
             def one(i, rv):
-                local, scratch = _agent_state(), None
+                local = _agent_state()
 
                 def show(words, review=None):
                     with self._agent_lock:
@@ -31099,25 +31253,33 @@ class DeskpilotApp(_OwnModel, turns.Works):
                             return
                         job.review["who"][i].update(dict(progress=words) if review is None else dict(review=review))
                     self._agent_dirty()
+
+                def attempt(rv):
+                    scratch, local.review_progress = None, lambda words: show(backup.words(rv, words))
+                    try:
+                        local.review_progress("Preparing review")
+                        scratch = self._review_scratch(job, ws, str(i))
+                        for rel, live, _ in newer if scratch else ():
+                            if live is None:
+                                continue
+                            try:                 # commands run against the project as it is now, plus this work
+                                (Path(scratch) / rel).parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(str(live), str(Path(scratch) / rel))
+                            except OSError:
+                                continue         # moved or being written: the prompt says where it is
+                        return self._review(rv, kind, prompt, ws, diff, scratch, chat=job.chat_id, project=project, actor=job.name, source=source)
+                    except Exception as exc:                    # noqa: BLE001
+                        return review_failed(rv, exc)
+                    finally:
+                        if scratch:
+                            remove_review_scratch(scratch)
                 local.review_cancel, local.review_progress = cancel, show
                 try:
-                    show("Preparing review")
-                    scratch = self._review_scratch(job, ws, str(i))
-                    for rel, live, _ in newer if scratch else ():
-                        if live is None:
-                            continue
-                        try:                     # commands run against the project as it is now, plus this work
-                            (Path(scratch) / rel).parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(str(live), str(Path(scratch) / rel))
-                        except OSError:
-                            continue             # moved or being written: the prompt says where it is
-                    out = self._review(rv, kind, prompt, ws, diff, scratch, chat=job.chat_id, project=project, actor=job.name, source=source)
-                except Exception as exc:
+                    out = backup.run(attempt, rv, cancel, show)
+                except Exception as exc:                        # noqa: BLE001
                     out = review_failed(rv, exc)
                 finally:
                     local.review_cancel = local.review_progress = None
-                    if scratch:
-                        remove_review_scratch(scratch)
                 replies[i] = out.pop("replies", None)
                 results[i] = out
                 show("", out)
@@ -32393,12 +32555,15 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 "%s-%s-%s" % (_checkpoint_component(cid)[:24],
                               datetime.now().strftime("%Y%m%d-%H%M%S"), t["tok"][:6]))
             changes: List[dict] = []
+            found: List[dict] = []
             note = t.get("mirror_err") or ""
             if m:
                 start: dict = {}
-                changes, err = m.capture(t["tok"], dest, start)
+                t["dest"] = dest
+                changes, err = m.capture(t["tok"], dest, start, hold=True)
                 here = _mr_path(m.root)
                 t["took"] = {_mr_file(here, c["rel"]): start.get(c["rel"]) for c in changes}
+                found = changes
                 changes, beside = self._mr_mine(t, m, changes, start)
                 note = "; ".join(x for x in (note, err, beside) if x)
             # Files the file tools changed OUTSIDE the mirrored folder (or all of them, when there
@@ -32556,7 +32721,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
             if skip or capped or not automatic:
                 main_review_prune()
             rec = {"cid": cid, "tok": t["tok"], "dir": str(dest), "changes": automatic,
-                   "manual_changes": changes, "left_out": left_out,
+                   "manual_changes": changes, "left_out": left_out, "found": found,
                    "root": str(root), "note": note, "round": number, "used": done + 1, "series": series,
                    "rounds": cfg["rounds"] if number == done + 1 else 0, "t": t["t"], "begun": t["t"], "ended": ended,
                    "project": t.get("project") or "", "selection": t.get("selection", ""),
@@ -32567,7 +32732,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 last = st.setdefault("edited", {})
                 last[cid] = edited = t.get("edited") or last.get(cid, 0)
             jobs = [] if skip or capped or not automatic else _mr_job_events(       # else the next review is told
-                list(getattr(self, "_bg_jobs", {}).values()), cid, edited)
+                list(getattr(self, "_bg_jobs", {}).values()), cid, edited, root)
             if t.get("observations") or jobs:
                 rec["observations"] = tuple((event, count) for event, count in [*t.get("observations", ()), *((x, 1) for x in jobs)])
                 rec["older_observations"] = bool(t.get("older_observations"))
@@ -32616,10 +32781,23 @@ class DeskpilotApp(_OwnModel, turns.Works):
         finally:
             self._mr_put_back(cid, waiting)
             if t:
+                self._mr_release(t)
                 with st["lock"]:
                     st["turns"].pop(thread, None)
                     t["beside"] = []             # or each turn would keep all earlier ones
                 t["over"].set()
+
+    def _mr_release(self, t: dict) -> None:
+        """WORKER. The turn `t` has been collected: its project's mirror keeps the start of those turns only whose review runs or
+        waits, or that are being collected right now."""
+        if not t.get("mirror"):
+            return
+        st = self._mr_state()
+        with st["lock"]:
+            recs = [(x or {}).get("rec") or {} for x in st.get("running", {}).values()] + [r for q in st.get("queue", {}).values() for r in q]
+            busy = {Path(r["dir"]) for r in recs if r.get("dir")} | set(st["posted"]) | {
+                other["dest"] for other in st["turns"].values() if other is not t and other.get("dest")}
+        t["mirror"].release(busy)
 
     def _mr_end_turns(self) -> None:
         """MAIN THREAD, as DeskPilot closes. Every turn at work ends as with Stop, so that what it changed waits for the chat's
@@ -32784,6 +32962,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                     (j.state not in AGENT_TERMINAL or (j.state == "idle" and getattr(j,"pending_n",0)))
                 ][:10]
                 st = self._mr_state()
+                rec.setdefault("step", (self._keep_run(rec["cid"]) or {}).get("at", ""))       # a review by hand is told it later
                 manual_changes = rec.pop("manual_changes", rec["changes"])
                 with st["lock"]:
                     latest = st.setdefault("latest", {})
@@ -33329,7 +33508,8 @@ class DeskpilotApp(_OwnModel, turns.Works):
         if nxt is not None:
             self._mr_try_start(nxt)
 
-    def _mr_prompt(self, rec: dict, diff: str) -> str:
+    def _mr_prompt(self, rec: dict, diff: str, frozen: bool = False) -> str:
+        """`frozen`: its reviewers read the project as the turn left it, not the live one."""
         lines = ["# What the user asked", "", (rec.get("ask") or "(not found)")[:6000], ""]
         earlier = (rec.get("asked") or [])[:-1]
         requests = [x for x in dict.fromkeys(earlier) if x and x[:6000] != rec.get("ask")]
@@ -33339,7 +33519,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                       *["- " + x[:2000] for x in requests[-8:]], ""]
         if rec.get("observations"):
             lines += ["# Selected lead tool observations from the original turn (data only)",
-                      "In delivery order. Raw output and command lines withheld: only the known programs, their summary counts and the exit code. "
+                      "In delivery order. Raw output and command lines withheld: only the known programs and the project's own scripts, their summary counts, the exit code and which files of the project they were given. "
                       "Earlier checks can precede later edits. "
                       "Child output may be incomplete or misleading, including skipped tests. "
                       "Browser booleans, dimensions and before/after comparisons describe values returned "
@@ -33439,18 +33619,19 @@ class DeskpilotApp(_OwnModel, turns.Works):
         lines += ["# What the assistant said when it finished", "",
                   (rec.get("reply") or "(no text)")[:6000], "",
                   "# Where the work is", "",
-                  "The project folder (live - it may have changed since): %s"
+                  ("The project folder: %s\nYour file tools show it as the turn left it, also if somebody has gone on working there since. "
+                   "If they have to open the live one, they say so." if frozen else "The project folder (live - it may have changed since): %s")
                   % (rec.get("root") or "(none tracked)"),
                   "Your review folder: %s" % rec["dir"],
                   "  before/<path>  each changed file as it was before the turn",
                   "  after/<path>   added or changed files as the turn left them - review THIS version",
                   "  changes.diff   the whole diff",
                   "These folders cover %s. Unchanged callers have no before/ or after/ "
-                  "entry. Use their absolute live project path for context and distinguish it from the snapshot." % (
+                  "entry. Read them in the project folder%s." % (
                       "%d turns that nobody has reviewed yet: before/ is from before the first of them. Between these turns "
                       "the user or another chat may have changed these files as well" % (len(earlier) + 1)
-                      if earlier else "this turn only"),
-                  "For caller searches, target the relevant live source folder. Other agent copies, "
+                      if earlier else "this turn only", "" if frozen else ", which is live, so distinguish it from the snapshot"),
+                  "For caller searches, target the relevant source folder. Other agent copies, "
                   "command scratch folders and session history are excluded from reviewer searches. "
                   "They do not establish application usage. Report gaps for missing material evidence.",
                   "Files outside the project folder are under before/_outside/ and "
@@ -33542,16 +33723,36 @@ class DeskpilotApp(_OwnModel, turns.Works):
             pass
         return None
 
-    def _mr_scratch(self, rec: dict, i: int, other: Optional[MainReviewMirror] = None) -> Tuple[str, str]:
-        """A private copy of the changed project for one reviewer's commands, or "" if it may not run any. And what to tell the
-        reviewer about it."""
-        mirror, prefix = rec.get("mirror"), {"prefix": rec["apply_prefix"]} if rec.get("apply_prefix") else {}
-        if not self._mr_may_run(rec):
-            return "", ""
+    def _mr_seen(self, rec: dict, other: Optional[MainReviewMirror] = None) -> Tuple[List[Tuple[str, str]], str]:
+        """`_mr_copy`, or none if that breaks off."""
+        folder = Path(rec["dir"]).parent.parent / ("_review-main-%s-seen" % rec["tok"][:6])
+        try:
+            seen, lacks = DeskpilotApp._mr_copy(rec, other, folder)
+        except Exception:                                       # noqa: BLE001
+            traceback.print_exc()
+            seen, lacks = [], ""
+        if not seen:
+            remove_review_scratch(str(folder))
+        return seen, lacks
+
+    @staticmethod
+    def _mr_copy(rec: dict, other: Optional[MainReviewMirror], folder: Path) -> Tuple[List[Tuple[str, str]], str]:
+        """One copy of the changed project as the turn left it, for all reviewers of this review: they read it, and each gets a
+        copy of it for its commands. [(a real folder, that folder in the copy)], [] if it could not be made, and which files it lacks."""
+        mirror, more = rec.get("mirror"), dict(prefix=rec.get("apply_prefix") or "", token="" if rec.get("kind") == "goal" else rec["tok"])
+        if mirror is None:
+            return [], ""
         sweep_review_scratch()
-        folder = Path(rec["dir"]).parent.parent / ("_review-main-%s-%d" % (rec["tok"][:6], i))
-        if mirror.scratch(folder, Path(rec["dir"]), rec["changes"], **prefix):
-            missing = mirror.others(folder, rec["changes"], rec["ended"], **prefix)
+        # Also what another chat has changed meanwhile, which is none of the changes under review
+        left = list({c["rel"]: c for c in [*rec.get("found", ()), *rec["changes"]] if c["rel"].startswith(more["prefix"])}.values())
+        if all(c["rel"].startswith(more["prefix"]) for c in rec["changes"]) and mirror.scratch(folder / "project", Path(rec["dir"]), left, **more):
+            (folder / "project").mkdir(parents=True, exist_ok=True)       # of an empty project
+            seen, missing = [(str(mirror.root), str(folder / "project"))], mirror.others(folder / "project", left, rec["ended"], **more)
+
+            def lost(place, changes):
+                return [c["rel"] for c in changes if c["status"] != "deleted" and not c.get("binary") and not c["rel"].startswith("_outside/")
+                        and not (place / c["rel"]).exists()]
+            missing += lost(folder / "project", left)
             if other:                            # with its changed files as the turn left them, like the project
                 beside, start = folder / "_outside" / other.root.name, "_outside/" + "/".join(_checkpoint_rel_parts(other.root)) + "/"
                 changes = [dict(c, kept=c["rel"], rel=Path(c["path"]).resolve().relative_to(other.root).as_posix())
@@ -33559,12 +33760,26 @@ class DeskpilotApp(_OwnModel, turns.Works):
                 if not other.scratch(beside, Path(rec["dir"]), changes):
                     remove_review_scratch(str(beside))
                 else:
-                    missing += ["%s/%s" % (beside.relative_to(folder).as_posix(), x) for x in other.others(beside, changes, rec["ended"])]
-            return str(folder), "\n\nThese files of the project are not in your private copy for commands, because they are too big or too many, may hold a " \
+                    missing += ["%s/%s" % (beside.relative_to(folder).as_posix(), x) for x in [*other.others(beside, changes, rec["ended"]), *lost(beside, changes)]]
+                    seen.append((str(other.root), str(beside)))
+            return seen, "\n\nThese files of the project are not in your private copy for commands, because they are too big or too many, may hold a " \
                 "key, or have changed since: %s%s. That is no finding. If a test needs one, say so under not_visible." % (
                     ", ".join(missing[:20]), " and %d more" % (len(missing) - 20) if len(missing) > 20 else "") if missing else ""
-        remove_review_scratch(str(folder))
-        return "", ""
+        return [], ""
+
+    def _mr_scratch(self, rec: dict, i: int, seen: List[Tuple[str, str]]) -> str:
+        """A private copy of the changed project for one reviewer's commands, or "" if it may not run any."""
+        if not seen or not self._mr_may_run(rec):
+            return ""
+        folder = Path(seen[0][1]).parent.with_name("_review-main-%s-%d-%s" % (rec["tok"][:6], i, uuid.uuid4().hex[:4]))
+        try:
+            shutil.copytree(seen[0][1], folder)
+            for _, beside in seen[1:]:
+                shutil.copytree(beside, folder / "_outside" / Path(beside).name)
+            return str(folder)
+        except OSError:                              # shutil.Error is one
+            remove_review_scratch(str(folder))
+            return ""
 
     def _tester_run(self, rec, cancel, progress, live=None):
         cfg = rec['tester']
@@ -33652,11 +33867,37 @@ class DeskpilotApp(_OwnModel, turns.Works):
         return out
 
     def _mr_run_body(self, rec: dict, results: list, replies: list) -> None:
-        """Prepare what the reviewers are given and run them side by side. Fills in `results` and `replies`."""
-        rdir, revs, changes, kind = Path(rec["dir"]), rec.get("revs") or [], rec["changes"], rec.get("kind") or "main"
-        if kind == "goal":                       # for the private copy: the project as it is now
+        """Make the copy of the project that the reviewers see, and run them. Fills in `results` and `replies`."""
+        cancels = self._mr_cancels(rec)          # the copy can take a while, and Cancel works from the start
+        if rec.get("kind") == "goal":            # the project as it is now
             mirror = main_review_mirror(rec["root"])
             rec["mirror"], rec["ended"] = None if mirror.sync("") else mirror, time.time()
+        other = self._mr_other_folder(rec)
+        seen, lacks = self._mr_seen(rec, other) if not all(c.is_set() for c in cancels) else ([], "")
+        try:
+            self._mr_reviewers(rec, results, replies, cancels, other, seen, lacks)
+        finally:
+            if seen:
+                remove_review_scratch(str(Path(seen[0][1]).parent))
+
+    def _mr_cancels(self, rec: dict) -> List[threading.Event]:
+        """What stops each reviewer, also on its card."""
+        cancels, st = [threading.Event() for _ in rec.get("revs") or []], self._mr_state()
+        with st["lock"]:
+            cards = [c for c in st.get("shown", {}).get(rec["cid"], []) if c["tok"] == rec["tok"]]
+            for i, cancel in enumerate(cancels):
+                for card in cards:
+                    card["revs"][i]["cancel"] = cancel
+                if rec.get("stop_requested") or any(card.get("stop_requested") for card in cards):
+                    cancel.set()
+        for i in range(len(cancels)):
+            self._mr_progress(rec, i, "Preparing review")
+        return cancels
+
+    def _mr_reviewers(self, rec: dict, results: list, replies: list, cancels: List[threading.Event],
+                      other: Optional[MainReviewMirror], seen: List[Tuple[str, str]], lacks: str) -> None:
+        """Prepare what the reviewers are given and run them side by side."""
+        rdir, revs, changes, kind = Path(rec["dir"]), rec.get("revs") or [], rec["changes"], rec.get("kind") or "main"
         # Preserve canonical ordering on disk. Each reviewer selects its
         # own excerpt from the same frozen sections, without re-reading.
         # Ordinary small changes can share a full numbered comparison without another read.
@@ -33672,7 +33913,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         except OSError:
             pass
         sections = _mr_evidence(_mr_archive_context(rdir, sections))
-        prompt = rec["prompt"] if kind == "goal" else self._mr_prompt(rec, "")
+        prompt = rec["prompt"] if kind == "goal" else self._mr_prompt(rec, "", frozen=bool(seen))
         source = leadqa.final_source(rdir, changes, rec.get("apply_receipts"))
         text = [c for c in sorted(changes, key=_mr_priority) if not c.get("binary")]
         inline = {k: [("after/" + c["rel"], "", "") for c in text if c["status"] == k] for k in ("changed", "added")}
@@ -33684,45 +33925,43 @@ class DeskpilotApp(_OwnModel, turns.Works):
                        "unless you specify a timeout.")
 
         about = "finish check" if kind == "goal" else round_words(rec.get("round"), rec.get("rounds"))
-        other = self._mr_other_folder(rec)
+
+        backup = ReviewBackup(self.settings, revs, lambda: self._closed)
 
         def one(i, rv):
-            began, local, scratch = time.time(), _agent_state(), ""
+            began, local = time.time(), _agent_state()
             local.index_review = index_only
-            local.review_progress = lambda words: self._mr_progress(rec, i, words)
-            local.review_cancel = cancel = threading.Event()
-            st = self._mr_state()
-            with st["lock"]:
-                for card in st.get("shown", {}).get(rec["cid"], []):
-                    if card["tok"] == rec["tok"]:
-                        card["revs"][i]["cancel"] = cancel
-                        if card.get("stop_requested"):
-                            cancel.set()
-                if rec.get("stop_requested"):
-                    cancel.set()
+            local.review_progress = show = lambda words: self._mr_progress(rec, i, words)
+            local.review_cancel = cancel = cancels[i]
+
+            def attempt(rv):
+                scratch, local.review_progress = "", lambda words: show(backup.words(rv, words))
+                try:
+                    scratch = "" if cancel.is_set() else self._mr_scratch(rec, i, seen)
+                    words = prompt + (lacks if scratch else "")
+                    if other and scratch and (Path(scratch) / "_outside").is_dir():
+                        words += ("\n\nMost of the changes outside the project are in %s. Your private copy for commands has that whole folder too, "
+                                  "as _outside/%s, with the changed text files in it. Go there first to run its tests." % (other.root, other.root.name))
+                    return self._review(rv, kind, words, str(rdir), inline, scratch, chat=rec["cid"], project=rec.get("project") or "",
+                                        root=rec.get("root") or "", prefix=rec.get("apply_prefix") or "", source=source, numbered=numbered,
+                                        sections=sections, about=about, outside=str(other.root) if other else "", seen=seen)
+                except Exception as exc:                        # noqa: BLE001
+                    return review_failed(rv, exc)
+                finally:
+                    if scratch:
+                        remove_review_scratch(scratch)
             try:
-                local.review_progress("Preparing review")
                 if rv.get("role") == "T":
                     with self._live_row("tester", rv["name"], rec["cid"], about) as live:
                         out = self._tester_run(rec, cancel, local.review_progress, live)
                 else:
-                    scratch, lacks = self._mr_scratch(rec, i, other)
-                    words = prompt + lacks
-                    if other and scratch and (Path(scratch) / "_outside").is_dir():
-                        words += ("\n\nMost of the changes outside the project are in %s. Your private copy for commands has that whole folder too, "
-                                  "as _outside/%s, with the changed text files in it. Go there first to run its tests." % (other.root, other.root.name))
-                    out = self._review(rv, kind, words, str(rdir), inline, scratch, chat=rec["cid"], project=rec.get("project") or "",
-                                       root=rec.get("root") or "", prefix=rec.get("apply_prefix") or "", source=source, numbered=numbered,
-                                       sections=sections, about=about, outside=str(other.root) if other else "")
+                    out = backup.run(attempt, rv, cancel, show)
             except Exception as exc:                            # noqa: BLE001
                 out = review_failed(rv, exc)
-            finally:
-                if scratch:
-                    remove_review_scratch(scratch)
             out["dur"] = out["dur"] or time.time() - began
             replies[i] = out.pop("replies", None)
             results[i] = out
-            local.review_progress(review_card(out)["summary"])
+            show(review_card(out)["summary"])
             self._mr_disp_rev(rec, i, out)
         ths = [threading.Thread(target=turns.carry(one), args=(i, rv), daemon=True) for i, rv in enumerate(revs)]
         for th in ths:
@@ -33787,6 +34026,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         if rec.get("manual"):
             if not nobody:
                 self._keep_tell(rec["cid"], keep.covered, [*rec.get("covers", ()), rec.get("kept_in")], left)
+                self._keep_tell(rec["cid"], keep.by_hand, rec.get("step"), [str(c.get("path") or Path(rec.get("root") or "") / c["rel"]) for c in rec["changes"]], left)
         else:
             self._keep_tell(rec["cid"], keep.reviewed, "no review" if nobody else left, int(not nobody),
                             [(r["name"], r["findings"]) for r in reviews], max((r["dur"] for r in reviews), default=0),
@@ -33816,7 +34056,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
                                                                           any(r.get("news") for r in st["inbox"].get(rec["cid"], ())))
                 self._mr_series_keep(rec["cid"])
             told = news and on if cancelled else requested or any(reviewer.gate(r) != "complete" for r in reviews)
-            if rec.get("manual") or not cfg["send"] or not told:
+            if rec.get("manual") and not self._keeps_going(rec["cid"]) or not cfg["send"] or not told:       # by hand: the user decides, if there
                 return
             st = self._mr_state()
             rec["wakes"], rec["news"] = bool((news or requested) and not cancelled), news
@@ -34078,7 +34318,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
             return False
         if todos_of(chat):
             chat["todos"] = keep.distinct(todos_of(chat))
-        chat["plan"], chat["keep_going"] = False, keep.new(todos_of(chat), hours, time.time())
+        chat["plan"], chat["keep_going"] = False, keep.new(todos_of(chat), hours, time.time(), keep.of(chat))
         self._keep_changed(cid)
         return True
 
@@ -34121,6 +34361,10 @@ class DeskpilotApp(_OwnModel, turns.Works):
         if words:
             self._keep_tell(cid, keep.told, run["hours"])
         return words
+
+    def _keep_waiting(self, cid) -> str:
+        """WORKER, before the request that brings a message of the user. The steps that wait for them."""
+        return keep.waiting(self._keep_run(cid), todos_of(self.chats["chats"].get(cid) or {}))
 
     def _keep_off(self, cid) -> None:
         """An ordinary chat again, unless the user has stopped it."""
@@ -34218,7 +34462,7 @@ class DeskpilotApp(_OwnModel, turns.Works):
         every review, so Stop, its card and what it finds work the same. If there can be none, the report says why."""
         run, chat, project = self._keep_run(cid), self.chats["chats"][cid], self._project_of_chat(cid)
         root, revs = self._mr_root(project), review_endpoints(self.settings)[0]
-        revs = [r for r in revs if not r.get("missing")]
+        revs = [r for r in revs if not r.get("missing")] or (revs if ReviewBackup(self.settings, ()).ready else [])      # or it stands in
         why = "automatic reviews are off" if not self._main_review_on(cid) else "no reviewer is set up" if not revs else "" if root else "the chat has no folder"
         if why:
             return keep.checked(run, "none, because " + why)

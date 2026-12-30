@@ -208,6 +208,11 @@ SECTIONS = [
                       choices=[("main", "Main model"), ("consultant", "Consultant 1"), ("consultant2", "Consultant 2"), ("claude", "Claude Code"), ("off", "Off")],
                       help="One more opinion, if you want it. Its provider GETS THE CHANGED CODE too.",
                       more="A review is done when the slowest reviewer is done."),
+                 dict(key="reviewer_backup", label="Backup reviewer", type="choice", default="off", connections=True,
+                      choices=[("main", "Main model"), ("consultant", "Consultant 1"), ("consultant2", "Consultant 2"), ("claude", "Claude Code"), ("off", "Off")],
+                      help="Steps in when a reviewer cannot finish, for example without usage left or when its server does not answer. Its provider then GETS THE CHANGED CODE.",
+                      more="Once in each review. A slow reviewer is not replaced, and neither is one that you cancel. Pick a model that is "
+                           "not a reviewer already."),
                  dict(key="skip_plan_titles",label="Skip ChatGPT title requests",type="bool",default=False,
                       help="Use the opening message as the chat title to save a plan request."),
                  dict(key="lead_acceptance", label="Require lead acceptance for delegated edits", type="bool", default=False,
